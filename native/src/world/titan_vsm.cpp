@@ -70,11 +70,13 @@ bool SelectActiveLightDirection(const luciora_environment_desc& env,
     }
     const auto checkDir = [&](const float (&dir)[3]) noexcept {
         const float lenSq = Dot3(dir, dir);
-        if (lenSq <= 0.25f || dir[1] <= -0.02f) return false;
-        outDir[0] = dir[0];
-        outDir[1] = dir[1];
-        outDir[2] = dir[2];
-        return Normalize3(outDir);
+        if (lenSq <= 0.25f) return false;
+        float cand[3]{dir[0], dir[1], dir[2]};
+        if (!Normalize3(cand) || cand[1] <= -0.02f) return false;
+        outDir[0] = cand[0];
+        outDir[1] = cand[1];
+        outDir[2] = cand[2];
+        return true;
     };
     if (checkDir(env.sun_direction)) {
         outTrackingSun = true;

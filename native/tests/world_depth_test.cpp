@@ -21,6 +21,7 @@
 #include "shader/titan_shadow_shaders.h"
 #include "tape/command_tape.h"
 #include "world/titan_ao.h"
+#include "world/titan_atmosphere.h"
 #include "world/titan_cull.h"
 #include "world/titan_heightmap.h"
 #include "world/titan_vsm.h"
@@ -5901,6 +5902,10 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
             const uint32_t rgRowBytes = kS8W * 2u;  // RG8_UNORM
             const uint32_t rgPitch = static_cast<uint32_t>((uint64_t{rgRowBytes} + rgPitchAlign - 1u) / rgPitchAlign * rgPitchAlign);
             const uint64_t rgReadbackBytes = uint64_t{rgPitch} * kS8H;
+            const uint32_t gcRowBytes = kS8W * 8u;  // RGBA16_UINT
+            const uint32_t gcPitch = static_cast<uint32_t>((uint64_t{gcRowBytes} + rgPitchAlign - 1u) / rgPitchAlign * rgPitchAlign);
+            const uint64_t gcReadbackBytes = uint64_t{gcPitch} * kS8H;
+            constexpr uint64_t kPageTableBytes = uint64_t{shaders::kTitanVsmMaxVirtualPages} * sizeof(uint32_t);
 
             auto& device = h->DeviceCtx->GetDevice();
             auto rbShadow = device
@@ -5908,7 +5913,17 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                                                .Memory = radray::gpu::MemoryType::HostReadBack,
                                                .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
                                 .Release();
-            CHECK(rbShadow);
+            auto rbGbufC = device
+                               .CreateBuffer({.Size = gcReadbackBytes,
+                                              .Memory = radray::gpu::MemoryType::HostReadBack,
+                                              .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                               .Release();
+            auto rbPageTable = device
+                                   .CreateBuffer({.Size = kPageTableBytes,
+                                                  .Memory = radray::gpu::MemoryType::HostReadBack,
+                                                  .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                                   .Release();
+            CHECK(rbShadow && rbGbufC && rbPageTable);
 
             // Solid white 16x16 RGBA8 texture (1 mip) so lit terrain albedo is pure white (1, 1, 1).
             constexpr uint32_t kWhiteDim = 16u;
@@ -5998,19 +6013,22 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 return true;
             };
 
-            auto makeS8SceneBytes = [&](uint64_t epoch,
-                                        float camY,
-                                        const float (&sunDir)[3],
-                                        luciora_gpu_buffer* pageBufPtr,
-                                        std::span<const luciora_terrain_section_desc> updates,
-                                        std::span<const uint32_t> visible) {
+            auto decomposeCamCoord = [](double pos, int32_t& outBlock, float& outFrac) {
+                const int32_t block = static_cast<int32_t>(std::floor(pos));
+                outBlock = block;
+                outFrac = std::min(static_cast<float>(pos - double(block)), std::nextafter(1.0f, 0.0f));
+            };
+
+            auto makeS8SceneBytesAt = [&](uint64_t epoch,
+                                          std::array<double, 3> camPos,
+                                          const float (&sunDir)[3],
+                                          luciora_gpu_buffer* pageBufPtr,
+                                          std::span<const luciora_terrain_section_desc> updates,
+                                          std::span<const uint32_t> visible) {
                 luciora_world_view_desc view = MakeBaseView();
-                view.camera_block[0] = 0;
-                view.camera_block[1] = 0;
-                view.camera_block[2] = 0;
-                view.camera_fraction[0] = 0.0f;
-                view.camera_fraction[1] = camY;
-                view.camera_fraction[2] = 0.0f;
+                decomposeCamCoord(camPos[0], view.camera_block[0], view.camera_fraction[0]);
+                decomposeCamCoord(camPos[1], view.camera_block[1], view.camera_fraction[1]);
+                decomposeCamCoord(camPos[2], view.camera_block[2], view.camera_fraction[2]);
 
                 WorldFrameContext ctx{};
                 ctx.Block = &whiteTex;
@@ -6080,16 +6098,41 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 return out;
             };
 
+            auto makeS8SceneBytes = [&](uint64_t epoch,
+                                        float camY,
+                                        const float (&sunDir)[3],
+                                        luciora_gpu_buffer* pageBufPtr,
+                                        std::span<const luciora_terrain_section_desc> updates,
+                                        std::span<const uint32_t> visible) {
+                return makeS8SceneBytesAt(epoch, {0.0, double(camY), 0.0}, sunDir, pageBufPtr, updates, visible);
+            };
+
+            struct S8ResolveExtra {
+                uint32_t CascadeCount{4u};
+                luciora_surface_archetype Archetype{LUCIORA_ARCHETYPE_DEFAULT};
+                float Subsurface{0.0f};
+                float UpwardWeight{0.0f};
+                TitanVsm* PersistentVsm{nullptr};
+                VisibleScene* PersistentScene{nullptr};
+                std::vector<uint8_t> SurfaceValid;
+                std::vector<uint32_t> PageTable;
+                shaders::TitanVsmParams VsmParams{};
+            };
+
             // Shared helper: renders visible TITAN_CLUSTER_SOA sections into real VisBuffer/GBuffer/TileMask,
-            // builds VSM (optional static clusters), runs Titan.ShadowResolve, and reads back RG8_UNORM mask.
+            // builds VSM (optional static clusters), runs Titan.ShadowResolve, and reads back RG8_UNORM mask
+            // plus optional per-pixel GBufferC surface-valid flags and VSM PageTable residency.
             auto runShadowResolveCase = [&](std::span<const uint8_t> pageBytes,
                                             luciora_gpu_buffer* pageBufPtr,
                                             const std::vector<radray::byte>& sceneBytes,
                                             const TitanShadowResolveSettings& resolveSettings,
                                             bool includeStaticVsm,
-                                            std::vector<uint8_t>& outRg) -> bool {
-                VisibleScene s8Scene;
-                TitanVsm s8Vsm;
+                                            std::vector<uint8_t>& outRg,
+                                            S8ResolveExtra* extra = nullptr) -> bool {
+                VisibleScene localScene;
+                TitanVsm localVsm;
+                VisibleScene* activeScene = (extra && extra->PersistentScene) ? extra->PersistentScene : &localScene;
+                TitanVsm* activeVsm = (extra && extra->PersistentVsm) ? extra->PersistentVsm : &localVsm;
                 radray::IntrusivePtr<radray::GpuBuffer> s8IdxResident;
                 uint64_t s8IdxUploaded = 0u;
                 struct S8State {
@@ -6107,9 +6150,14 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     TitanShadowResolveSettings ResolveSettings{};
                     bool IncludeStaticVsm{};
                     uint32_t RgPitch{};
+                    uint32_t GcPitch{};
                     radray::gpu::Buffer* RbShadow{};
+                    radray::gpu::Buffer* RbGbufC{};
+                    radray::gpu::Buffer* RbPageTable{};
+                    S8ResolveExtra* Extra{};
+                    bool CopiedPageTable{false};
                 } state{
-                    h.get(), &s8Vsm, &s8Scene, {}, &s8IdxResident, &s8IdxUploaded, pageBytes, whitePixels, sceneBytes, pageBufPtr, &whiteTex, resolveSettings, includeStaticVsm, rgPitch, rbShadow.get()};
+                    h.get(), activeVsm, activeScene, {}, &s8IdxResident, &s8IdxUploaded, pageBytes, whitePixels, sceneBytes, pageBufPtr, &whiteTex, resolveSettings, includeStaticVsm, rgPitch, gcPitch, rbShadow.get(), rbGbufC.get(), rbPageTable.get(), extra, false};
 
                 TestFramePipeline::RunParams rp{};
                 rp.HookData = &state;
@@ -6167,7 +6215,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     const auto mainDepth = makeTex(kS8W, kS8H, TextureFormat::D32_FLOAT, TextureUse::DepthStencilWrite | TextureUse::Resource);
                     const auto gbufferA = makeTex(kS8W, kS8H, TextureFormat::RGBA8_UNORM, kSurf);
                     const auto gbufferB = makeTex(kS8W, kS8H, TextureFormat::RGBA16_UINT, kSurf);
-                    const auto gbufferC = makeTex(kS8W, kS8H, TextureFormat::RGBA16_UINT, kSurf);
+                    const auto gbufferC = makeTex(kS8W, kS8H, TextureFormat::RGBA16_UINT, kSurf | TextureUse::CopySource);
                     const auto velocity = makeTex(kS8W, kS8H, TextureFormat::RG16_FLOAT, kSurf);
                     const auto reactive = makeTex(kS8W, kS8H, TextureFormat::R8_UNORM, kSurf);
                     const auto tileMask = makeTex((kS8W + 7u) / 8u, (kS8H + 7u) / 8u, TextureFormat::R32_UINT,
@@ -6180,11 +6228,14 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     graph.AddClearColor(velocity, {}, radray::RDGAttachmentSlice{0u, 0u, 1u});
                     graph.AddClearColor(reactive, {}, radray::RDGAttachmentSlice{0u, 0u, 1u});
 
-                    // Default 64-byte material entry.
+                    // Configurable 64-byte material entry.
                     luciora_material_desc defMat{};
                     defMat.struct_size = sizeof(defMat);
+                    defMat.archetype = st->Extra ? st->Extra->Archetype : LUCIORA_ARCHETYPE_DEFAULT;
                     defMat.roughness = 0.85f;
                     defMat.reflectance = 0.5f;
+                    defMat.subsurface = st->Extra ? st->Extra->Subsurface : 0.0f;
+                    defMat.upward_normal_weight = st->Extra ? st->Extra->UpwardWeight : 0.0f;
                     alignas(16) std::array<uint8_t, 64> matBytes{};
                     std::memcpy(matBytes.data(), &defMat, sizeof(defMat));
                     const auto matBuf = graph.CreateDynamicBuffer(
@@ -6337,13 +6388,17 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     CompiledWorldFrame frame{};
                     frame.Scene = &world;
                     TitanVsmOutputs vsmOut{};
+                    const uint32_t cascadeCount = st->Extra ? st->Extra->CascadeCount : 4u;
                     if (!st->Vsm->BuildForRigids(
                             wg, frame, {}, mainDepth, kS8W, kS8H,
-                            TitanVsmSettings{.CascadeCount = 4u, .AllowReadback = true}, vsmOut)) {
+                            TitanVsmSettings{.CascadeCount = cascadeCount, .AllowReadback = true}, vsmOut)) {
                         return false;
                     }
                     if (!vsmOut.Active) return false;
                     st->Vsm->CommitState();
+                    if (st->Extra) {
+                        st->Extra->VsmParams = vsmOut.Params;
+                    }
 
                     auto resolveCfg = st->ResolveSettings;
                     resolveCfg.AllowReadback = true;
@@ -6355,27 +6410,52 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                         return false;
                     }
 
-                    const auto dst = graph.ImportBuffer(st->RbShadow, radray::gpu::BufferSyncState::Undefined(), radray::gpu::BufferSyncState::HostRead());
-                    struct Cpy {
-                        radray::RDGTextureHandle Src;
-                        radray::RDGBufferHandle Dst;
-                        radray::gpu::Texture* Image{};
+                    auto copyTexToBuf = [&](const char* name, radray::RDGTextureHandle srcTex, radray::gpu::Buffer* dstBuf) {
+                        const auto dst = graph.ImportBuffer(dstBuf, radray::gpu::BufferSyncState::Undefined(), radray::gpu::BufferSyncState::HostRead());
+                        struct Cpy {
+                            radray::RDGTextureHandle Src;
+                            radray::RDGBufferHandle Dst;
+                            radray::gpu::Texture* Image{};
+                        };
+                        auto cp = graph.AddCopyPass(
+                            name, Cpy{srcTex, dst},
+                            +[](const Cpy& d, radray::RDGCopyPassContext& c) noexcept {
+                                const auto t = c.ResolveBuffer(d.Dst);
+                                auto& cmd = c.GetCommandBuffer();
+                                cmd.CopyTextureToBuffer(t.Buffer.Get(), t.Offset, d.Image,
+                                                        {0u, 1u, 0u, 1u, radray::gpu::TextureAspect::Color});
+                                return cmd.IsValid();
+                            },
+                            +[](Cpy& d, radray::RDGPrepareContext& c) noexcept {
+                                d.Image = &c.Resolve(d.Src);
+                                return true;
+                            });
+                        cp.ReadTexture(srcTex, {0u, 1u, 0u, 1u}).WriteBuffer(dst);
+                        graph.MarkOutput(dst);
                     };
-                    auto cp = graph.AddCopyPass(
-                        "Suite8.CopyShadow", Cpy{shadowMask, dst},
-                        +[](const Cpy& d, radray::RDGCopyPassContext& c) noexcept {
-                            const auto t = c.ResolveBuffer(d.Dst);
-                            auto& cmd = c.GetCommandBuffer();
-                            cmd.CopyTextureToBuffer(t.Buffer.Get(), t.Offset, d.Image,
-                                                    {0u, 1u, 0u, 1u, radray::gpu::TextureAspect::Color});
-                            return cmd.IsValid();
-                        },
-                        +[](Cpy& d, radray::RDGPrepareContext& c) noexcept {
-                            d.Image = &c.Resolve(d.Src);
-                            return true;
-                        });
-                    cp.ReadTexture(shadowMask, {0u, 1u, 0u, 1u}).WriteBuffer(dst);
-                    graph.MarkOutput(dst);
+                    copyTexToBuf("Suite8.CopyShadow", shadowMask, st->RbShadow);
+                    if (st->Extra) {
+                        copyTexToBuf("Suite8.CopyGbufC", gbufferC, st->RbGbufC);
+                        if (vsmOut.PageTable.IsValid()) {
+                            const auto dstPt = graph.ImportBuffer(st->RbPageTable, radray::gpu::BufferSyncState::Undefined(), radray::gpu::BufferSyncState::HostRead());
+                            struct PtCpy {
+                                radray::RDGBufferHandle Src;
+                                radray::RDGBufferHandle Dst;
+                            };
+                            auto pcp = graph.AddCopyPass(
+                                "Suite8.CopyPageTable", PtCpy{vsmOut.PageTable, dstPt},
+                                +[](const PtCpy& d, radray::RDGCopyPassContext& c) noexcept {
+                                    const auto s = c.ResolveBuffer(d.Src);
+                                    const auto t = c.ResolveBuffer(d.Dst);
+                                    auto& cmd = c.GetCommandBuffer();
+                                    cmd.CopyBufferToBuffer(t.Buffer.Get(), t.Offset, s.Buffer.Get(), s.Offset, kPageTableBytes);
+                                    return cmd.IsValid();
+                                });
+                            pcp.ReadBuffer(vsmOut.PageTable).WriteBuffer(dstPt);
+                            graph.MarkOutput(dstPt);
+                            st->CopiedPageTable = true;
+                        }
+                    }
                     return true;
                 };
 
@@ -6390,6 +6470,26 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 const auto* src = static_cast<const uint8_t*>(rbShadow->GetMappedData().Get());
                 for (uint32_t y = 0u; y < kS8H; ++y) {
                     std::memcpy(outRg.data() + size_t{y} * rgRowBytes, src + size_t{y} * rgPitch, rgRowBytes);
+                }
+                if (extra) {
+                    CHECK(rbGbufC->InvalidateMappedRange({0u, gcReadbackBytes}));
+                    extra->SurfaceValid.assign(size_t{kS8W} * kS8H, 0u);
+                    const auto* gcSrc = static_cast<const uint8_t*>(rbGbufC->GetMappedData().Get());
+                    for (uint32_t y = 0u; y < kS8H; ++y) {
+                        const auto* row = gcSrc + size_t{y} * gcPitch;
+                        for (uint32_t x = 0u; x < kS8W; ++x) {
+                            uint16_t gcY = 0u;
+                            std::memcpy(&gcY, row + size_t{x} * 8u + 2u, sizeof(uint16_t));
+                            const uint32_t flags = (uint32_t{gcY} >> 4u) & 0xFu;
+                            extra->SurfaceValid[size_t{y} * kS8W + x] =
+                                ((flags & shaders::kTitanSurfaceValid) != 0u) ? 1u : 0u;
+                        }
+                    }
+                    extra->PageTable.assign(shaders::kTitanVsmMaxVirtualPages, 0u);
+                    if (state.CopiedPageTable) {
+                        CHECK(rbPageTable->InvalidateMappedRange({0u, kPageTableBytes}));
+                        std::memcpy(extra->PageTable.data(), rbPageTable->GetMappedData().Get(), kPageTableBytes);
+                    }
                 }
                 return true;
             };
@@ -6409,9 +6509,10 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
             };
 
             // 8.1: Physical 0.53 deg PCSS contact hardening + cross-virtual-page seamless penumbra.
-            // Sun from (+X, +Y) at 45 deg, camera at (0, 4, 0) looking -Z; ground row z = -10 (py = 76).
-            // Near blocker (0.3 m along L) shadows x in [-5.5, -3.0]; far blocker (18.0 m along L) shadows x in [0.0, 2.8284]
-            // so the far penumbra straddles the virtual page boundary at lightY = -2.0 (x = 2.8284).
+            // Sun from (+X, +Y) at 45 deg, camera at (0, 4, 0) looking -Z (ABI camera_block={0,4,0}); ground row z ~ -9.94 (py = 76).
+            // With anchorBlock={0,4,0}, ground lightY = -(x + 4) / sqrt(2), so virtual page border lightY = -4.0 (wy=-2 vs wy=-3)
+            // sits at x = 4 * sqrt(2) - 4 = 1.656854 m. Near blocker (0.3 m along L) shadows [-5.5, -3.0]; far blocker (28.0 m along L)
+            // shadows [0.0, 1.656854] with physical penumbra radius 28 * tan(0.265 deg) = 0.1295 m (~4.7 px ground transition).
             {
                 const float s = 0.70710678f;
                 const float sunSide[3]{s, s, 0.0f};
@@ -6439,8 +6540,8 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     .G = 180u,
                     .B = 180u,
                     .Alpha = 255u};
-                const float dFar = 18.0f * s;
-                const float farEdgeX = 2.828427f;  // lightY = -2.0 page boundary at y = 0
+                const float dFar = 28.0f * s;
+                const float farEdgeX = 4.0f * std::sqrt(2.0f) - 4.0f;  // lightY = -4.0 page boundary at y = 0 (anchorY = 4)
                 const QuadSpec qFarPlate{
                     .Pos = {{{0.0f + dFar, dFar, -6.0f}, {farEdgeX + dFar, dFar, -6.0f}, {farEdgeX + dFar, dFar, -14.0f}, {0.0f + dFar, dFar, -14.0f}}},
                     .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
@@ -6452,7 +6553,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 CHECK(makeLitSection(bytes, 1u, {-14, 0, -16}, {&qGroundL, 1u}, 0u, 240u, secGroundL));
                 CHECK(makeLitSection(bytes, 2u, {0, 0, -16}, {&qGroundR, 1u}, 0u, 240u, secGroundR));
                 CHECK(makeLitSection(bytes, 3u, {-6, 0, -14}, {&qNearPlate, 1u}, 0u, 240u, secNearPlate));
-                CHECK(makeLitSection(bytes, 4u, {12, 12, -14}, {&qFarPlate, 1u}, 0u, 240u, secFarPlate));
+                CHECK(makeLitSection(bytes, 4u, {19, 19, -14}, {&qFarPlate, 1u}, 0u, 240u, secFarPlate));
 
                 auto pageBuf = makePageBuf(bytes);
                 CHECK(pageBuf.Gpu);
@@ -6461,9 +6562,10 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 const auto sceneBytes = makeS8SceneBytes(810u, 4.0f, sunSide, &pageBuf, allSecs, visGroundOnly);
 
                 std::vector<uint8_t> rgPcss, rgHard;
+                S8ResolveExtra extra81{};
                 CHECK(runShadowResolveCase(bytes, &pageBuf, sceneBytes,
                                            {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
-                                           true, rgPcss));
+                                           true, rgPcss, &extra81));
                 CHECK(runShadowResolveCase(bytes, &pageBuf, sceneBytes,
                                            {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
                                            true, rgHard));
@@ -6471,15 +6573,17 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 auto sampleVis = [&](const std::vector<uint8_t>& rg, uint32_t px, uint32_t py) {
                     return static_cast<float>(rg[(size_t{py} * kS8W + px) * 2u]) / 255.0f;
                 };
-                auto worldXToPx = [](float wx) {
-                    const float ndcX = wx / 10.0f;
+                constexpr uint32_t kRow = 76u;  // z ~ -9.9418 with camY = 4.0
+                const float rowNdcY = ((float(kRow) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                const float rowDist = -4.0f / rowNdcY;
+                auto worldXToPx = [&](float wx) {
+                    const float ndcX = wx / rowDist;
                     return static_cast<uint32_t>(std::clamp((ndcX * 0.5f + 0.5f) * float(kS8W), 0.0f, float(kS8W - 1u)));
                 };
-                constexpr uint32_t kRow = 76u;  // z = -10.0 with camY = 4.0
                 const float nearUmbra = sampleVis(rgPcss, worldXToPx(-4.25f), kRow);
-                const float farUmbra = sampleVis(rgPcss, worldXToPx(1.25f), kRow);
+                const float farUmbra = sampleVis(rgPcss, worldXToPx(0.75f), kRow);
                 const float midLit = sampleVis(rgPcss, worldXToPx(-1.5f), kRow);
-                const float farLit = sampleVis(rgPcss, worldXToPx(4.5f), kRow);
+                const float farLit = sampleVis(rgPcss, worldXToPx(3.2f), kRow);
                 CHECK(nearUmbra == 0.0f);
                 CHECK(farUmbra == 0.0f);
                 CHECK(midLit == 1.0f);
@@ -6488,30 +6592,117 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 uint32_t nearSoftCount = 0u;
                 uint32_t farSoftCount = 0u;
                 uint32_t hardFarSoftCount = 0u;
-                for (uint32_t px = worldXToPx(-3.6f); px <= worldXToPx(-2.4f); ++px) {
+                for (uint32_t px = worldXToPx(-3.4f); px <= worldXToPx(-2.6f); ++px) {
                     const float v = sampleVis(rgPcss, px, kRow);
                     if (v > 0.05f && v < 0.95f) ++nearSoftCount;
                 }
-                for (uint32_t px = worldXToPx(2.0f); px <= worldXToPx(3.6f); ++px) {
+                for (uint32_t px = worldXToPx(1.1f); px <= worldXToPx(2.2f); ++px) {
                     const float vp = sampleVis(rgPcss, px, kRow);
                     if (vp > 0.05f && vp < 0.95f) ++farSoftCount;
                     const float vh = sampleVis(rgHard, px, kRow);
                     if (vh > 0.05f && vh < 0.95f) ++hardFarSoftCount;
                 }
-                std::printf("world_depth_test: %s Suite8.1 PCSS nearSoft=%u farSoft=%u hardFarSoft=%u\n",
-                            backendName, nearSoftCount, farSoftCount, hardFarSoftCount);
-                CHECK(farSoftCount >= 3u);
+                uint32_t multiRowFarSoftSum = 0u;
+                uint32_t multiRowCount = 0u;
+                for (uint32_t py = 72u; py <= 80u; ++py) {
+                    const float pyNdc = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                    const float pyDist = -4.0f / pyNdc;
+                    const uint32_t pxLo = static_cast<uint32_t>(std::clamp(((1.1f / pyDist) * 0.5f + 0.5f) * float(kS8W), 0.0f, float(kS8W - 1u)));
+                    const uint32_t pxHi = static_cast<uint32_t>(std::clamp(((2.2f / pyDist) * 0.5f + 0.5f) * float(kS8W), 0.0f, float(kS8W - 1u)));
+                    for (uint32_t px = pxLo; px <= pxHi; ++px) {
+                        const float vp = sampleVis(rgPcss, px, py);
+                        if (vp > 0.05f && vp < 0.95f) ++multiRowFarSoftSum;
+                    }
+                    ++multiRowCount;
+                }
+                const float avgFarSoft = float(multiRowFarSoftSum) / float(multiRowCount);
+                // Physical 0.53 deg half-angle at 28 m along 45 deg light projects to +-0.18315 m on ground
+                // around farEdgeX = 1.65685 m ([1.4737, 1.8400 m] -> 3..4 px on kRow=76; 2x radius bug gives >=7 px
+                // and leaks light at px=146 (wx ~ 1.378 m) while darkening px=153 (wx ~ 1.922 m)).
+                const float innerGuardUmbra = sampleVis(rgPcss, 146u, kRow);
+                const float outerGuardLit = sampleVis(rgPcss, 153u, kRow);
+                std::printf("world_depth_test: %s Suite8.1 PCSS nearSoft=%u farSoft=%u avgFarSoft=%.2f hardFarSoft=%u guards=(%.3f,%.3f)\n",
+                            backendName, nearSoftCount, farSoftCount, avgFarSoft, hardFarSoftCount, innerGuardUmbra, outerGuardLit);
+                CHECK(farSoftCount >= 3u && farSoftCount <= 5u);
+                CHECK(avgFarSoft >= 2.8f && avgFarSoft <= 5.2f);
+                CHECK(innerGuardUmbra == 0.0f && outerGuardLit == 1.0f);
+                CHECK(nearSoftCount <= 2u);
                 CHECK(farSoftCount > nearSoftCount + 1u);
                 CHECK(hardFarSoftCount < farSoftCount);
             }
 
-            // 8.2: Zero self-shadowing acne on both a 45 deg slope and a flat ground lit at 10 deg grazing angle.
+            // 8.2: Zero self-shadowing acne on 45 deg slope, 10 deg grazing, 3.5 deg sunrise, and 0.716 deg
+            // horizon grazing with per-pixel ResidentClean VSM page verification and same-scene control shadows.
             {
-                // 8.2a: 45 deg sloped quad facing (0, 0.707, 0.707), light strikes it at 30 deg above the slope.
+                // Reconstructs the 3D hit on test plane (n . P = planeD) for pixel (px, py) under MakeBaseView()
+                // and verifies that the finest containing VSM cascade page is marked ResidentClean.
+                auto isPixelVsmPageResident = [](const S8ResolveExtra& ex,
+                                                 float camY,
+                                                 uint32_t px,
+                                                 uint32_t py,
+                                                 float nx,
+                                                 float ny,
+                                                 float nz,
+                                                 float planeD,
+                                                 float camZ = 0.0f) -> bool {
+                    const auto& vp = ex.VsmParams;
+                    if (vp.CascadeCount == 0u || ex.PageTable.size() < shaders::kTitanVsmMaxVirtualPages) {
+                        return false;
+                    }
+                    const float ndcX = ((float(px) + 0.5f) / float(kS8W)) * 2.0f - 1.0f;
+                    const float ndcY = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                    const float denom = nx * ndcX + ny * ndcY - nz;
+                    if (std::abs(denom) < 1e-6f) return false;
+                    const float dist = (planeD - (ny * camY + nz * camZ)) / denom;
+                    if (dist <= 0.0f) return false;
+                    const float wx = ndcX * dist;
+                    const float wy = camY + ndcY * dist;
+                    const float wz = camZ - dist;
+                    const float ax = wx - float(vp.AnchorBlock[0]);
+                    const float ay = wy - float(vp.AnchorBlock[1]);
+                    const float az = wz - float(vp.AnchorBlock[2]);
+                    const float lxDir = -vp.LightForward[0];
+                    const float lyDir = -vp.LightForward[1];
+                    const float lzDir = -vp.LightForward[2];
+                    const float cosNL = std::clamp(nx * lxDir + ny * lyDir + nz * lzDir, 0.0f, 1.0f);
+                    const float sinNL2 = std::clamp(1.0f - cosNL * cosNL, 0.0f, 1.0f);
+
+                    for (uint32_t c = 0u; c < std::min(vp.CascadeCount, shaders::kTitanVsmMaxCascades); ++c) {
+                        const int32_t originX = vp.CascadeOriginSnap[c * 4u + 0u];
+                        const int32_t originY = vp.CascadeOriginSnap[c * 4u + 1u];
+                        const float pageSize = vp.CascadeBounds[c * 4u + 0u];
+                        const float invPageSize = vp.CascadeBounds[c * 4u + 1u];
+                        const float zOrigin = vp.CascadeBounds[c * 4u + 3u];
+                        const float texelSize = pageSize / float(shaders::kTitanVsmPageTexels);
+                        const float hN = texelSize * (0.82f * sinNL2);
+                        const float bx = ax + nx * hN;
+                        const float by = ay + ny * hN;
+                        const float bz = az + nz * hN;
+                        const float lx = bx * vp.LightRight[0] + by * vp.LightRight[1] + bz * vp.LightRight[2];
+                        const float ly = bx * vp.LightUp[0] + by * vp.LightUp[1] + bz * vp.LightUp[2];
+                        const float lz = bx * vp.LightForward[0] + by * vp.LightForward[1] + bz * vp.LightForward[2];
+                        const int32_t pageX = static_cast<int32_t>(std::floor(lx * invPageSize));
+                        const int32_t pageY = static_cast<int32_t>(std::floor(ly * invPageSize));
+                        if (pageX >= originX && pageX < originX + 16 &&
+                            pageY >= originY && pageY < originY + 16 &&
+                            std::abs(lz - zOrigin) <= vp.ZHalfExtent) {
+                            const uint32_t tx = static_cast<uint32_t>(pageX) & 15u;
+                            const uint32_t ty = static_cast<uint32_t>(pageY) & 15u;
+                            const uint32_t vPage = c * shaders::kTitanVsmPagesPerCascade +
+                                                   ty * shaders::kTitanVsmGridDim + tx;
+                            return (ex.PageTable[vPage] & shaders::kTitanVsmPageResidentClean) != 0u;
+                        }
+                    }
+                    return false;
+                };
+
+                // 8.2a: 45 deg sloped quad facing (0, 0.707, 0.707) on plane (y + z = -6), light 30 deg above slope,
+                // plus an overhead control blocker shading the far right strip (x in [2.6, 4.0]).
                 {
+                    const float invS2 = 0.70710678f;
                     const float sunSlope[3]{0.0f, 0.9659258f, -0.2588190f};
                     std::vector<uint8_t> bytes;
-                    luciora_terrain_section_desc secSlope{};
+                    luciora_terrain_section_desc secSlope{}, secCtrl{};
                     const QuadSpec qSlope{
                         .Pos = {{{-4.0f, -1.0f, -5.0f}, {4.0f, -1.0f, -5.0f}, {4.0f, 3.0f, -9.0f}, {-4.0f, 3.0f, -9.0f}}},
                         .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
@@ -6519,34 +6710,58 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                         .G = 255u,
                         .B = 255u,
                         .Alpha = 255u};
+                    const QuadSpec qCtrl{
+                        .Pos = {{{2.6f, 4.5f, -5.0f}, {4.2f, 4.5f, -5.0f}, {4.2f, 4.5f, -9.5f}, {2.6f, 4.5f, -9.5f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 180u,
+                        .G = 180u,
+                        .B = 180u,
+                        .Alpha = 255u};
                     CHECK(makeLitSection(bytes, 1u, {-4, -1, -9}, {&qSlope, 1u}, 0u, 240u, secSlope));
+                    CHECK(makeLitSection(bytes, 2u, {2, 4, -10}, {&qCtrl, 1u}, 0u, 240u, secCtrl));
                     auto pageBuf = makePageBuf(bytes);
                     CHECK(pageBuf.Gpu);
+                    const luciora_terrain_section_desc secs[]{secSlope, secCtrl};
                     const uint32_t visSlope[]{1u};
-                    const auto sceneBytes = makeS8SceneBytes(820u, 2.0f, sunSlope, &pageBuf, {&secSlope, 1u}, visSlope);
+                    const auto sceneBytes = makeS8SceneBytes(820u, 2.0f, sunSlope, &pageBuf, secs, visSlope);
                     std::vector<uint8_t> rg;
+                    S8ResolveExtra extra{};
                     CHECK(runShadowResolveCase(bytes, &pageBuf, sceneBytes,
                                                {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = true},
-                                               true, rg));
+                                               true, rg, &extra));
                     uint32_t checked = 0u;
+                    uint32_t residentChecked = 0u;
                     float minVis = 1.0f;
-                    // Slope spans py in [51, 142], px in [71, 185] at the top edge; restrict strictly inside slope.
                     for (uint32_t py = 100u; py <= 138u; ++py) {
-                        for (uint32_t px = 96u; px <= 160u; ++px) {
-                            const float v = static_cast<float>(rg[(size_t{py} * kS8W + px) * 2u]) / 255.0f;
+                        for (uint32_t px = 88u; px <= 148u; ++px) {
+                            const size_t pIdx = size_t{py} * kS8W + px;
+                            if (extra.SurfaceValid[pIdx] == 0u) continue;
+                            if (isPixelVsmPageResident(extra, 2.0f, px, py, 0.0f, invS2, invS2, -6.0f * invS2)) {
+                                ++residentChecked;
+                            }
+                            const float v = static_cast<float>(rg[pIdx * 2u]) / 255.0f;
                             minVis = std::min(minVis, v);
                             ++checked;
                         }
                     }
-                    std::printf("world_depth_test: %s Suite8.2a 45deg slope minVis=%.4f (%u px)\n", backendName, minVis, checked);
-                    CHECK(checked > 0u && minVis > 0.98f);
+                    // Control shadowed point on right side of slope: (wx = 3.3, wy = 1.0, wz = -7.0) -> ndcX = 3.3/7, ndcY = -1/7.
+                    const uint32_t ctrlPx = static_cast<uint32_t>(((3.3f / 7.0f) * 0.5f + 0.5f) * float(kS8W));
+                    const uint32_t ctrlPy = static_cast<uint32_t>(((-1.0f / 7.0f) * 0.5f + 0.5f) * float(kS8H));
+                    const size_t ctrlIdx = size_t{ctrlPy} * kS8W + ctrlPx;
+                    CHECK(extra.SurfaceValid[ctrlIdx] != 0u);
+                    CHECK(isPixelVsmPageResident(extra, 2.0f, ctrlPx, ctrlPy, 0.0f, invS2, invS2, -6.0f * invS2));
+                    const float ctrlVis = static_cast<float>(rg[ctrlIdx * 2u]) / 255.0f;
+                    std::printf("world_depth_test: %s Suite8.2a 45deg slope minVis=%.4f (%u/%u resident px) ctrlVis=%.4f\n",
+                                backendName, minVis, residentChecked, checked, ctrlVis);
+                    CHECK(checked >= 1500u && residentChecked == checked && minVis > 0.98f);
+                    CHECK(ctrlVis < 0.10f);
                 }
 
-                // 8.2b: Flat horizontal ground lit at exact 10 deg grazing elevation.
+                // 8.2b: Flat horizontal ground lit at exact 10 deg grazing elevation + control wall on right strip.
                 {
                     const float sun10Deg[3]{0.0f, 0.17364818f, 0.98480775f};
                     std::vector<uint8_t> bytes;
-                    luciora_terrain_section_desc secFlat{};
+                    luciora_terrain_section_desc secFlat{}, secCtrl{};
                     const QuadSpec qFlat{
                         .Pos = {{{-8.0f, 0.0f, -4.0f}, {8.0f, 0.0f, -4.0f}, {8.0f, 0.0f, -16.0f}, {-8.0f, 0.0f, -16.0f}}},
                         .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
@@ -6554,26 +6769,50 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                         .G = 255u,
                         .B = 255u,
                         .Alpha = 255u};
+                    const QuadSpec qCtrl{
+                        .Pos = {{{5.5f, 0.0f, -3.0f}, {8.0f, 0.0f, -3.0f}, {8.0f, 3.0f, -3.0f}, {5.5f, 3.0f, -3.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 180u,
+                        .G = 180u,
+                        .B = 180u,
+                        .Alpha = 255u};
                     CHECK(makeLitSection(bytes, 1u, {-8, 0, -16}, {&qFlat, 1u}, 0u, 240u, secFlat));
+                    CHECK(makeLitSection(bytes, 2u, {5, 0, -3}, {&qCtrl, 1u}, 0u, 240u, secCtrl));
                     auto pageBuf = makePageBuf(bytes);
                     CHECK(pageBuf.Gpu);
+                    const luciora_terrain_section_desc secs[]{secFlat, secCtrl};
                     const uint32_t visFlat[]{1u};
-                    const auto sceneBytes = makeS8SceneBytes(821u, 3.0f, sun10Deg, &pageBuf, {&secFlat, 1u}, visFlat);
+                    const auto sceneBytes = makeS8SceneBytes(821u, 3.0f, sun10Deg, &pageBuf, secs, visFlat);
                     std::vector<uint8_t> rg;
+                    S8ResolveExtra extra{};
                     CHECK(runShadowResolveCase(bytes, &pageBuf, sceneBytes,
                                                {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = true},
-                                               true, rg));
+                                               true, rg, &extra));
                     uint32_t checked = 0u;
+                    uint32_t residentChecked = 0u;
                     float minVis = 1.0f;
                     for (uint32_t py = 60u; py <= 96u; ++py) {
-                        for (uint32_t px = 64u; px <= 192u; ++px) {
-                            const float v = static_cast<float>(rg[(size_t{py} * kS8W + px) * 2u]) / 255.0f;
+                        for (uint32_t px = 64u; px <= 160u; ++px) {
+                            const size_t pIdx = size_t{py} * kS8W + px;
+                            if (extra.SurfaceValid[pIdx] == 0u) continue;
+                            if (isPixelVsmPageResident(extra, 3.0f, px, py, 0.0f, 1.0f, 0.0f, 0.0f)) {
+                                ++residentChecked;
+                            }
+                            const float v = static_cast<float>(rg[pIdx * 2u]) / 255.0f;
                             minVis = std::min(minVis, v);
                             ++checked;
                         }
                     }
-                    std::printf("world_depth_test: %s Suite8.2b 10deg grazing minVis=%.4f (%u px)\n", backendName, minVis, checked);
-                    CHECK(checked > 0u && minVis > 0.98f);
+                    const uint32_t ctrlPx = static_cast<uint32_t>(((6.5f / 10.0f) * 0.5f + 0.5f) * float(kS8W));
+                    const uint32_t ctrlPy = static_cast<uint32_t>(((-3.0f / 10.0f) * 0.5f + 0.5f) * float(kS8H));
+                    const size_t ctrlIdx = size_t{ctrlPy} * kS8W + ctrlPx;
+                    CHECK(extra.SurfaceValid[ctrlIdx] != 0u);
+                    CHECK(isPixelVsmPageResident(extra, 3.0f, ctrlPx, ctrlPy, 0.0f, 1.0f, 0.0f, 0.0f));
+                    const float ctrlVis = static_cast<float>(rg[ctrlIdx * 2u]) / 255.0f;
+                    std::printf("world_depth_test: %s Suite8.2b 10deg grazing minVis=%.4f (%u/%u resident px) ctrlVis=%.4f\n",
+                                backendName, minVis, residentChecked, checked, ctrlVis);
+                    CHECK(checked >= 2500u && residentChecked == checked && minVis > 0.98f);
+                    CHECK(ctrlVis < 0.10f);
                 }
 
                 // 8.2c: 3.5 deg sunrise grazing flat ground (rawNL ~ 0.061) zero acne + vertical wall real shadow.
@@ -6589,8 +6828,6 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                         .G = 255u,
                         .B = 255u,
                         .Alpha = 255u};
-                    // Off-camera vertical wall at z = -3.0, x in [-2.0, 2.0], y in [0.0, 3.0] casts long shadow along -Z
-                    // while leaving side ground (x <= -3.5 and x >= +3.5) fully sunlit at 3.5 deg grazing elevation.
                     const QuadSpec qWall{
                         .Pos = {{{-2.0f, 0.0f, -3.0f}, {2.0f, 0.0f, -3.0f}, {2.0f, 3.0f, -3.0f}, {-2.0f, 3.0f, -3.0f}}},
                         .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
@@ -6606,25 +6843,32 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     const uint32_t visFlatOnly[]{1u};
                     const auto sceneBytes = makeS8SceneBytes(822u, 3.0f, sun35Deg, &pageBuf, secs, visFlatOnly);
                     std::vector<uint8_t> rg;
+                    S8ResolveExtra extra{};
                     CHECK(runShadowResolveCase(bytes, &pageBuf, sceneBytes,
                                                {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = true},
-                                               true, rg));
-                    auto samplePairAt = [&](float wx, float wz) {
+                                               true, rg, &extra));
+                    auto samplePairAt = [&](float wx, float wz, bool& outValid, bool& outResident) {
                         const float d = -wz;
                         const float ndcX = wx / d;
                         const float ndcY = -3.0f / d;
                         const uint32_t px = static_cast<uint32_t>(std::clamp((ndcX * 0.5f + 0.5f) * float(kS8W), 0.0f, float(kS8W - 1u)));
                         const uint32_t py = static_cast<uint32_t>(std::clamp((ndcY * 0.5f + 0.5f) * float(kS8H), 0.0f, float(kS8H - 1u)));
-                        const size_t idx = (size_t{py} * kS8W + px) * 2u;
-                        return std::pair<float, float>{float(rg[idx]) / 255.0f, float(rg[idx + 1u]) / 255.0f};
+                        const size_t pIdx = size_t{py} * kS8W + px;
+                        outValid = extra.SurfaceValid[pIdx] != 0u;
+                        outResident = outValid && isPixelVsmPageResident(extra, 3.0f, px, py, 0.0f, 1.0f, 0.0f, 0.0f);
+                        return std::pair<float, float>{float(rg[pIdx * 2u]) / 255.0f, float(rg[pIdx * 2u + 1u]) / 255.0f};
                     };
                     uint32_t litChecked = 0u;
+                    uint32_t litResident = 0u;
                     float minLitVis = 1.0f;
                     float minContact = 1.0f;
                     float failX = 0.0f, failZ = 0.0f;
                     for (float wz : {-8.0f, -9.0f, -10.0f, -11.0f, -12.0f}) {
                         for (float wx = -7.0f; wx <= -4.0f; wx += 0.25f) {
-                            const auto [v, c] = samplePairAt(wx, wz);
+                            bool valid = false, resident = false;
+                            const auto [v, c] = samplePairAt(wx, wz, valid, resident);
+                            if (!valid) continue;
+                            if (resident) ++litResident;
                             if (v < minLitVis) {
                                 minLitVis = v;
                                 minContact = c;
@@ -6634,7 +6878,10 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                             ++litChecked;
                         }
                         for (float wx = 4.0f; wx <= 7.0f; wx += 0.25f) {
-                            const auto [v, c] = samplePairAt(wx, wz);
+                            bool valid = false, resident = false;
+                            const auto [v, c] = samplePairAt(wx, wz, valid, resident);
+                            if (!valid) continue;
+                            if (resident) ++litResident;
                             if (v < minLitVis) {
                                 minLitVis = v;
                                 minContact = c;
@@ -6644,11 +6891,1049 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                             ++litChecked;
                         }
                     }
-                    const float umbraVis = samplePairAt(0.0f, -10.0f).first;
-                    std::printf("world_depth_test: %s Suite8.2c 3.5deg sunrise minLitVis=%.4f contact=%.4f at (%.2f,%.2f) (%u px) umbraVis=%.4f\n",
-                                backendName, minLitVis, minContact, failX, failZ, litChecked, umbraVis);
-                    CHECK(litChecked > 0u && minLitVis > 0.98f);
-                    CHECK(umbraVis < 0.05f);
+                    bool umbraValid = false, umbraResident = false;
+                    const float umbraVis = samplePairAt(0.0f, -10.0f, umbraValid, umbraResident).first;
+                    std::printf("world_depth_test: %s Suite8.2c 3.5deg sunrise minLitVis=%.4f contact=%.4f at (%.2f,%.2f) (%u/%u resident px) umbraVis=%.4f\n",
+                                backendName, minLitVis, minContact, failX, failZ, litResident, litChecked, umbraVis);
+                    CHECK(litChecked >= 120u && litResident == litChecked && minLitVis > 0.98f);
+                    CHECK(umbraValid && umbraResident && umbraVis < 0.05f);
+                }
+
+                // 8.2d: 0.716 deg extreme horizon sunrise (normalize(1, 0.0125, 0), slope ~ 80) across a 64 m+
+                // open flat plain stays 100% acne-free (including pixel (153, 67)) with active control wall shadow.
+                {
+                    const float invLen = 1.0f / std::sqrt(1.0f + 0.0125f * 0.0125f);
+                    const float sun07Deg[3]{1.0f * invLen, 0.0125f * invLen, 0.0f};
+                    std::vector<uint8_t> bytes;
+                    std::vector<luciora_terrain_section_desc> secs;
+                    std::vector<uint32_t> visIds;
+                    uint32_t nextId = 1u;
+                    for (int32_t z0 : {-20, -36}) {
+                        for (int32_t x0 = -16; x0 <= 64; x0 += 16) {
+                            const float fx0 = float(x0);
+                            const float fx1 = float(x0 + 16);
+                            const float fz0 = float(z0 + 16);
+                            const float fz1 = float(z0);
+                            const QuadSpec qTile{
+                                .Pos = {{{fx0, 0.0f, fz0}, {fx1, 0.0f, fz0}, {fx1, 0.0f, fz1}, {fx0, 0.0f, fz1}}},
+                                .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                                .R = 255u,
+                                .G = 255u,
+                                .B = 255u,
+                                .Alpha = 255u};
+                            luciora_terrain_section_desc sec{};
+                            CHECK(makeLitSection(bytes, nextId, {x0, 0, z0}, {&qTile, 1u}, 0u, 240u, sec));
+                            secs.push_back(sec);
+                            visIds.push_back(nextId);
+                            ++nextId;
+                        }
+                    }
+                    // Control wall at x = 12, z in [-30, -24], y in [0, 3] casting shadow toward -X at z = -27.
+                    const QuadSpec qCtrlWall{
+                        .Pos = {{{12.0f, 0.0f, -24.0f}, {12.0f, 3.0f, -24.0f}, {12.0f, 3.0f, -30.0f}, {12.0f, 0.0f, -30.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                        .R = 180u,
+                        .G = 180u,
+                        .B = 180u,
+                        .Alpha = 255u};
+                    luciora_terrain_section_desc secCtrl{};
+                    CHECK(makeLitSection(bytes, nextId, {12, 0, -30}, {&qCtrlWall, 1u}, 0u, 240u, secCtrl));
+                    secs.push_back(secCtrl);
+
+                    auto pageBuf = makePageBuf(bytes);
+                    CHECK(pageBuf.Gpu);
+                    const auto sceneBytes = makeS8SceneBytes(823u, 3.0f, sun07Deg, &pageBuf, secs, visIds);
+                    std::vector<uint8_t> rg;
+                    S8ResolveExtra extra{};
+                    CHECK(runShadowResolveCase(bytes, &pageBuf, sceneBytes,
+                                               {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = true},
+                                               true, rg, &extra));
+                    uint32_t checked = 0u;
+                    uint32_t residentChecked = 0u;
+                    float minVis = 1.0f;
+                    for (uint32_t py = 58u; py <= 96u; ++py) {
+                        for (uint32_t px = 96u; px <= 176u; ++px) {
+                            const size_t pIdx = size_t{py} * kS8W + px;
+                            if (extra.SurfaceValid[pIdx] == 0u) continue;
+                            if (isPixelVsmPageResident(extra, 3.0f, px, py, 0.0f, 1.0f, 0.0f, 0.0f)) {
+                                ++residentChecked;
+                            }
+                            const float v = static_cast<float>(rg[pIdx * 2u]) / 255.0f;
+                            minVis = std::min(minVis, v);
+                            ++checked;
+                        }
+                    }
+                    const size_t px153_67 = size_t{67u} * kS8W + 153u;
+                    CHECK(extra.SurfaceValid[px153_67] != 0u);
+                    CHECK(isPixelVsmPageResident(extra, 3.0f, 153u, 67u, 0.0f, 1.0f, 0.0f, 0.0f));
+                    const float vis153_67 = static_cast<float>(rg[px153_67 * 2u]) / 255.0f;
+
+                    const uint32_t ctrlPx = static_cast<uint32_t>(((4.0f / 27.0f) * 0.5f + 0.5f) * float(kS8W));
+                    const uint32_t ctrlPy = static_cast<uint32_t>(((-3.0f / 27.0f) * 0.5f + 0.5f) * float(kS8H));
+                    const size_t ctrlIdx = size_t{ctrlPy} * kS8W + ctrlPx;
+                    CHECK(extra.SurfaceValid[ctrlIdx] != 0u);
+                    CHECK(isPixelVsmPageResident(extra, 3.0f, ctrlPx, ctrlPy, 0.0f, 1.0f, 0.0f, 0.0f));
+                    const float ctrlVis = static_cast<float>(rg[ctrlIdx * 2u]) / 255.0f;
+
+                    // Near-wall umbra beyond contact-shadow reach (including pixel (180, 112) at ~1.84 m from x=12 wall)
+                    // must remain solidly occluded without grazing slope-bias light leaks.
+                    const size_t px180_112 = size_t{112u} * kS8W + 180u;
+                    CHECK(extra.SurfaceValid[px180_112] != 0u);
+                    CHECK(isPixelVsmPageResident(extra, 3.0f, 180u, 112u, 0.0f, 1.0f, 0.0f, 0.0f));
+                    const float vis180_112 = static_cast<float>(rg[px180_112 * 2u]) / 255.0f;
+                    uint32_t nearWallChecked = 0u;
+                    uint32_t nearWallResident = 0u;
+                    float maxNearWallVis = 0.0f;
+                    for (uint32_t py = 106u; py <= 114u; ++py) {
+                        const float ndcY = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                        const float dist = -3.0f / ndcY;
+                        const float wz = -dist;
+                        if (wz < -29.5f || wz > -24.5f) continue;
+                        for (uint32_t px = 160u; px <= 186u; ++px) {
+                            const float ndcX = ((float(px) + 0.5f) / float(kS8W)) * 2.0f - 1.0f;
+                            const float wx = ndcX * dist;
+                            if (wx < 6.0f || wx > 11.3f) continue;
+                            const size_t pIdx = size_t{py} * kS8W + px;
+                            if (extra.SurfaceValid[pIdx] == 0u) continue;
+                            if (isPixelVsmPageResident(extra, 3.0f, px, py, 0.0f, 1.0f, 0.0f, 0.0f)) {
+                                ++nearWallResident;
+                            }
+                            maxNearWallVis = std::max(maxNearWallVis, float(rg[pIdx * 2u]) / 255.0f);
+                            ++nearWallChecked;
+                        }
+                    }
+                    std::printf("world_depth_test: %s Suite8.2d 0.716deg sunrise minVis=%.4f px(153,67)=%.4f (%u/%u resident px) ctrlVis=%.4f px(180,112)=%.4f nearWallMax=%.4f (%u/%u)\n",
+                                backendName, minVis, vis153_67, residentChecked, checked, ctrlVis, vis180_112, maxNearWallVis, nearWallResident, nearWallChecked);
+                    CHECK(vis153_67 > 0.98f);
+                    CHECK(checked >= 1500u && residentChecked == checked && minVis > 0.98f);
+                    CHECK(ctrlVis < 0.20f);
+                    CHECK(vis180_112 < 0.05f);
+                    CHECK(nearWallChecked >= 60u && nearWallResident == nearWallChecked && maxNearWallVis < 0.10f);
+
+                    // 8.2d-ii: Shifted near wall at x = 10 across sub-texel VSM phases (including pixel (168, 114)
+                    // at ~1.00 m from wall, beyond 0.55 m contact shadow reach) stays solidly occluded while open
+                    // 0.716 deg grazing ground remains 100% acne-free.
+                    {
+                        std::vector<uint8_t> bytesW10;
+                        std::vector<luciora_terrain_section_desc> secsW10;
+                        std::vector<uint32_t> visIdsW10;
+                        uint32_t nextW10Id = 1u;
+                        for (int32_t z0 : {-20, -36}) {
+                            for (int32_t x0 = -16; x0 <= 64; x0 += 16) {
+                                const QuadSpec qTile{
+                                    .Pos = {{{float(x0), 0.0f, float(z0 + 16)},
+                                             {float(x0 + 16), 0.0f, float(z0 + 16)},
+                                             {float(x0 + 16), 0.0f, float(z0)},
+                                             {float(x0), 0.0f, float(z0)}}},
+                                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                                    .R = 255u,
+                                    .G = 255u,
+                                    .B = 255u,
+                                    .Alpha = 255u};
+                                luciora_terrain_section_desc sec{};
+                                CHECK(makeLitSection(bytesW10, nextW10Id, {x0, 0, z0}, {&qTile, 1u}, 0u, 240u, sec));
+                                secsW10.push_back(sec);
+                                visIdsW10.push_back(nextW10Id);
+                                ++nextW10Id;
+                            }
+                        }
+                        const QuadSpec qWall10{
+                            .Pos = {{{10.0f, 0.0f, -24.0f}, {10.0f, 3.0f, -24.0f}, {10.0f, 3.0f, -30.0f}, {10.0f, 0.0f, -30.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        luciora_terrain_section_desc secWall10{};
+                        CHECK(makeLitSection(bytesW10, nextW10Id, {10, 0, -30}, {&qWall10, 1u}, 0u, 240u, secWall10));
+                        secsW10.push_back(secWall10);
+
+                        auto pageBufW10 = makePageBuf(bytesW10);
+                        CHECK(pageBufW10.Gpu);
+                        const auto sceneW10 = makeS8SceneBytes(8231u, 3.0f, sun07Deg, &pageBufW10, secsW10, visIdsW10);
+                        std::vector<uint8_t> rgW10;
+                        S8ResolveExtra extraW10{};
+                        CHECK(runShadowResolveCase(bytesW10, &pageBufW10, sceneW10,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = true},
+                                                   true, rgW10, &extraW10));
+                        const size_t px168_114 = size_t{114u} * kS8W + 168u;
+                        CHECK(extraW10.SurfaceValid[px168_114] != 0u);
+                        CHECK(isPixelVsmPageResident(extraW10, 3.0f, 168u, 114u, 0.0f, 1.0f, 0.0f, 0.0f));
+                        const float vis168_114 = static_cast<float>(rgW10[px168_114 * 2u]) / 255.0f;
+
+                        uint32_t nw10Checked = 0u;
+                        uint32_t nw10Resident = 0u;
+                        float maxNw10Vis = 0.0f;
+                        for (uint32_t py = 106u; py <= 114u; ++py) {
+                            const float ndcY = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                            const float dist = -3.0f / ndcY;
+                            const float wz = -dist;
+                            if (wz < -29.5f || wz > -24.5f) continue;
+                            for (uint32_t px = 152u; px <= 180u; ++px) {
+                                const float ndcX = ((float(px) + 0.5f) / float(kS8W)) * 2.0f - 1.0f;
+                                const float wx = ndcX * dist;
+                                if (wx < 4.0f || wx > 9.3f) continue;
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (extraW10.SurfaceValid[pIdx] == 0u) continue;
+                                if (isPixelVsmPageResident(extraW10, 3.0f, px, py, 0.0f, 1.0f, 0.0f, 0.0f)) {
+                                    ++nw10Resident;
+                                }
+                                maxNw10Vis = std::max(maxNw10Vis, float(rgW10[pIdx * 2u]) / 255.0f);
+                                ++nw10Checked;
+                            }
+                        }
+                        std::printf("world_depth_test: %s Suite8.2d-wall10 px(168,114)=%.4f nearWallMax=%.4f (%u/%u)\n",
+                                    backendName, vis168_114, maxNw10Vis, nw10Resident, nw10Checked);
+                        CHECK(vis168_114 < 0.05f);
+                        CHECK(nw10Checked >= 60u && nw10Resident == nw10Checked && maxNw10Vis < 0.10f);
+
+                        // Hard 4-tap PCF ("pcss": false, contact shadows disabled) at 0.573 deg horizon sunrise
+                        // keeps all 63 near-wall pixels (including (161, 113)) solidly occluded without grazing leaks (ISSUE-23).
+                        const float invLen057W = 1.0f / std::sqrt(1.0f + 0.01f * 0.01f);
+                        const float sun057W[3]{1.0f * invLen057W, 0.01f * invLen057W, 0.0f};
+                        const auto sceneW10Hard = makeS8SceneBytes(8240u, 3.0f, sun057W, &pageBufW10, secsW10, visIdsW10);
+                        std::vector<uint8_t> rgW10Hard;
+                        S8ResolveExtra exW10Hard{};
+                        CHECK(runShadowResolveCase(bytesW10, &pageBufW10, sceneW10Hard,
+                                                   {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
+                                                   true, rgW10Hard, &exW10Hard));
+                        const size_t px161_113 = size_t{113u} * kS8W + 161u;
+                        CHECK(exW10Hard.SurfaceValid[px161_113] != 0u);
+                        CHECK(isPixelVsmPageResident(exW10Hard, 3.0f, 161u, 113u, 0.0f, 1.0f, 0.0f, 0.0f));
+                        const float visHard161_113 = static_cast<float>(rgW10Hard[px161_113 * 2u]) / 255.0f;
+                        uint32_t nw10HardChecked = 0u;
+                        uint32_t nw10HardResident = 0u;
+                        float maxNw10HardVis = 0.0f;
+                        for (uint32_t py = 106u; py <= 114u; ++py) {
+                            const float ndcY = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                            const float dist = -3.0f / ndcY;
+                            const float wz = -dist;
+                            if (wz < -29.5f || wz > -24.5f) continue;
+                            for (uint32_t px = 152u; px <= 180u; ++px) {
+                                const float ndcX = ((float(px) + 0.5f) / float(kS8W)) * 2.0f - 1.0f;
+                                const float wx = ndcX * dist;
+                                if (wx < 4.0f || wx > 9.3f) continue;
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (exW10Hard.SurfaceValid[pIdx] == 0u) continue;
+                                if (isPixelVsmPageResident(exW10Hard, 3.0f, px, py, 0.0f, 1.0f, 0.0f, 0.0f)) {
+                                    ++nw10HardResident;
+                                }
+                                maxNw10HardVis = std::max(maxNw10HardVis, float(rgW10Hard[pIdx * 2u]) / 255.0f);
+                                ++nw10HardChecked;
+                            }
+                        }
+                        std::printf("world_depth_test: %s Suite8.2d-wall10-hard057 px(161,113)=%.4f nearWallMax=%.4f (%u/%u)\n",
+                                    backendName, visHard161_113, maxNw10HardVis, nw10HardResident, nw10HardChecked);
+                        CHECK(visHard161_113 < 0.05f);
+                        CHECK(nw10HardChecked >= 60u && nw10HardResident == nw10HardChecked && maxNw10HardVis < 0.05f);
+                    }
+
+                    // 8.2d-iii: Continuous horizontal y = 1 m opaque overhang (x in [8, 152], z in [-20, -4]) under
+                    // 0.716 deg sunrise casts a leak-free full umbra across all 3159 ground pixels (including (103, 77)).
+                    {
+                        std::vector<uint8_t> bytesCeil;
+                        std::vector<luciora_terrain_section_desc> secsCeil;
+                        std::vector<uint32_t> visIdsCeil;
+                        uint32_t nextCeilId = 1u;
+                        for (int32_t z0 : {-20, -36}) {
+                            for (int32_t x0 = -16; x0 <= 64; x0 += 16) {
+                                const QuadSpec qTile{
+                                    .Pos = {{{float(x0), 0.0f, float(z0 + 16)},
+                                             {float(x0 + 16), 0.0f, float(z0 + 16)},
+                                             {float(x0 + 16), 0.0f, float(z0)},
+                                             {float(x0), 0.0f, float(z0)}}},
+                                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                                    .R = 255u,
+                                    .G = 255u,
+                                    .B = 255u,
+                                    .Alpha = 255u};
+                                luciora_terrain_section_desc sec{};
+                                CHECK(makeLitSection(bytesCeil, nextCeilId, {x0, 0, z0}, {&qTile, 1u}, 0u, 240u, sec));
+                                secsCeil.push_back(sec);
+                                visIdsCeil.push_back(nextCeilId);
+                                ++nextCeilId;
+                            }
+                        }
+                        for (int32_t x0 = 8; x0 < 152; x0 += 16) {
+                            const QuadSpec qCeil{
+                                .Pos = {{{float(x0), 1.0f, -4.0f},
+                                         {float(x0 + 16), 1.0f, -4.0f},
+                                         {float(x0 + 16), 1.0f, -20.0f},
+                                         {float(x0), 1.0f, -20.0f}}},
+                                .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                                .R = 180u,
+                                .G = 180u,
+                                .B = 180u,
+                                .Alpha = 255u};
+                            luciora_terrain_section_desc sec{};
+                            CHECK(makeLitSection(bytesCeil, nextCeilId, {x0, 0, -20}, {&qCeil, 1u}, 0u, 240u, sec));
+                            secsCeil.push_back(sec);
+                            ++nextCeilId;
+                        }
+                        auto pageBufCeil = makePageBuf(bytesCeil);
+                        CHECK(pageBufCeil.Gpu);
+                        const auto sceneCeil = makeS8SceneBytes(8232u, 3.0f, sun07Deg, &pageBufCeil, secsCeil, visIdsCeil);
+                        std::vector<uint8_t> rgCeil;
+                        S8ResolveExtra extraCeil{};
+                        CHECK(runShadowResolveCase(bytesCeil, &pageBufCeil, sceneCeil,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rgCeil, &extraCeil));
+
+                        const size_t px103_77 = size_t{77u} * kS8W + 103u;
+                        CHECK(extraCeil.SurfaceValid[px103_77] != 0u);
+                        CHECK(isPixelVsmPageResident(extraCeil, 3.0f, 103u, 77u, 0.0f, 1.0f, 0.0f, 0.0f));
+                        const float vis103_77 = static_cast<float>(rgCeil[px103_77 * 2u]) / 255.0f;
+
+                        uint32_t ceilChecked = 0u;
+                        uint32_t ceilResident = 0u;
+                        float maxCeilVis = 0.0f;
+                        float sumCeilVis = 0.0f;
+                        for (uint32_t py = 58u; py <= 96u; ++py) {
+                            for (uint32_t px = 96u; px <= 176u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (extraCeil.SurfaceValid[pIdx] == 0u) continue;
+                                if (isPixelVsmPageResident(extraCeil, 3.0f, px, py, 0.0f, 1.0f, 0.0f, 0.0f)) {
+                                    ++ceilResident;
+                                }
+                                const float v = static_cast<float>(rgCeil[pIdx * 2u]) / 255.0f;
+                                maxCeilVis = std::max(maxCeilVis, v);
+                                sumCeilVis += v;
+                                ++ceilChecked;
+                            }
+                        }
+                        const float avgCeilVis = sumCeilVis / float(std::max(ceilChecked, 1u));
+                        std::printf("world_depth_test: %s Suite8.2d-overhang px(103,77)=%.4f avgVis=%.5f maxVis=%.4f (%u/%u)\n",
+                                    backendName, vis103_77, avgCeilVis, maxCeilVis, ceilResident, ceilChecked);
+                        CHECK(vis103_77 < 0.02f);
+                        CHECK(ceilChecked >= 3000u && ceilResident == ceilChecked && maxCeilVis < 0.02f && avgCeilVis < 0.005f);
+                    }
+
+                    // 8.2d-iv: Sub-0.6 deg extreme horizon sunrise (normalize(1, 0.01, 0), ~0.573 deg, invCosFull = 500)
+                    // with extended y = 1 m continuous overhang (x in [8, 200]) casts a leak-free full umbra across all
+                    // 3159 ground pixels (including pixel (119, 84)) while open 0.573 deg ground stays 100% acne-free.
+                    {
+                        const float invLen057 = 1.0f / std::sqrt(1.0f + 0.01f * 0.01f);
+                        const float sun057Deg[3]{1.0f * invLen057, 0.01f * invLen057, 0.0f};
+                        std::vector<uint8_t> bytesCeil057;
+                        std::vector<luciora_terrain_section_desc> secsCeil057;
+                        std::vector<uint32_t> visIdsCeil057;
+                        uint32_t nextCeil057Id = 1u;
+                        for (int32_t z0 : {-20, -36}) {
+                            for (int32_t x0 = -16; x0 <= 64; x0 += 16) {
+                                const QuadSpec qTile{
+                                    .Pos = {{{float(x0), 0.0f, float(z0 + 16)},
+                                             {float(x0 + 16), 0.0f, float(z0 + 16)},
+                                             {float(x0 + 16), 0.0f, float(z0)},
+                                             {float(x0), 0.0f, float(z0)}}},
+                                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                                    .R = 255u,
+                                    .G = 255u,
+                                    .B = 255u,
+                                    .Alpha = 255u};
+                                luciora_terrain_section_desc sec{};
+                                CHECK(makeLitSection(bytesCeil057, nextCeil057Id, {x0, 0, z0}, {&qTile, 1u}, 0u, 240u, sec));
+                                secsCeil057.push_back(sec);
+                                visIdsCeil057.push_back(nextCeil057Id);
+                                ++nextCeil057Id;
+                            }
+                        }
+                        auto pageBufPlain057 = makePageBuf(bytesCeil057);
+                        CHECK(pageBufPlain057.Gpu);
+                        const auto scenePlain057 = makeS8SceneBytes(8233u, 3.0f, sun057Deg, &pageBufPlain057, secsCeil057, visIdsCeil057);
+                        std::vector<uint8_t> rgPlain057;
+                        S8ResolveExtra extraPlain057{};
+                        CHECK(runShadowResolveCase(bytesCeil057, &pageBufPlain057, scenePlain057,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = true},
+                                                   true, rgPlain057, &extraPlain057));
+
+                        for (int32_t x0 = 8; x0 < 200; x0 += 16) {
+                            const QuadSpec qCeil{
+                                .Pos = {{{float(x0), 1.0f, -4.0f},
+                                         {float(x0 + 16), 1.0f, -4.0f},
+                                         {float(x0 + 16), 1.0f, -20.0f},
+                                         {float(x0), 1.0f, -20.0f}}},
+                                .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                                .R = 180u,
+                                .G = 180u,
+                                .B = 180u,
+                                .Alpha = 255u};
+                            luciora_terrain_section_desc sec{};
+                            CHECK(makeLitSection(bytesCeil057, nextCeil057Id, {x0, 0, -20}, {&qCeil, 1u}, 0u, 240u, sec));
+                            secsCeil057.push_back(sec);
+                            ++nextCeil057Id;
+                        }
+                        auto pageBufCeil057 = makePageBuf(bytesCeil057);
+                        CHECK(pageBufCeil057.Gpu);
+                        const auto sceneCeil057 = makeS8SceneBytes(8234u, 3.0f, sun057Deg, &pageBufCeil057, secsCeil057, visIdsCeil057);
+                        std::vector<uint8_t> rgCeil057;
+                        S8ResolveExtra extraCeil057{};
+                        CHECK(runShadowResolveCase(bytesCeil057, &pageBufCeil057, sceneCeil057,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rgCeil057, &extraCeil057));
+
+                        const size_t px119_84 = size_t{84u} * kS8W + 119u;
+                        CHECK(extraCeil057.SurfaceValid[px119_84] != 0u);
+                        CHECK(isPixelVsmPageResident(extraCeil057, 3.0f, 119u, 84u, 0.0f, 1.0f, 0.0f, 0.0f));
+                        const float vis119_84 = static_cast<float>(rgCeil057[px119_84 * 2u]) / 255.0f;
+
+                        uint32_t c057Checked = 0u;
+                        uint32_t c057Resident = 0u;
+                        float minPlain057Vis = 1.0f;
+                        float maxCeil057Vis = 0.0f;
+                        float sumCeil057Vis = 0.0f;
+                        for (uint32_t py = 58u; py <= 96u; ++py) {
+                            for (uint32_t px = 96u; px <= 176u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (extraCeil057.SurfaceValid[pIdx] == 0u) continue;
+                                if (isPixelVsmPageResident(extraCeil057, 3.0f, px, py, 0.0f, 1.0f, 0.0f, 0.0f)) {
+                                    ++c057Resident;
+                                }
+                                minPlain057Vis = std::min(minPlain057Vis, float(rgPlain057[pIdx * 2u]) / 255.0f);
+                                const float v = static_cast<float>(rgCeil057[pIdx * 2u]) / 255.0f;
+                                maxCeil057Vis = std::max(maxCeil057Vis, v);
+                                sumCeil057Vis += v;
+                                ++c057Checked;
+                            }
+                        }
+                        const float avgCeil057Vis = sumCeil057Vis / float(std::max(c057Checked, 1u));
+                        std::printf("world_depth_test: %s Suite8.2d-overhang057 plainMin=%.4f px(119,84)=%.4f avgVis=%.5f maxVis=%.4f (%u/%u)\n",
+                                    backendName, minPlain057Vis, vis119_84, avgCeil057Vis, maxCeil057Vis, c057Resident, c057Checked);
+                        CHECK(minPlain057Vis > 0.98f);
+                        CHECK(vis119_84 < 0.02f);
+                        CHECK(c057Checked >= 3000u && c057Resident == c057Checked && maxCeil057Vis < 0.02f && avgCeil057Vis < 0.005f);
+                    }
+
+                    // 8.2d-v: Open diagonal y = x slope at cosNL ~ 0.00177 (< 0.002) stays 100% acne-free (ISSUE-21),
+                    // while y = 11x/16 slope + parallel y = 11x/16 + 1 overhang under normalize(327, 230, 0)
+                    // casts a leak-free full umbra under PackOct8 normal quantization (ISSUE-20).
+                    {
+                        const float invLen21 = 1.0f / std::sqrt(282.0f * 282.0f + 283.0f * 283.0f);
+                        const float sun21[3]{282.0f * invLen21, 283.0f * invLen21, 0.0f};
+                        const float invS2 = 1.0f / std::sqrt(2.0f);
+                        std::vector<uint8_t> bytes21;
+                        luciora_terrain_section_desc secSlope21{};
+                        const QuadSpec qSlope21{
+                            .Pos = {{{-4.0f, -4.0f, -4.0f},
+                                     {12.0f, 12.0f, -4.0f},
+                                     {12.0f, 12.0f, -16.0f},
+                                     {-4.0f, -4.0f, -16.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 255u,
+                            .G = 255u,
+                            .B = 255u,
+                            .Alpha = 255u};
+                        CHECK(makeLitSection(bytes21, 1u, {-4, -4, -16}, {&qSlope21, 1u}, 0u, 240u, secSlope21));
+                        auto pb21 = makePageBuf(bytes21);
+                        CHECK(pb21.Gpu);
+                        const luciora_terrain_section_desc secs21[]{secSlope21};
+                        const uint32_t vis21[]{1u};
+                        const auto sc21 = makeS8SceneBytes(8235u, 3.0f, sun21, &pb21, secs21, vis21);
+                        std::vector<uint8_t> rg21;
+                        S8ResolveExtra ex21{};
+                        CHECK(runShadowResolveCase(bytes21, &pb21, sc21,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg21, &ex21));
+                        const size_t px99_68 = size_t{68u} * kS8W + 99u;
+                        CHECK(ex21.SurfaceValid[px99_68] != 0u);
+                        CHECK(isPixelVsmPageResident(ex21, 3.0f, 99u, 68u, -invS2, invS2, 0.0f, 0.0f));
+                        const float v99_68 = static_cast<float>(rg21[px99_68 * 2u]) / 255.0f;
+                        uint32_t s21Checked = 0u;
+                        uint32_t s21Resident = 0u;
+                        float minVis21 = 1.0f;
+                        for (uint32_t py = 60u; py <= 108u; ++py) {
+                            for (uint32_t px = 90u; px <= 172u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (ex21.SurfaceValid[pIdx] == 0u) continue;
+                                if (isPixelVsmPageResident(ex21, 3.0f, px, py, -invS2, invS2, 0.0f, 0.0f)) {
+                                    ++s21Resident;
+                                }
+                                minVis21 = std::min(minVis21, float(rg21[pIdx * 2u]) / 255.0f);
+                                ++s21Checked;
+                            }
+                        }
+
+                        const float invLen20 = 1.0f / std::sqrt(327.0f * 327.0f + 230.0f * 230.0f);
+                        const float sun20[3]{327.0f * invLen20, 230.0f * invLen20, 0.0f};
+                        const float n20X = -11.0f / std::sqrt(377.0f);
+                        const float n20Y = 16.0f / std::sqrt(377.0f);
+                        std::vector<uint8_t> bytes20;
+                        std::vector<luciora_terrain_section_desc> secs20;
+                        std::vector<uint32_t> visIds20;
+                        uint32_t next20Id = 1u;
+                        for (int32_t z0 : {-20, -36}) {
+                            for (int32_t k = -1; k <= 2; ++k) {
+                                const int32_t x0 = k * 16;
+                                const int32_t y0 = k * 11;
+                                const QuadSpec qTile{
+                                    .Pos = {{{float(x0), float(y0), float(z0 + 16)},
+                                             {float(x0 + 16), float(y0 + 11), float(z0 + 16)},
+                                             {float(x0 + 16), float(y0 + 11), float(z0)},
+                                             {float(x0), float(y0), float(z0)}}},
+                                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                                    .R = 255u,
+                                    .G = 255u,
+                                    .B = 255u,
+                                    .Alpha = 255u};
+                                luciora_terrain_section_desc sec{};
+                                CHECK(makeLitSection(bytes20, next20Id, {x0, y0, z0}, {&qTile, 1u}, 0u, 240u, sec));
+                                secs20.push_back(sec);
+                                visIds20.push_back(next20Id);
+                                ++next20Id;
+                            }
+                        }
+                        auto pb20Open = makePageBuf(bytes20);
+                        CHECK(pb20Open.Gpu);
+                        const auto sc20Open = makeS8SceneBytes(8236u, 3.0f, sun20, &pb20Open, secs20, visIds20);
+                        std::vector<uint8_t> rg20Open;
+                        S8ResolveExtra ex20Open{};
+                        CHECK(runShadowResolveCase(bytes20, &pb20Open, sc20Open,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg20Open, &ex20Open));
+
+                        for (int32_t k = 0; k < 10; ++k) {
+                            const int32_t x0 = k * 16;
+                            const int32_t y0 = k * 11;
+                            const QuadSpec qOver{
+                                .Pos = {{{float(x0), float(y0 + 1), -4.0f},
+                                         {float(x0 + 16), float(y0 + 12), -4.0f},
+                                         {float(x0 + 16), float(y0 + 12), -20.0f},
+                                         {float(x0), float(y0 + 1), -20.0f}}},
+                                .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                                .R = 180u,
+                                .G = 180u,
+                                .B = 180u,
+                                .Alpha = 255u};
+                            luciora_terrain_section_desc sec{};
+                            CHECK(makeLitSection(bytes20, next20Id, {x0, y0, -20}, {&qOver, 1u}, 0u, 240u, sec));
+                            secs20.push_back(sec);
+                            ++next20Id;
+                        }
+                        auto pb20Over = makePageBuf(bytes20);
+                        CHECK(pb20Over.Gpu);
+                        const auto sc20Over = makeS8SceneBytes(8237u, 3.0f, sun20, &pb20Over, secs20, visIds20);
+                        std::vector<uint8_t> rg20Over;
+                        S8ResolveExtra ex20Over{};
+                        CHECK(runShadowResolveCase(bytes20, &pb20Over, sc20Over,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg20Over, &ex20Over));
+
+                        const size_t px20_119_84 = size_t{84u} * kS8W + 119u;
+                        CHECK(ex20Over.SurfaceValid[px20_119_84] != 0u);
+                        CHECK(isPixelVsmPageResident(ex20Over, 3.0f, 119u, 84u, n20X, n20Y, 0.0f, 0.0f));
+                        const float v20Open119_84 = static_cast<float>(rg20Open[px20_119_84 * 2u]) / 255.0f;
+                        const float v20Over119_84 = static_cast<float>(rg20Over[px20_119_84 * 2u]) / 255.0f;
+                        uint32_t s20Checked = 0u;
+                        uint32_t s20Resident = 0u;
+                        float minOpen20 = 1.0f;
+                        float maxOver20 = 0.0f;
+                        for (uint32_t py = 76u; py <= 88u; ++py) {
+                            for (uint32_t px = 112u; px <= 148u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (ex20Over.SurfaceValid[pIdx] == 0u) continue;
+                                if (isPixelVsmPageResident(ex20Over, 3.0f, px, py, n20X, n20Y, 0.0f, 0.0f)) {
+                                    ++s20Resident;
+                                }
+                                minOpen20 = std::min(minOpen20, float(rg20Open[pIdx * 2u]) / 255.0f);
+                                maxOver20 = std::max(maxOver20, float(rg20Over[pIdx * 2u]) / 255.0f);
+                                ++s20Checked;
+                            }
+                        }
+                        std::printf("world_depth_test: %s Suite8.2d-slopeGrazing y=x(px(99,68)=%.4f min=%.4f %u/%u) y=11x/16(px(119,84)=%.4f->%.4f openMin=%.4f overMax=%.4f %u/%u)\n",
+                                    backendName, v99_68, minVis21, s21Resident, s21Checked,
+                                    v20Open119_84, v20Over119_84, minOpen20, maxOver20, s20Resident, s20Checked);
+                        CHECK(v99_68 > 0.98f && s21Checked >= 1500u && s21Resident == s21Checked && minVis21 > 0.98f);
+                        CHECK(v20Open119_84 > 0.98f && v20Over119_84 < 0.02f);
+                        CHECK(s20Checked >= 350u && s20Resident == s20Checked && minOpen20 > 0.98f && maxOver20 < 0.02f);
+
+                        // Dual-axis grazing slope y = 11x/16 - (z + 8)/16 + parallel +0.5 m overhang under
+                        // normalize(328, 229, 0) (cosNL_dec ~ 0.00109, single-point perpH < 0, ISSUE-20)
+                        // plus open dual-axis slope y = (14x + 13z)/16 under 4-tap hard PCF ("pcss": false, ISSUE-22).
+                        const float invLen20B = 1.0f / std::sqrt(328.0f * 328.0f + 229.0f * 229.0f);
+                        const float sun20B[3]{328.0f * invLen20B, 229.0f * invLen20B, 0.0f};
+                        const float invN20B = 1.0f / std::sqrt(378.0f);
+                        const float n20BX = -11.0f * invN20B;
+                        const float n20BY = 16.0f * invN20B;
+                        const float n20BZ = 1.0f * invN20B;
+                        const float d20B = -8.0f * invN20B;
+                        auto evalY20B = [](float x, float z) {
+                            return (11.0f * x - (z + 8.0f)) * (1.0f / 16.0f);
+                        };
+                        std::vector<uint8_t> bytes20B;
+                        std::vector<luciora_terrain_section_desc> secs20B;
+                        std::vector<uint32_t> visIds20B;
+                        uint32_t next20BId = 1u;
+                        for (int32_t z0 : {-20, -36}) {
+                            for (int32_t k = -1; k <= 2; ++k) {
+                                const int32_t x0 = k * 16;
+                                const int32_t y0 = k * 11;
+                                const float fx0 = float(x0);
+                                const float fx1 = float(x0 + 16);
+                                const float fz0 = float(z0 + 16);
+                                const float fz1 = float(z0);
+                                const QuadSpec qTile{
+                                    .Pos = {{{fx0, evalY20B(fx0, fz0), fz0},
+                                             {fx1, evalY20B(fx1, fz0), fz0},
+                                             {fx1, evalY20B(fx1, fz1), fz1},
+                                             {fx0, evalY20B(fx0, fz1), fz1}}},
+                                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                                    .R = 255u,
+                                    .G = 255u,
+                                    .B = 255u,
+                                    .Alpha = 255u};
+                                luciora_terrain_section_desc sec{};
+                                CHECK(makeLitSection(bytes20B, next20BId, {x0, y0, z0}, {&qTile, 1u}, 0u, 240u, sec));
+                                secs20B.push_back(sec);
+                                visIds20B.push_back(next20BId);
+                                ++next20BId;
+                            }
+                        }
+                        auto pb20BOpen = makePageBuf(bytes20B);
+                        CHECK(pb20BOpen.Gpu);
+                        const auto sc20BOpen = makeS8SceneBytes(8241u, 3.0f, sun20B, &pb20BOpen, secs20B, visIds20B);
+                        std::vector<uint8_t> rg20BOpen;
+                        S8ResolveExtra ex20BOpen{};
+                        CHECK(runShadowResolveCase(bytes20B, &pb20BOpen, sc20BOpen,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg20BOpen, &ex20BOpen));
+
+                        for (int32_t k = 0; k < 10; ++k) {
+                            const int32_t x0 = k * 16;
+                            const int32_t y0 = k * 11;
+                            const float fx0 = float(x0);
+                            const float fx1 = float(x0 + 16);
+                            const QuadSpec qOver{
+                                .Pos = {{{fx0, evalY20B(fx0, -4.0f) + 0.5f, -4.0f},
+                                         {fx1, evalY20B(fx1, -4.0f) + 0.5f, -4.0f},
+                                         {fx1, evalY20B(fx1, -20.0f) + 0.5f, -20.0f},
+                                         {fx0, evalY20B(fx0, -20.0f) + 0.5f, -20.0f}}},
+                                .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                                .R = 180u,
+                                .G = 180u,
+                                .B = 180u,
+                                .Alpha = 255u};
+                            luciora_terrain_section_desc sec{};
+                            CHECK(makeLitSection(bytes20B, next20BId, {x0, y0, -20}, {&qOver, 1u}, 0u, 240u, sec));
+                            secs20B.push_back(sec);
+                            ++next20BId;
+                        }
+                        auto pb20BOver = makePageBuf(bytes20B);
+                        CHECK(pb20BOver.Gpu);
+                        const auto sc20BOver = makeS8SceneBytes(8242u, 3.0f, sun20B, &pb20BOver, secs20B, visIds20B);
+                        std::vector<uint8_t> rg20BOver;
+                        S8ResolveExtra ex20BOver{};
+                        CHECK(runShadowResolveCase(bytes20B, &pb20BOver, sc20BOver,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg20BOver, &ex20BOver));
+
+                        CHECK(ex20BOver.SurfaceValid[px20_119_84] != 0u);
+                        CHECK(isPixelVsmPageResident(ex20BOver, 3.0f, 119u, 84u, n20BX, n20BY, n20BZ, d20B));
+                        const float v20BOpen119_84 = static_cast<float>(rg20BOpen[px20_119_84 * 2u]) / 255.0f;
+                        const float v20BOver119_84 = static_cast<float>(rg20BOver[px20_119_84 * 2u]) / 255.0f;
+                        uint32_t s20BChecked = 0u;
+                        uint32_t s20BResident = 0u;
+                        float minOpen20B = 1.0f;
+                        float maxOver20B = 0.0f;
+                        for (uint32_t py = 76u; py <= 88u; ++py) {
+                            for (uint32_t px = 112u; px <= 148u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (ex20BOver.SurfaceValid[pIdx] == 0u) continue;
+                                if (isPixelVsmPageResident(ex20BOver, 3.0f, px, py, n20BX, n20BY, n20BZ, d20B)) {
+                                    ++s20BResident;
+                                }
+                                minOpen20B = std::min(minOpen20B, float(rg20BOpen[pIdx * 2u]) / 255.0f);
+                                maxOver20B = std::max(maxOver20B, float(rg20BOver[pIdx * 2u]) / 255.0f);
+                                ++s20BChecked;
+                            }
+                        }
+
+                        const float invLen22 = 1.0f / std::sqrt(247.0f * 247.0f + 315.0f * 315.0f);
+                        const float sun22[3]{247.0f * invLen22, 315.0f * invLen22, 0.0f};
+                        const float invN22 = 1.0f / std::sqrt(14.0f * 14.0f + 16.0f * 16.0f + 13.0f * 13.0f);
+                        std::vector<uint8_t> bytes22S;
+                        luciora_terrain_section_desc secSlope22{};
+                        const QuadSpec qSlope22{
+                            .Pos = {{{0.0f, -3.25f, -4.0f},
+                                     {8.0f, 3.75f, -4.0f},
+                                     {8.0f, -2.75f, -12.0f},
+                                     {0.0f, -9.75f, -12.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 255u,
+                            .G = 255u,
+                            .B = 255u,
+                            .Alpha = 255u};
+                        CHECK(makeLitSection(bytes22S, 1u, {0, -8, -12}, {&qSlope22, 1u}, 0u, 240u, secSlope22));
+                        auto pb22S = makePageBuf(bytes22S);
+                        CHECK(pb22S.Gpu);
+                        const luciora_terrain_section_desc secs22S[]{secSlope22};
+                        const auto sc22S = makeS8SceneBytes(8243u, 3.0f, sun22, &pb22S, secs22S, vis21);
+                        std::vector<uint8_t> rg22Hard;
+                        S8ResolveExtra ex22Hard{};
+                        CHECK(runShadowResolveCase(bytes22S, &pb22S, sc22S,
+                                                   {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
+                                                   true, rg22Hard, &ex22Hard));
+                        const size_t px235_56 = size_t{56u} * kS8W + 235u;
+                        CHECK(ex22Hard.SurfaceValid[px235_56] != 0u);
+                        CHECK(isPixelVsmPageResident(ex22Hard, 3.0f, 235u, 56u, -14.0f * invN22, 16.0f * invN22, -13.0f * invN22, 0.0f));
+                        const float v22Hard235_56 = static_cast<float>(rg22Hard[px235_56 * 2u]) / 255.0f;
+                        uint32_t s22Checked = 0u;
+                        uint32_t s22Resident = 0u;
+                        float minHard22 = 1.0f;
+                        for (uint32_t py = 44u; py <= 140u; ++py) {
+                            for (uint32_t px = 132u; px <= 248u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (ex22Hard.SurfaceValid[pIdx] == 0u) continue;
+                                if (isPixelVsmPageResident(ex22Hard, 3.0f, px, py, -14.0f * invN22, 16.0f * invN22, -13.0f * invN22, 0.0f)) {
+                                    ++s22Resident;
+                                }
+                                minHard22 = std::min(minHard22, float(rg22Hard[pIdx * 2u]) / 255.0f);
+                                ++s22Checked;
+                            }
+                        }
+                        std::printf("world_depth_test: %s Suite8.2d-dualAxis over0.5m(px(119,84)=%.4f->%.4f openMin=%.4f overMax=%.4f %u/%u) hardOpen(px(235,56)=%.4f min=%.4f %u/%u)\n",
+                                    backendName, v20BOpen119_84, v20BOver119_84, minOpen20B, maxOver20B, s20BResident, s20BChecked,
+                                    v22Hard235_56, minHard22, s22Resident, s22Checked);
+                        CHECK(v20BOpen119_84 > 0.98f && v20BOver119_84 < 0.02f);
+                        CHECK(s20BChecked >= 350u && s20BResident == s20BChecked && minOpen20B > 0.98f && maxOver20B < 0.02f);
+                        CHECK(v22Hard235_56 > 0.98f && s22Checked >= 1000u && s22Resident == s22Checked && minHard22 > 0.98f);
+
+                        // 8.2d-vi: Sub-quantization sunrise (normalize(400, 3, 0), cosNL ~ 0.00750 < oct8QuantMargin)
+                        // ground-extension controls (x in [-16, 0] vs extended x in [-16, 16]): neither 4-tap hard PCF
+                        // at x = 8 wall edge (px(126, 92) ~ 0.75) nor PCSS at x = 24 wall edge (px(105, 66) ~ 0.50)
+                        // may misclassify the receiver ground itself as a continuous layer of the wall (ISSUE-24).
+                        const float invLen24 = 1.0f / std::sqrt(400.0f * 400.0f + 3.0f * 3.0f);
+                        const float sun24[3]{400.0f * invLen24, 3.0f * invLen24, 0.0f};
+                        const QuadSpec qGnd24L{
+                            .Pos = {{{-16.0f, 0.0f, -4.0f}, {0.0f, 0.0f, -4.0f}, {0.0f, 0.0f, -20.0f}, {-16.0f, 0.0f, -20.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 255u,
+                            .G = 255u,
+                            .B = 255u,
+                            .Alpha = 255u};
+                        const QuadSpec qGnd24R{
+                            .Pos = {{{0.0f, 0.0f, -4.0f}, {16.0f, 0.0f, -4.0f}, {16.0f, 0.0f, -20.0f}, {0.0f, 0.0f, -20.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 255u,
+                            .G = 255u,
+                            .B = 255u,
+                            .Alpha = 255u};
+                        const QuadSpec qWall24H{
+                            .Pos = {{{8.0f, 0.0f, -4.0f}, {8.0f, 3.0f, -4.0f}, {8.0f, 3.0f, -10.8125f}, {8.0f, 0.0f, -10.8125f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qWall24P{
+                            .Pos = {{{24.0f, 0.0f, -4.0f}, {24.0f, 3.0f, -4.0f}, {24.0f, 3.0f, -6.25f}, {24.0f, 0.0f, -6.25f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const uint32_t vis24Base[]{1u};
+                        const uint32_t vis24Ext[]{1u, 2u};
+
+                        std::vector<uint8_t> bytes24H0, bytes24H1;
+                        luciora_terrain_section_desc s24H0G{}, s24H0W{}, s24H1GL{}, s24H1GR{}, s24H1W{};
+                        CHECK(makeLitSection(bytes24H0, 1u, {-16, 0, -20}, {&qGnd24L, 1u}, 0u, 240u, s24H0G));
+                        CHECK(makeLitSection(bytes24H0, 2u, {8, 0, -11}, {&qWall24H, 1u}, 0u, 240u, s24H0W));
+                        CHECK(makeLitSection(bytes24H1, 1u, {-16, 0, -20}, {&qGnd24L, 1u}, 0u, 240u, s24H1GL));
+                        CHECK(makeLitSection(bytes24H1, 2u, {0, 0, -20}, {&qGnd24R, 1u}, 0u, 240u, s24H1GR));
+                        CHECK(makeLitSection(bytes24H1, 3u, {8, 0, -11}, {&qWall24H, 1u}, 0u, 240u, s24H1W));
+                        auto pb24H0 = makePageBuf(bytes24H0);
+                        auto pb24H1 = makePageBuf(bytes24H1);
+                        CHECK(pb24H0.Gpu && pb24H1.Gpu);
+                        const luciora_terrain_section_desc secs24H0[]{s24H0G, s24H0W};
+                        const luciora_terrain_section_desc secs24H1[]{s24H1GL, s24H1GR, s24H1W};
+                        const auto sc24H0 = makeS8SceneBytes(8244u, 3.0f, sun24, &pb24H0, secs24H0, vis24Base);
+                        const auto sc24H1 = makeS8SceneBytes(8245u, 3.0f, sun24, &pb24H1, secs24H1, vis24Ext);
+                        std::vector<uint8_t> rg24H0, rg24H1;
+                        S8ResolveExtra ex24H0{}, ex24H1{};
+                        CHECK(runShadowResolveCase(bytes24H0, &pb24H0, sc24H0,
+                                                   {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
+                                                   true, rg24H0, &ex24H0));
+                        CHECK(runShadowResolveCase(bytes24H1, &pb24H1, sc24H1,
+                                                   {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
+                                                   true, rg24H1, &ex24H1));
+                        const size_t px126_92 = size_t{92u} * kS8W + 126u;
+                        CHECK(ex24H0.SurfaceValid[px126_92] != 0u && ex24H1.SurfaceValid[px126_92] != 0u);
+                        CHECK(isPixelVsmPageResident(ex24H1, 3.0f, 126u, 92u, 0.0f, 1.0f, 0.0f, 0.0f));
+                        const float v24HardBase = static_cast<float>(rg24H0[px126_92 * 2u]) / 255.0f;
+                        const float v24HardExt = static_cast<float>(rg24H1[px126_92 * 2u]) / 255.0f;
+                        float max24HardDelta = 0.0f;
+                        uint32_t cnt24Hard = 0u;
+                        for (uint32_t py = 86u; py <= 98u; ++py) {
+                            for (uint32_t px = 100u; px <= 126u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (ex24H0.SurfaceValid[pIdx] == 0u || ex24H1.SurfaceValid[pIdx] == 0u) continue;
+                                const float vb = static_cast<float>(rg24H0[pIdx * 2u]) / 255.0f;
+                                const float ve = static_cast<float>(rg24H1[pIdx * 2u]) / 255.0f;
+                                max24HardDelta = std::max(max24HardDelta, std::abs(ve - vb));
+                                ++cnt24Hard;
+                            }
+                        }
+
+                        std::vector<uint8_t> bytes24P0, bytes24P1;
+                        luciora_terrain_section_desc s24P0G{}, s24P0W{}, s24P1GL{}, s24P1GR{}, s24P1W{};
+                        CHECK(makeLitSection(bytes24P0, 1u, {-16, 0, -20}, {&qGnd24L, 1u}, 0u, 240u, s24P0G));
+                        CHECK(makeLitSection(bytes24P0, 2u, {24, 0, -7}, {&qWall24P, 1u}, 0u, 240u, s24P0W));
+                        CHECK(makeLitSection(bytes24P1, 1u, {-16, 0, -20}, {&qGnd24L, 1u}, 0u, 240u, s24P1GL));
+                        CHECK(makeLitSection(bytes24P1, 2u, {0, 0, -20}, {&qGnd24R, 1u}, 0u, 240u, s24P1GR));
+                        CHECK(makeLitSection(bytes24P1, 3u, {24, 0, -7}, {&qWall24P, 1u}, 0u, 240u, s24P1W));
+                        auto pb24P0 = makePageBuf(bytes24P0);
+                        auto pb24P1 = makePageBuf(bytes24P1);
+                        CHECK(pb24P0.Gpu && pb24P1.Gpu);
+                        const luciora_terrain_section_desc secs24P0[]{s24P0G, s24P0W};
+                        const luciora_terrain_section_desc secs24P1[]{s24P1GL, s24P1GR, s24P1W};
+                        const auto sc24P0 = makeS8SceneBytes(8246u, 3.0f, sun24, &pb24P0, secs24P0, vis24Base);
+                        const auto sc24P1 = makeS8SceneBytes(8247u, 3.0f, sun24, &pb24P1, secs24P1, vis24Ext);
+                        std::vector<uint8_t> rg24P0, rg24P1;
+                        S8ResolveExtra ex24P0{}, ex24P1{};
+                        CHECK(runShadowResolveCase(bytes24P0, &pb24P0, sc24P0,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg24P0, &ex24P0));
+                        CHECK(runShadowResolveCase(bytes24P1, &pb24P1, sc24P1,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg24P1, &ex24P1));
+                        const size_t px105_66 = size_t{66u} * kS8W + 105u;
+                        CHECK(ex24P0.SurfaceValid[px105_66] != 0u && ex24P1.SurfaceValid[px105_66] != 0u);
+                        CHECK(isPixelVsmPageResident(ex24P1, 3.0f, 105u, 66u, 0.0f, 1.0f, 0.0f, 0.0f));
+                        const float v24PcssBase = static_cast<float>(rg24P0[px105_66 * 2u]) / 255.0f;
+                        const float v24PcssExt = static_cast<float>(rg24P1[px105_66 * 2u]) / 255.0f;
+                        float max24PcssDelta = 0.0f;
+                        uint32_t cnt24Pcss = 0u;
+                        for (uint32_t py = 62u; py <= 72u; ++py) {
+                            for (uint32_t px = 96u; px <= 124u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (ex24P0.SurfaceValid[pIdx] == 0u || ex24P1.SurfaceValid[pIdx] == 0u) continue;
+                                const float vb = static_cast<float>(rg24P0[pIdx * 2u]) / 255.0f;
+                                const float ve = static_cast<float>(rg24P1[pIdx * 2u]) / 255.0f;
+                                max24PcssDelta = std::max(max24PcssDelta, std::abs(ve - vb));
+                                ++cnt24Pcss;
+                            }
+                        }
+
+                        // Reversed-depth-order hard PCF control under normalize(400, 2, 0) (cosNL ~ 0.00500)
+                        // with near wall at x = 0.75 (wall distKM ~ 0.877 m < ground distIM ~ 1.697 m): exact
+                        // PackOct8 cell upper bound must reject negative-height ground merges (0.75 -> 0.75, ISSUE-24).
+                        const float invLen24Rev = 1.0f / std::sqrt(400.0f * 400.0f + 2.0f * 2.0f);
+                        const float sun24Rev[3]{400.0f * invLen24Rev, 2.0f * invLen24Rev, 0.0f};
+                        const QuadSpec qWall24Rev{
+                            .Pos = {{{0.75f, 0.0f, -4.0f}, {0.75f, 3.0f, -4.0f}, {0.75f, 3.0f, -10.8125f}, {0.75f, 0.0f, -10.8125f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes24R0, bytes24R1;
+                        luciora_terrain_section_desc s24R0G{}, s24R0W{}, s24R1GL{}, s24R1GR{}, s24R1W{};
+                        CHECK(makeLitSection(bytes24R0, 1u, {-16, 0, -20}, {&qGnd24L, 1u}, 0u, 240u, s24R0G));
+                        CHECK(makeLitSection(bytes24R0, 2u, {0, 0, -11}, {&qWall24Rev, 1u}, 0u, 240u, s24R0W));
+                        CHECK(makeLitSection(bytes24R1, 1u, {-16, 0, -20}, {&qGnd24L, 1u}, 0u, 240u, s24R1GL));
+                        CHECK(makeLitSection(bytes24R1, 2u, {0, 0, -20}, {&qGnd24R, 1u}, 0u, 240u, s24R1GR));
+                        CHECK(makeLitSection(bytes24R1, 3u, {0, 0, -11}, {&qWall24Rev, 1u}, 0u, 240u, s24R1W));
+                        auto pb24R0 = makePageBuf(bytes24R0);
+                        auto pb24R1 = makePageBuf(bytes24R1);
+                        CHECK(pb24R0.Gpu && pb24R1.Gpu);
+                        const luciora_terrain_section_desc secs24R0[]{s24R0G, s24R0W};
+                        const luciora_terrain_section_desc secs24R1[]{s24R1GL, s24R1GR, s24R1W};
+                        const auto sc24R0 = makeS8SceneBytes(8248u, 3.0f, sun24Rev, &pb24R0, secs24R0, vis24Base);
+                        const auto sc24R1 = makeS8SceneBytes(8249u, 3.0f, sun24Rev, &pb24R1, secs24R1, vis24Ext);
+                        std::vector<uint8_t> rg24R0, rg24R1;
+                        S8ResolveExtra ex24R0{}, ex24R1{};
+                        CHECK(runShadowResolveCase(bytes24R0, &pb24R0, sc24R0,
+                                                   {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
+                                                   true, rg24R0, &ex24R0));
+                        CHECK(runShadowResolveCase(bytes24R1, &pb24R1, sc24R1,
+                                                   {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
+                                                   true, rg24R1, &ex24R1));
+                        CHECK(ex24R0.SurfaceValid[px126_92] != 0u && ex24R1.SurfaceValid[px126_92] != 0u);
+                        CHECK(isPixelVsmPageResident(ex24R1, 3.0f, 126u, 92u, 0.0f, 1.0f, 0.0f, 0.0f));
+                        const float v24RevBase = static_cast<float>(rg24R0[px126_92 * 2u]) / 255.0f;
+                        const float v24RevExt = static_cast<float>(rg24R1[px126_92 * 2u]) / 255.0f;
+                        float max24RevDelta = 0.0f;
+                        uint32_t cnt24Rev = 0u;
+                        for (uint32_t py = 86u; py <= 98u; ++py) {
+                            for (uint32_t px = 100u; px <= 126u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (ex24R0.SurfaceValid[pIdx] == 0u || ex24R1.SurfaceValid[pIdx] == 0u) continue;
+                                const float vb = static_cast<float>(rg24R0[pIdx * 2u]) / 255.0f;
+                                const float ve = static_cast<float>(rg24R1[pIdx * 2u]) / 255.0f;
+                                max24RevDelta = std::max(max24RevDelta, std::abs(ve - vb));
+                                ++cnt24Rev;
+                            }
+                        }
+
+                        // Ultra-near x = 0.25 wall under normalize(400, 2, 0) where PackOct8 cell [dirLower, dirUpper]
+                        // intersects [-localTolM, +localTolM]: 3-tap receiver-plane coplanarity / 2nd-order linearity
+                        // rejects ground merges outside the wall (px(126, 92) 0.75 -> 0.75, ISSUE-24).
+                        const QuadSpec qWall24Rev025{
+                            .Pos = {{{0.25f, 0.0f, -4.0f}, {0.25f, 3.0f, -4.0f}, {0.25f, 3.0f, -10.8125f}, {0.25f, 0.0f, -10.8125f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes24R025_0, bytes24R025_1;
+                        luciora_terrain_section_desc s24R025_0G{}, s24R025_0W{}, s24R025_1GL{}, s24R025_1GR{}, s24R025_1W{};
+                        CHECK(makeLitSection(bytes24R025_0, 1u, {-16, 0, -20}, {&qGnd24L, 1u}, 0u, 240u, s24R025_0G));
+                        CHECK(makeLitSection(bytes24R025_0, 2u, {0, 0, -11}, {&qWall24Rev025, 1u}, 0u, 240u, s24R025_0W));
+                        CHECK(makeLitSection(bytes24R025_1, 1u, {-16, 0, -20}, {&qGnd24L, 1u}, 0u, 240u, s24R025_1GL));
+                        CHECK(makeLitSection(bytes24R025_1, 2u, {0, 0, -20}, {&qGnd24R, 1u}, 0u, 240u, s24R025_1GR));
+                        CHECK(makeLitSection(bytes24R025_1, 3u, {0, 0, -11}, {&qWall24Rev025, 1u}, 0u, 240u, s24R025_1W));
+                        auto pb24R025_0 = makePageBuf(bytes24R025_0);
+                        auto pb24R025_1 = makePageBuf(bytes24R025_1);
+                        CHECK(pb24R025_0.Gpu && pb24R025_1.Gpu);
+                        const luciora_terrain_section_desc secs24R025_0[]{s24R025_0G, s24R025_0W};
+                        const luciora_terrain_section_desc secs24R025_1[]{s24R025_1GL, s24R025_1GR, s24R025_1W};
+                        const auto sc24R025_0 = makeS8SceneBytes(8250u, 3.0f, sun24Rev, &pb24R025_0, secs24R025_0, vis24Base);
+                        const auto sc24R025_1 = makeS8SceneBytes(8251u, 3.0f, sun24Rev, &pb24R025_1, secs24R025_1, vis24Ext);
+                        std::vector<uint8_t> rg24R025_0, rg24R025_1;
+                        S8ResolveExtra ex24R025_0{}, ex24R025_1{};
+                        CHECK(runShadowResolveCase(bytes24R025_0, &pb24R025_0, sc24R025_0,
+                                                   {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
+                                                   true, rg24R025_0, &ex24R025_0));
+                        CHECK(runShadowResolveCase(bytes24R025_1, &pb24R025_1, sc24R025_1,
+                                                   {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
+                                                   true, rg24R025_1, &ex24R025_1));
+                        CHECK(ex24R025_0.SurfaceValid[px126_92] != 0u && ex24R025_1.SurfaceValid[px126_92] != 0u);
+                        CHECK(isPixelVsmPageResident(ex24R025_1, 3.0f, 126u, 92u, 0.0f, 1.0f, 0.0f, 0.0f));
+                        const float v24Rev025Base = static_cast<float>(rg24R025_0[px126_92 * 2u]) / 255.0f;
+                        const float v24Rev025Ext = static_cast<float>(rg24R025_1[px126_92 * 2u]) / 255.0f;
+                        float max24Rev025OutDelta = 0.0f;
+                        float max24Rev025Bright = 0.0f;
+                        uint32_t cnt24Rev025Out = 0u;
+                        for (uint32_t py = 86u; py <= 98u; ++py) {
+                            for (uint32_t px = 100u; px <= 126u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (ex24R025_0.SurfaceValid[pIdx] == 0u || ex24R025_1.SurfaceValid[pIdx] == 0u) continue;
+                                const float vb = static_cast<float>(rg24R025_0[pIdx * 2u]) / 255.0f;
+                                const float ve = static_cast<float>(rg24R025_1[pIdx * 2u]) / 255.0f;
+                                max24Rev025Bright = std::max(max24Rev025Bright, ve - vb);
+                                if (py >= 92u) {
+                                    max24Rev025OutDelta = std::max(max24Rev025OutDelta, std::abs(ve - vb));
+                                    ++cnt24Rev025Out;
+                                }
+                            }
+                        }
+
+                        // Near x = 1.5 wall under normalize(400, 2, 0) where dzIKM (~0.06995 m) <= maxZStepM
+                        // (~0.10011 m): confirmed 3-tap receiver-plane consistency (both collinear at camZ = 0 and
+                        // L-shaped at camZ = -1/256 m) must gate light-Z continuity recovery too (0.75 -> 0.75, ISSUE-24).
+                        const QuadSpec qWall24Rev15{
+                            .Pos = {{{1.5f, 0.0f, -4.0f}, {1.5f, 3.0f, -4.0f}, {1.5f, 3.0f, -10.8125f}, {1.5f, 0.0f, -10.8125f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes24R15_0, bytes24R15_1;
+                        luciora_terrain_section_desc s24R15_0G{}, s24R15_0W{}, s24R15_1GL{}, s24R15_1GR{}, s24R15_1W{};
+                        CHECK(makeLitSection(bytes24R15_0, 1u, {-16, 0, -20}, {&qGnd24L, 1u}, 0u, 240u, s24R15_0G));
+                        CHECK(makeLitSection(bytes24R15_0, 2u, {1, 0, -11}, {&qWall24Rev15, 1u}, 0u, 240u, s24R15_0W));
+                        CHECK(makeLitSection(bytes24R15_1, 1u, {-16, 0, -20}, {&qGnd24L, 1u}, 0u, 240u, s24R15_1GL));
+                        CHECK(makeLitSection(bytes24R15_1, 2u, {0, 0, -20}, {&qGnd24R, 1u}, 0u, 240u, s24R15_1GR));
+                        CHECK(makeLitSection(bytes24R15_1, 3u, {1, 0, -11}, {&qWall24Rev15, 1u}, 0u, 240u, s24R15_1W));
+                        auto pb24R15_0 = makePageBuf(bytes24R15_0);
+                        auto pb24R15_1 = makePageBuf(bytes24R15_1);
+                        CHECK(pb24R15_0.Gpu && pb24R15_1.Gpu);
+                        const luciora_terrain_section_desc secs24R15_0[]{s24R15_0G, s24R15_0W};
+                        const luciora_terrain_section_desc secs24R15_1[]{s24R15_1GL, s24R15_1GR, s24R15_1W};
+                        const auto sc24R15C_0 = makeS8SceneBytes(8252u, 3.0f, sun24Rev, &pb24R15_0, secs24R15_0, vis24Base);
+                        const auto sc24R15C_1 = makeS8SceneBytes(8253u, 3.0f, sun24Rev, &pb24R15_1, secs24R15_1, vis24Ext);
+                        std::vector<uint8_t> rg24R15C_0, rg24R15C_1;
+                        S8ResolveExtra ex24R15C_0{}, ex24R15C_1{};
+                        CHECK(runShadowResolveCase(bytes24R15_0, &pb24R15_0, sc24R15C_0,
+                                                   {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
+                                                   true, rg24R15C_0, &ex24R15C_0));
+                        CHECK(runShadowResolveCase(bytes24R15_1, &pb24R15_1, sc24R15C_1,
+                                                   {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
+                                                   true, rg24R15C_1, &ex24R15C_1));
+                        CHECK(ex24R15C_0.SurfaceValid[px126_92] != 0u && ex24R15C_1.SurfaceValid[px126_92] != 0u);
+                        CHECK(isPixelVsmPageResident(ex24R15C_1, 3.0f, 126u, 92u, 0.0f, 1.0f, 0.0f, 0.0f));
+                        const float v24Rev15CBase = static_cast<float>(rg24R15C_0[px126_92 * 2u]) / 255.0f;
+                        const float v24Rev15CExt = static_cast<float>(rg24R15C_1[px126_92 * 2u]) / 255.0f;
+                        float max24Rev15COutDelta = 0.0f;
+                        float max24Rev15CBright = 0.0f;
+                        uint32_t cnt24Rev15COut = 0u;
+                        for (uint32_t py = 86u; py <= 98u; ++py) {
+                            for (uint32_t px = 100u; px <= 126u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (ex24R15C_0.SurfaceValid[pIdx] == 0u || ex24R15C_1.SurfaceValid[pIdx] == 0u) continue;
+                                const float vb = static_cast<float>(rg24R15C_0[pIdx * 2u]) / 255.0f;
+                                const float ve = static_cast<float>(rg24R15C_1[pIdx * 2u]) / 255.0f;
+                                max24Rev15CBright = std::max(max24Rev15CBright, ve - vb);
+                                if (py >= 92u) {
+                                    max24Rev15COutDelta = std::max(max24Rev15COutDelta, std::abs(ve - vb));
+                                    ++cnt24Rev15COut;
+                                }
+                            }
+                        }
+
+                        const double camZ15L = -1.0 / 256.0;
+                        const auto sc24R15L_0 =
+                            makeS8SceneBytesAt(8254u, {0.0, 3.0, camZ15L}, sun24Rev, &pb24R15_0, secs24R15_0, vis24Base);
+                        const auto sc24R15L_1 =
+                            makeS8SceneBytesAt(8255u, {0.0, 3.0, camZ15L}, sun24Rev, &pb24R15_1, secs24R15_1, vis24Ext);
+                        std::vector<uint8_t> rg24R15L_0, rg24R15L_1;
+                        S8ResolveExtra ex24R15L_0{}, ex24R15L_1{};
+                        CHECK(runShadowResolveCase(bytes24R15_0, &pb24R15_0, sc24R15L_0,
+                                                   {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
+                                                   true, rg24R15L_0, &ex24R15L_0));
+                        CHECK(runShadowResolveCase(bytes24R15_1, &pb24R15_1, sc24R15L_1,
+                                                   {.EnableVsm = true, .EnablePcss = false, .EnableContactShadows = false},
+                                                   true, rg24R15L_1, &ex24R15L_1));
+                        CHECK(ex24R15L_0.SurfaceValid[px126_92] != 0u && ex24R15L_1.SurfaceValid[px126_92] != 0u);
+                        CHECK(isPixelVsmPageResident(
+                            ex24R15L_1, 3.0f, 126u, 92u, 0.0f, 1.0f, 0.0f, 0.0f, static_cast<float>(camZ15L)));
+                        const float v24Rev15LBase = static_cast<float>(rg24R15L_0[px126_92 * 2u]) / 255.0f;
+                        const float v24Rev15LExt = static_cast<float>(rg24R15L_1[px126_92 * 2u]) / 255.0f;
+                        float max24Rev15LOutDelta = 0.0f;
+                        float max24Rev15LBright = 0.0f;
+                        uint32_t cnt24Rev15LOut = 0u;
+                        for (uint32_t py = 86u; py <= 98u; ++py) {
+                            for (uint32_t px = 100u; px <= 126u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (ex24R15L_0.SurfaceValid[pIdx] == 0u || ex24R15L_1.SurfaceValid[pIdx] == 0u) continue;
+                                const float vb = static_cast<float>(rg24R15L_0[pIdx * 2u]) / 255.0f;
+                                const float ve = static_cast<float>(rg24R15L_1[pIdx * 2u]) / 255.0f;
+                                max24Rev15LBright = std::max(max24Rev15LBright, ve - vb);
+                                if (py >= 92u) {
+                                    max24Rev15LOutDelta = std::max(max24Rev15LOutDelta, std::abs(ve - vb));
+                                    ++cnt24Rev15LOut;
+                                }
+                            }
+                        }
+
+                        std::printf("world_depth_test: %s Suite8.2d-gndExt hard(126,92)=(%.4f->%.4f maxD=%.5f %u px) hardRev(126,92)=(%.4f->%.4f maxD=%.5f %u px) hardRev025(126,92)=(%.4f->%.4f outMaxD=%.5f %u px) hardRev15C(126,92)=(%.4f->%.4f outMaxD=%.5f %u px) hardRev15L(126,92)=(%.4f->%.4f outMaxD=%.5f %u px) pcss(105,66)=(%.4f->%.4f maxD=%.5f %u px)\n",
+                                    backendName, v24HardBase, v24HardExt, max24HardDelta, cnt24Hard,
+                                    v24RevBase, v24RevExt, max24RevDelta, cnt24Rev,
+                                    v24Rev025Base, v24Rev025Ext, max24Rev025OutDelta, cnt24Rev025Out,
+                                    v24Rev15CBase, v24Rev15CExt, max24Rev15COutDelta, cnt24Rev15COut,
+                                    v24Rev15LBase, v24Rev15LExt, max24Rev15LOutDelta, cnt24Rev15LOut,
+                                    v24PcssBase, v24PcssExt, max24PcssDelta, cnt24Pcss);
+                        CHECK(v24HardBase > 0.65f && v24HardBase < 0.85f);
+                        CHECK(std::abs(v24HardExt - v24HardBase) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(cnt24Hard >= 300u && max24HardDelta <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v24RevBase > 0.65f && v24RevBase < 0.85f);
+                        CHECK(std::abs(v24RevExt - v24RevBase) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(cnt24Rev >= 300u && max24RevDelta <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v24Rev025Base > 0.65f && v24Rev025Base < 0.85f);
+                        CHECK(std::abs(v24Rev025Ext - v24Rev025Base) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(cnt24Rev025Out >= 180u && max24Rev025OutDelta <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(max24Rev025Bright <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v24Rev15CBase > 0.65f && v24Rev15CBase < 0.85f);
+                        CHECK(std::abs(v24Rev15CExt - v24Rev15CBase) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(cnt24Rev15COut >= 180u && max24Rev15COutDelta <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(max24Rev15CBright <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v24Rev15LBase > 0.65f && v24Rev15LBase < 0.85f);
+                        CHECK(std::abs(v24Rev15LExt - v24Rev15LBase) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(cnt24Rev15LOut >= 180u && max24Rev15LOutDelta <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(max24Rev15LBright <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v24PcssBase > 0.40f && v24PcssBase < 0.60f);
+                        CHECK(std::abs(v24PcssExt - v24PcssBase) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(cnt24Pcss >= 250u && max24PcssDelta <= (1.0f / 255.0f + 1e-4f));
+                    }
                 }
             }
 
@@ -6906,61 +8191,426 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 CHECK(litLuma > shadowLuma * 1.35f);
             }
 
-            // 8.5: Halo page dilation across an unrendered virtual page boundary ([P1-2]).
-            // Receiver sits strictly inside page wy=-1 (x in [0.5, 2.80], boundary lightY=-2.0 is x=2.828427).
-            // The elevated blocker lies entirely in neighbor page wy=-2 (shadow x in [2.85, 4.50]) with ZERO
-            // main-camera pixels in wy=-2; PCSS near x=2.77 must still pull shadow across the border.
+            // 8.5: Halo page dilation across an unrendered virtual page boundary (ABI camera_block={0,4,0}).
+            // Ground lightY = -(x + 4) / sqrt(2), so page border lightY = -4.0 (wy=-2 vs wy=-3) sits at x = 1.656854 m.
+            // Receiver sits strictly inside wy=-2 (x in [-0.50, 1.645]); elevated blocker (48 m along L) sits strictly
+            // inside neighbor wy=-3 (shadow x in [1.66, 3.80]) with ZERO main-camera pixels in wy=-3.
             {
                 const float s = 0.70710678f;
                 const float sunSide[3]{s, s, 0.0f};
                 std::vector<uint8_t> bytes;
                 luciora_terrain_section_desc secRecv{}, secOffPageBlocker{};
                 const QuadSpec qRecv{
-                    .Pos = {{{0.5f, 0.0f, -9.0f}, {2.80f, 0.0f, -9.0f}, {2.80f, 0.0f, -11.0f}, {0.5f, 0.0f, -11.0f}}},
+                    .Pos = {{{-0.50f, 0.0f, -9.0f}, {1.645f, 0.0f, -9.0f}, {1.645f, 0.0f, -11.0f}, {-0.50f, 0.0f, -11.0f}}},
                     .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
                     .R = 255u,
                     .G = 255u,
                     .B = 255u,
                     .Alpha = 255u};
-                const float dFar = 18.0f * s;
+                const float dFar = 48.0f * s;
                 const QuadSpec qBlocker{
-                    .Pos = {{{2.85f + dFar, dFar, -6.0f}, {4.50f + dFar, dFar, -6.0f}, {4.50f + dFar, dFar, -14.0f}, {2.85f + dFar, dFar, -14.0f}}},
+                    .Pos = {{{1.66f + dFar, dFar, -6.0f}, {3.80f + dFar, dFar, -6.0f}, {3.80f + dFar, dFar, -14.0f}, {1.66f + dFar, dFar, -14.0f}}},
                     .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
                     .R = 180u,
                     .G = 180u,
                     .B = 180u,
                     .Alpha = 255u};
-                CHECK(makeLitSection(bytes, 1u, {0, 0, -11}, {&qRecv, 1u}, 0u, 240u, secRecv));
-                CHECK(makeLitSection(bytes, 2u, {15, 12, -14}, {&qBlocker, 1u}, 0u, 240u, secOffPageBlocker));
+                CHECK(makeLitSection(bytes, 1u, {-1, 0, -11}, {&qRecv, 1u}, 0u, 240u, secRecv));
+                CHECK(makeLitSection(bytes, 2u, {35, 33, -14}, {&qBlocker, 1u}, 0u, 240u, secOffPageBlocker));
                 auto pageBuf = makePageBuf(bytes);
                 CHECK(pageBuf.Gpu);
                 const luciora_terrain_section_desc secs[]{secRecv, secOffPageBlocker};
                 const uint32_t visRecv[]{1u};
                 const auto sceneBytes = makeS8SceneBytes(850u, 4.0f, sunSide, &pageBuf, secs, visRecv);
                 std::vector<uint8_t> rg;
+                S8ResolveExtra extra{};
                 CHECK(runShadowResolveCase(bytes, &pageBuf, sceneBytes,
                                            {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
-                                           true, rg));
-                auto sampleAt = [&](float wx, float wz) {
+                                           true, rg, &extra));
+
+                // Explicitly verify ABI anchorBlock={0,4,0} and distinct virtual pages for receiver vs blocker.
+                CHECK(extra.VsmParams.AnchorBlock[1] == 4);
+                const auto& vp = extra.VsmParams;
+                const float invPage0 = vp.CascadeBounds[1];
+                auto pageCoordAtWorld = [&](float wx, float wy, float wz) {
+                    const float rx = wx - float(vp.AnchorBlock[0]);
+                    const float ry = wy - float(vp.AnchorBlock[1]);
+                    const float rz = wz - float(vp.AnchorBlock[2]);
+                    const float lx = rx * vp.LightRight[0] + ry * vp.LightRight[1] + rz * vp.LightRight[2];
+                    const float ly = rx * vp.LightUp[0] + ry * vp.LightUp[1] + rz * vp.LightUp[2];
+                    return std::pair<int32_t, int32_t>{
+                        static_cast<int32_t>(std::floor(lx * invPage0)),
+                        static_cast<int32_t>(std::floor(ly * invPage0))};
+                };
+                const auto [recvPageX, recvPageY] = pageCoordAtWorld(1.62f, 0.0f, -10.0f);
+                const auto [blkPageX, blkPageY] = pageCoordAtWorld(1.66f + dFar, dFar, -10.0f);
+                CHECK(recvPageY == -2 && blkPageY == -3 && recvPageY != blkPageY);
+                const uint32_t vPageRecv = (static_cast<uint32_t>(recvPageY) & 15u) * shaders::kTitanVsmGridDim +
+                                           (static_cast<uint32_t>(recvPageX) & 15u);
+                const uint32_t vPageBlk = (static_cast<uint32_t>(blkPageY) & 15u) * shaders::kTitanVsmGridDim +
+                                          (static_cast<uint32_t>(blkPageX) & 15u);
+                CHECK((extra.PageTable[vPageRecv] & shaders::kTitanVsmPageResidentClean) != 0u);
+                CHECK((extra.PageTable[vPageBlk] & shaders::kTitanVsmPageResidentClean) != 0u);
+
+                bool valid85 = true;
+                auto sampleAt = [&](float wx, float wz) -> float {
                     const float d = -wz;
                     const float ndcX = wx / d;
                     const float ndcY = -4.0f / d;
                     const uint32_t px = static_cast<uint32_t>(std::clamp((ndcX * 0.5f + 0.5f) * float(kS8W), 0.0f, float(kS8W - 1u)));
                     const uint32_t py = static_cast<uint32_t>(std::clamp((ndcY * 0.5f + 0.5f) * float(kS8H), 0.0f, float(kS8H - 1u)));
-                    return static_cast<float>(rg[(size_t{py} * kS8W + px) * 2u]) / 255.0f;
+                    const size_t pIdx = size_t{py} * kS8W + px;
+                    if (extra.SurfaceValid[pIdx] == 0u) valid85 = false;
+                    return static_cast<float>(rg[pIdx * 2u]) / 255.0f;
                 };
-                const float interiorLit = sampleAt(1.0f, -10.0f);
-                const float borderPenumbra = sampleAt(2.77f, -10.0f);
-                std::printf("world_depth_test: %s Suite8.5 halo border interiorLit=%.3f borderPenumbra=%.3f\n",
-                            backendName, interiorLit, borderPenumbra);
+                const float interiorLit = sampleAt(0.20f, -10.0f);
+                const float borderPenumbra = sampleAt(1.62f, -10.0f);
+                std::printf("world_depth_test: %s Suite8.5 halo border pages=(%d vs %d) interiorLit=%.3f borderPenumbra=%.3f\n",
+                            backendName, recvPageY, blkPageY, interiorLit, borderPenumbra);
+                CHECK(valid85);
                 CHECK(interiorLit == 1.0f);
                 CHECK(borderPenumbra < 0.85f);
             }
 
-            // 8.6: Twilight sun + moon isolation ([P1-3]).
-            // Sun at +2 deg is blocked by behind-camera tower; moon at +20 deg shines from opposite side (-Z).
-            // The untracked moon must use skyVis rather than inheriting the sun's directShadow == 0.
+            // 8.6: Twilight sun + moon isolation with fixed atmospheric LUTs (zero ambient confounding)
+            // plus end-to-end ABI-compliant twilight validation.
             {
+                // Shared isolated DeferredLighting harness: holds atmosphere LUTs/volume fixed while controlling
+                // TitanLightingParams (SunDir/MoonDir/MoonIntensity/VsmFlags) and per-pixel DirectShadowMask.
+                constexpr uint32_t kDlW = 4u;
+                constexpr uint32_t kDlH = 1u;
+                const uint32_t hdrRowBytes = kDlW * 16u;  // RGBA32_FLOAT
+                const uint32_t hdrPitch = static_cast<uint32_t>((uint64_t{hdrRowBytes} + rgPitchAlign - 1u) / rgPitchAlign * rgPitchAlign);
+                auto rbHdr = device
+                                 .CreateBuffer({.Size = hdrPitch,
+                                                .Memory = radray::gpu::MemoryType::HostReadBack,
+                                                .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                                 .Release();
+                CHECK(rbHdr);
+
+                auto packOct16Cpu = [](float nx, float ny, float nz) {
+                    const float invL1 = 1.0f / (std::abs(nx) + std::abs(ny) + std::abs(nz));
+                    float ox = nx * invL1;
+                    float oy = ny * invL1;
+                    if (nz < 0.0f) {
+                        const float tx = (1.0f - std::abs(oy)) * (ox >= 0.0f ? 1.0f : -1.0f);
+                        const float ty = (1.0f - std::abs(ox)) * (oy >= 0.0f ? 1.0f : -1.0f);
+                        ox = tx;
+                        oy = ty;
+                    }
+                    const auto qx = static_cast<uint16_t>(std::clamp((ox * 0.5f + 0.5f) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+                    const auto qy = static_cast<uint16_t>(std::clamp((oy * 0.5f + 0.5f) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+                    return std::pair<uint16_t, uint16_t>{qx, qy};
+                };
+
+                // Pixel 0: upward ground with configurable shadow mask; Pixel 1: upward ground lit (mask=1);
+                // Pixel 2: west-facing wall with configurable shadow mask; Pixel 3: east-facing wall with configurable shadow mask.
+                auto runIsolatedDeferredLighting = [&](const shaders::TitanLightingParams& customLp,
+                                                       std::array<float, 4>& outLuma,
+                                                       uint8_t px0ShadowByte = 0u,
+                                                       uint8_t wallShadowByte = 0u) -> bool {
+                    struct DlState {
+                        TestHarness* Harness{};
+                        TitanAtmosphere Atmo{};
+                        VisibleScene Scene{};
+                        WorldRenderer World{};
+                        std::span<const radray::byte> FixedAtmoScene;
+                        luciora_gpu_buffer* PageBuf{};
+                        luciora_gpu_texture* WhiteTex{};
+                        std::span<const uint8_t> WhitePixels;
+                        shaders::TitanLightingParams Lp{};
+                        radray::gpu::Buffer* RbHdr{};
+                        decltype(packOct16Cpu) PackOct;
+                        uint8_t Px0Shadow{};
+                        uint8_t WallShadow{};
+                    };
+
+                    // Build minimal ABI-valid fixed-atmosphere scene so SkyViewLut & AerialPerspective3D never vary.
+                    std::vector<uint8_t> dummyHeap(64u, 0u);
+                    auto dummyBuf = makePageBuf(dummyHeap);
+                    if (!dummyBuf.Gpu) return false;
+                    const float fixedAtmoSun[3]{0.0f, 0.25f, 0.9682458f};
+                    const auto fixedSceneBytes = makeS8SceneBytes(8600u, 1.5f, fixedAtmoSun, &dummyBuf, {}, {});
+
+                    DlState st{h.get(), {}, {}, {}, fixedSceneBytes, &dummyBuf, &whiteTex, whitePixels, customLp, rbHdr.get(), packOct16Cpu, px0ShadowByte, wallShadowByte};
+                    TestFramePipeline::RunParams rp{};
+                    rp.HookData = &st;
+                    rp.SetupHook = +[](void* ud, radray::RDGBuilder& graph, radray::FrameSlot& slot) -> bool {
+                        auto* s = static_cast<DlState*>(ud);
+                        auto& memory = slot.GetMemoryResource();
+                        auto& luisa = s->Harness->Pipeline->Luisa();
+                        FrameTextureImports imports{graph, slot, luisa.Caps()};
+                        const auto pageHandle = graph.ImportPersistentOwned(s->PageBuf->Gpu);
+                        graph.MarkOutput(pageHandle);
+                        const auto texHandle = imports.Import(s->WhiteTex, true);
+                        graph.UploadTexture(texHandle, {0u, 0u, 0u, 0u, kWhiteDim, kWhiteDim},
+                                            radray::RDGTextureUploadSource::BorrowedBytes(std::as_bytes(s->WhitePixels)));
+                        graph.MarkOutput(texHandle);
+                        if (!s->World.Capture(memory, s->FixedAtmoScene, s->Scene, s->Harness->FakeOwner, luisa)) return false;
+
+                        WorldGraph wg{graph, imports, luisa, {}, {}, {}, {}, nullptr};
+                        CompiledWorldFrame frame{};
+                        frame.Scene = &s->World;
+                        TitanAtmosphereOutputs atmoOut{};
+                        if (!s->Atmo.Build(wg, frame, 2.0f, atmoOut)) return false;
+
+                        auto dlProg = luisa.Acquire(shaders::TitanDeferredLightingShaderDesc());
+                        if (!dlProg) return false;
+
+                        using radray::gpu::TextureDimension;
+                        using radray::gpu::TextureFormat;
+                        using radray::gpu::TextureUse;
+                        const auto mk2d = [&](uint32_t w, uint32_t hh, TextureFormat fmt, radray::gpu::TextureUses u) {
+                            return graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                        .Width = w,
+                                                        .Height = hh,
+                                                        .DepthOrArraySize = 1u,
+                                                        .MipLevels = 1u,
+                                                        .SampleCount = 1u,
+                                                        .Format = fmt,
+                                                        .Usage = u});
+                        };
+                        const auto kIn = TextureUse::Resource | TextureUse::CopyDestination;
+                        const auto gbA = mk2d(kDlW, kDlH, TextureFormat::RGBA8_UNORM, kIn);
+                        const auto gbB = mk2d(kDlW, kDlH, TextureFormat::RGBA16_UINT, kIn);
+                        const auto gbC = mk2d(kDlW, kDlH, TextureFormat::RGBA16_UINT, kIn);
+                        const auto depthTex = mk2d(kDlW, kDlH, TextureFormat::R32_FLOAT, kIn);
+                        const auto tileTex = mk2d(1u, 1u, TextureFormat::R32_UINT, kIn);
+                        const auto pre0A = mk2d(1u, 1u, TextureFormat::RGBA16_FLOAT, kIn);
+                        const auto shMask = mk2d(kDlW, kDlH, TextureFormat::RG8_UNORM, kIn);
+                        const auto aoTex = mk2d(1u, 1u, TextureFormat::RGBA8_UNORM, kIn);
+                        const auto hdrOut = mk2d(kDlW, kDlH, TextureFormat::RGBA32_FLOAT,
+                                                 TextureUse::UnorderedAccess | TextureUse::CopySource);
+
+                        std::array<uint8_t, kDlW * 4u> bytesA{};
+                        bytesA.fill(255u);
+                        const float invS2 = 0.70710678f;
+                        const auto [upX, upY] = s->PackOct(0.0f, 1.0f, 0.0f);
+                        const auto [westX, westY] = s->PackOct(-invS2, invS2, 0.0f);
+                        const auto [eastX, eastY] = s->PackOct(invS2, invS2, 0.0f);
+                        const uint16_t rmRough = uint16_t{200u} | (uint16_t{40u} << 8u);
+                        const std::array<uint16_t, kDlW * 4u> wordsB{
+                            upX, upY, 0u, rmRough,
+                            upX, upY, 0u, rmRough,
+                            westX, westY, 0u, rmRough,
+                            eastX, eastY, 0u, rmRough};
+                        const uint16_t validFlags = static_cast<uint16_t>(shaders::kTitanSurfaceValid << 4u);
+                        const uint16_t fullSky = static_cast<uint16_t>(255u << 8u);
+                        const std::array<uint16_t, kDlW * 4u> wordsC{
+                            0u, validFlags, fullSky, 0u,
+                            0u, validFlags, fullSky, 0u,
+                            0u, validFlags, fullSky, 0u,
+                            0u, validFlags, fullSky, 0u};
+                        const std::array<float, kDlW> wordsDepth{0.02f, 0.02f, 0.02f, 0.02f};  // ~5 m Reverse-Z depth
+                        const std::array<uint32_t, 1> wordsTile{shaders::kTitanTileStandardPbr};
+                        const std::array<uint16_t, 4> wordsZero16{0u, 0u, 0u, 0u};
+                        const std::array<uint8_t, kDlW * 2u> bytesShadow{
+                            s->Px0Shadow, 255u,    // px 0: configurable tracked shadow
+                            255u, 255u,            // px 1: tracked shadow = 1.0
+                            s->WallShadow, 255u,   // px 2: configurable west-wall tracked shadow
+                            s->WallShadow, 255u};  // px 3: configurable east-wall tracked shadow
+                        const std::array<uint8_t, 4> bytesWhite{255u, 255u, 255u, 255u};
+
+                        auto upload2d = [&](radray::RDGTextureHandle t, uint32_t w, uint32_t hh, auto dataArr) {
+                            graph.UploadTexture(
+                                t, {0u, 0u, 0u, 0u, w, hh},
+                                radray::RDGTextureUploadSource::Generated(
+                                    sizeof(dataArr), dataArr,
+                                    +[](const decltype(dataArr)& v, radray::RDGUploadWriteContext& c) noexcept {
+                                        if (c.Bytes.size() < sizeof(v)) return false;
+                                        std::memcpy(c.Bytes.data(), &v, sizeof(v));
+                                        return true;
+                                    }));
+                        };
+                        upload2d(gbA, kDlW, kDlH, bytesA);
+                        upload2d(gbB, kDlW, kDlH, wordsB);
+                        upload2d(gbC, kDlW, kDlH, wordsC);
+                        upload2d(depthTex, kDlW, kDlH, wordsDepth);
+                        upload2d(tileTex, 1u, 1u, wordsTile);
+                        upload2d(pre0A, 1u, 1u, wordsZero16);
+                        upload2d(shMask, kDlW, kDlH, bytesShadow);
+                        upload2d(aoTex, 1u, 1u, bytesWhite);
+
+                        auto lp = s->Lp;
+                        lp.ScreenWidth = kDlW;
+                        lp.ScreenHeight = kDlH;
+                        lp.Turbidity = atmoOut.Params.Turbidity;
+                        lp.AerialMaxDistM = atmoOut.AerialMaxDistM;
+                        lp.DimensionFlags = LUCIORA_DIM_OVERWORLD | LUCIORA_DIM_HAS_SKYLIGHT;
+                        lp.PlanetRadiusKm = atmoOut.Params.PlanetRadiusKm;
+                        lp.AtmosphereRadiusKm = atmoOut.Params.AtmosphereRadiusKm;
+                        lp.CameraAltitudeKm = atmoOut.Params.CameraAltitudeKm;
+                        lp.HasEnv = 1u;
+
+                        const LuisaTextureInput aerialIn{
+                            .Texture = atmoOut.AerialPerspective3D,
+                            .View = {.Dim = TextureDimension::Dim3D,
+                                     .Range = radray::gpu::SubresourceRange::AllSub(),
+                                     .Usage = radray::gpu::TextureViewUsage::Resource}};
+                        if (!AddLuisaComputePass(
+                                graph, "Suite8.IsolatedDeferredLighting",
+                                BindLuisaArgs(
+                                    dlProg, lp,
+                                    LuisaTextureInput{.Texture = gbA},
+                                    LuisaTextureInput{.Texture = gbB},
+                                    LuisaTextureInput{.Texture = gbC},
+                                    LuisaTextureInput{.Texture = depthTex},
+                                    LuisaTextureInput{.Texture = tileTex},
+                                    LuisaTextureInput{.Texture = pre0A},
+                                    LuisaTextureInput{.Texture = atmoOut.TransmittanceLut},
+                                    LuisaTextureInput{.Texture = atmoOut.SkyViewLut},
+                                    LuisaTextureInput{.Texture = atmoOut.TurquinLut},
+                                    aerialIn,
+                                    LuisaTextureInput{.Texture = shMask},
+                                    LuisaTextureInput{.Texture = aoTex},
+                                    LuisaTextureInput{.Texture = hdrOut}),
+                                kDlW, kDlH, 1u)) {
+                            return false;
+                        }
+
+                        const auto dst = graph.ImportBuffer(s->RbHdr, radray::gpu::BufferSyncState::Undefined(), radray::gpu::BufferSyncState::HostRead());
+                        struct HdrCpy {
+                            radray::RDGTextureHandle Src;
+                            radray::RDGBufferHandle Dst;
+                            radray::gpu::Texture* Image{};
+                        };
+                        auto cp = graph.AddCopyPass(
+                            "Suite8.CopyHdr", HdrCpy{hdrOut, dst},
+                            +[](const HdrCpy& d, radray::RDGCopyPassContext& c) noexcept {
+                                const auto t = c.ResolveBuffer(d.Dst);
+                                auto& cmd = c.GetCommandBuffer();
+                                cmd.CopyTextureToBuffer(t.Buffer.Get(), t.Offset, d.Image,
+                                                        {0u, 1u, 0u, 1u, radray::gpu::TextureAspect::Color});
+                                return cmd.IsValid();
+                            },
+                            +[](HdrCpy& d, radray::RDGPrepareContext& c) noexcept {
+                                d.Image = &c.Resolve(d.Src);
+                                return true;
+                            });
+                        cp.ReadTexture(hdrOut, {0u, 1u, 0u, 1u}).WriteBuffer(dst);
+                        graph.MarkOutput(dst);
+                        return true;
+                    };
+
+                    h->Scheduler->BeginFrame();
+                    h->Pipeline->Active = &rp;
+                    const auto run = h->Scheduler->RunFrame();
+                    h->Scheduler->WaitIdle();
+                    h->Pipeline->Active = nullptr;
+                    if (run == radray::FrameRunResult::DeviceLost || !rp.Ok) return false;
+                    if (!rbHdr->InvalidateMappedRange({0u, hdrPitch})) return false;
+                    float rgba[kDlW * 4u]{};
+                    std::memcpy(rgba, rbHdr->GetMappedData().Get(), sizeof(rgba));
+                    for (uint32_t i = 0u; i < kDlW; ++i) {
+                        outLuma[i] = 0.2126f * rgba[i * 4u + 0u] +
+                                     0.7152f * rgba[i * 4u + 1u] +
+                                     0.0722f * rgba[i * 4u + 2u];
+                    }
+                    return true;
+                };
+
+                // 8.6a: Fixed-atmosphere direct moon isolation (zero SkyViewLut / AerialPerspective confounding).
+                {
+                    shaders::TitanLightingParams baseLp{};
+                    // Inverse of MakeBaseView projection (m0=1, m5=1, m11=-1, m14=0.1 -> inv: m0=1, m5=1, m14=-1, m11=10, m15=0).
+                    baseLp.InvProj[0] = 1.0f;
+                    baseLp.InvProj[5] = 1.0f;
+                    baseLp.InvProj[11] = 10.0f;
+                    baseLp.InvProj[14] = -1.0f;
+                    baseLp.InvViewRot[0] = baseLp.InvViewRot[5] = baseLp.InvViewRot[10] = baseLp.InvViewRot[15] = 1.0f;
+                    const float sunElev = 4.0f * 3.14159265f / 180.0f;
+                    const float moonElev = 25.0f * 3.14159265f / 180.0f;
+                    baseLp.SunDir[0] = 0.0f;
+                    baseLp.SunDir[1] = std::sin(sunElev);
+                    baseLp.SunDir[2] = std::cos(sunElev);
+                    baseLp.SunIntensity = 20.0f;
+                    baseLp.MoonDir[0] = 0.0f;
+                    baseLp.MoonDir[1] = std::sin(moonElev);
+                    baseLp.MoonDir[2] = -std::cos(moonElev);
+                    baseLp.VsmLightRight[0] = 1.0f;
+                    baseLp.VsmLightUp[1] = 1.0f;
+                    baseLp.VsmOuterRadius = 288.0f;
+                    baseLp.VsmZHalfExtent = 384.0f;
+                    baseLp.VsmFlags = 1u | 2u | 8u;  // HasStatic360 | TrackingSun | Active
+
+                    auto lpMoonOff = baseLp;
+                    lpMoonOff.MoonIntensity = 0.0f;
+                    auto lpMoonOn = baseLp;
+                    lpMoonOn.MoonIntensity = 0.45f;
+
+                    std::array<float, 4> hdrShadowOff{}, hdrShadowOn{}, hdrLitOff{}, hdrLitOn{};
+                    CHECK(runIsolatedDeferredLighting(lpMoonOff, hdrShadowOff, 0u));
+                    CHECK(runIsolatedDeferredLighting(lpMoonOn, hdrShadowOn, 0u));
+                    CHECK(runIsolatedDeferredLighting(lpMoonOff, hdrLitOff, 255u));
+                    CHECK(runIsolatedDeferredLighting(lpMoonOn, hdrLitOn, 255u));
+                    const float moonDeltaShadow = hdrShadowOn[0] - hdrShadowOff[0];
+                    const float moonDeltaLit = hdrLitOn[0] - hdrLitOff[0];
+                    std::printf("world_depth_test: %s Suite8.6a isolated sunShadow=%.4f sunLit=%.4f moonDeltaShadow=%.5f moonDeltaLit=%.5f\n",
+                                backendName, hdrShadowOff[0], hdrLitOff[0], moonDeltaShadow, moonDeltaLit);
+                    // On the exact same pixel (identical V, N, distM, SkyViewLut, AerialPerspective), sun must be
+                    // occluded when mask=0 while untracked direct moon contributes identically for mask=0 vs mask=1.
+                    CHECK(hdrLitOff[0] > hdrShadowOff[0] * 3.0f);
+                    CHECK(moonDeltaShadow > 0.01f);
+                    CHECK(std::abs(moonDeltaShadow - moonDeltaLit) < 1e-4f);
+
+                    // 8.9: Dawn/dusk celestial tracking switch continuity across sunDir.y = -0.02f, normalized by
+                    // per-angle (mask=1 minus mask=0) direct celestial delta so moon hard-handoff jumps cannot hide.
+                    auto lpZeroDirect = baseLp;
+                    lpZeroDirect.SunIntensity = 0.0f;
+                    lpZeroDirect.MoonIntensity = 0.0f;
+                    std::array<float, 4> hdrAmbient{};
+                    CHECK(runIsolatedDeferredLighting(lpZeroDirect, hdrAmbient, 0u, 0u));
+
+                    const std::array<float, 7> kSweepSunY{-0.010f, -0.016f, -0.0195f, -0.0205f, -0.025f, -0.040f, -0.065f};
+                    std::array<float, 7> westCurve{}, eastCurve{}, eastNormVis{};
+                    for (size_t k = 0u; k < kSweepSunY.size(); ++k) {
+                        const float sy = kSweepSunY[k];
+                        const float sx = -std::sqrt(std::max(0.0f, 1.0f - sy * sy));
+                        luciora_environment_desc envSweep{};
+                        envSweep.struct_size = sizeof(envSweep);
+                        envSweep.dimension_flags = LUCIORA_DIM_OVERWORLD | LUCIORA_DIM_HAS_SKYLIGHT;
+                        envSweep.sun_direction[0] = sx;
+                        envSweep.sun_direction[1] = sy;
+                        envSweep.sun_direction[2] = 0.0f;
+                        envSweep.moon_direction[0] = -sx;
+                        envSweep.moon_direction[1] = -sy;
+                        envSweep.moon_direction[2] = 0.0f;
+                        float activeDir[3]{};
+                        bool trSun = false;
+                        bool trMoon = false;
+                        CHECK(SelectTitanShadowLight(envSweep, activeDir, trSun, trMoon));
+                        CHECK(trSun == (sy > -0.02f));
+                        CHECK(trMoon == (sy <= -0.02f));
+
+                        auto lpSweep = baseLp;
+                        std::copy_n(envSweep.sun_direction, 3u, lpSweep.SunDir);
+                        std::copy_n(envSweep.moon_direction, 3u, lpSweep.MoonDir);
+                        lpSweep.SunIntensity = 20.0f;
+                        lpSweep.MoonIntensity = 0.45f;
+                        lpSweep.VsmFlags = 1u | (trSun ? 2u : 0u) | (trMoon ? 4u : 0u) | 8u;
+                        std::array<float, 4> hdrShadow{}, hdrLit{};
+                        CHECK(runIsolatedDeferredLighting(lpSweep, hdrShadow, 0u, 0u));
+                        CHECK(runIsolatedDeferredLighting(lpSweep, hdrLit, 0u, 255u));
+                        westCurve[k] = hdrShadow[2];
+                        eastCurve[k] = hdrShadow[3];
+                        const float fullEastDirect = hdrLit[3] - hdrAmbient[3];
+                        CHECK(fullEastDirect > (k >= 2u ? 5e-4f : 1e-4f));
+                        eastNormVis[k] = (hdrShadow[3] - hdrAmbient[3]) / fullEastDirect;
+                    }
+                    const float switchJumpWest = std::abs(westCurve[3] - westCurve[2]);
+                    const float switchJumpEast = std::abs(eastCurve[3] - eastCurve[2]);
+                    const float switchJumpEastNorm = std::abs(eastNormVis[3] - eastNormVis[2]);
+                    std::printf("world_depth_test: %s Suite8.9 handoff jumpWest=%.6f jumpEast=%.6f eastNormJump=%.4f midVis=%.3f nightVis=%.4f\n",
+                                backendName, switchJumpWest, switchJumpEast, switchJumpEastNorm, eastNormVis[5], eastNormVis[6]);
+                    CHECK(switchJumpWest < 2e-4f);
+                    CHECK(switchJumpEast < 2e-4f);
+                    // Normalized [0, 1] direct-moon visibility rejects a 1.0->0.0 hard switch by 20x and verifies night occlusion.
+                    CHECK(switchJumpEastNorm < 0.05f);
+                    CHECK(eastNormVis[5] > 0.35f && eastNormVis[5] < 0.65f);
+                    CHECK(eastNormVis[6] < 0.02f);
+                }
+
+                // 8.6b: End-to-end ABI-compliant twilight pipeline check.
                 std::vector<uint8_t> bytes;
                 luciora_terrain_section_desc secGroundW{}, secGroundE{}, secTower{};
                 const QuadSpec qGroundW{
@@ -6992,9 +8642,9 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 CHECK(titanPipe.Configure(R"({"autoExposure":false,"exposureEv":2.0,"bloomStrength":0.0})"));
                 CHECK(h->UploadHeap(titanPipe, bytes));
 
-                auto runTwilightFrame = [&](uint64_t epoch, bool moonEnabled, float& outShadowLuma) -> bool {
+                auto runTwilightFrame = [&](uint64_t epoch, bool moonEnabled, float& outShadowLuma, float& outLitLuma) -> bool {
                     luciora_world_view_desc view = MakeBaseView();
-                    view.camera_fraction[1] = 1.5f;
+                    decomposeCamCoord(1.5, view.camera_block[1], view.camera_fraction[1]);
                     WorldFrameContext ctx{};
                     ctx.Block = &whiteTex;
                     ctx.Lightmap = &h->LightTex;
@@ -7140,28 +8790,1765 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
 
                     FrameReadout ro{};
                     if (!h->ExecuteBatch(titanPipe, cmds, {}, true, false, UINT32_MAX, &ro)) return false;
-                    float sum = 0.0f;
-                    uint32_t count = 0u;
-                    for (uint32_t px = 28u; px <= 35u; ++px) {
-                        const size_t idx = (size_t{22u} * kWidth + px) * 4u;
-                        sum += (0.2126f * float(ro.Color[idx + 0u]) +
+                    auto lumaAt = [&](uint32_t px, uint32_t py) {
+                        const size_t idx = (size_t{py} * kWidth + px) * 4u;
+                        return (0.2126f * float(ro.Color[idx + 0u]) +
                                 0.7152f * float(ro.Color[idx + 1u]) +
                                 0.0722f * float(ro.Color[idx + 2u])) /
                                255.0f;
+                    };
+                    float sum = 0.0f;
+                    uint32_t count = 0u;
+                    for (uint32_t px = 28u; px <= 35u; ++px) {
+                        sum += lumaAt(px, 22u);
                         ++count;
                     }
                     outShadowLuma = sum / float(count);
+                    float litSum = 0.0f;
+                    uint32_t litCount = 0u;
+                    for (uint32_t px = 8u; px <= 12u; ++px) {
+                        litSum += lumaAt(px, 22u);
+                        ++litCount;
+                    }
+                    outLitLuma = litSum / float(litCount);
                     return true;
                 };
 
                 float moonOffLuma = 0.0f;
+                float moonOffLitLuma = 0.0f;
                 float moonOnLuma = 0.0f;
-                CHECK(runTwilightFrame(860u, false, moonOffLuma));
-                CHECK(runTwilightFrame(861u, true, moonOnLuma));
+                float moonOnLitLuma = 0.0f;
+                CHECK(runTwilightFrame(860u, false, moonOffLuma, moonOffLitLuma));
+                CHECK(runTwilightFrame(861u, true, moonOnLuma, moonOnLitLuma));
                 titanPipe.OnDeactivate();
-                std::printf("world_depth_test: %s Suite8.6 twilight moonOff=%.4f moonOn=%.4f delta=%.4f\n",
-                            backendName, moonOffLuma, moonOnLuma, moonOnLuma - moonOffLuma);
+                std::printf("world_depth_test: %s Suite8.6b twilight moonOff=%.4f (lit=%.4f) moonOn=%.4f delta=%.4f\n",
+                            backendName, moonOffLuma, moonOffLitLuma, moonOnLuma, moonOnLuma - moonOffLuma);
+                CHECK(moonOffLitLuma > moonOffLuma * 1.15f);
                 CHECK(moonOnLuma > moonOffLuma + 0.005f);
+            }
+
+            // 8.7: Blocker search center tap + 128 m elevated outer penumbra (ISSUE-2) and 1/8 m low blocker
+            // across Cascade 0 and Cascade 1 without 19.2 cm depth-bias swallowing (ISSUE-3).
+            {
+                // 8.7a: Thin 2/16 m (0.125 m) suspended rod umbra + 128 m high roof outer penumbra at +0.40 m.
+                {
+                    const float sunZen[3]{0.0f, 0.9998477f, 0.0174524f};
+                    std::vector<uint8_t> bytes;
+                    luciora_terrain_section_desc secGnd{}, secRod{}, secRoof{};
+                    const QuadSpec qGnd{
+                        .Pos = {{{-5.0f, 0.0f, -4.0f}, {5.0f, 0.0f, -4.0f}, {5.0f, 0.0f, -14.0f}, {-5.0f, 0.0f, -14.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 255u,
+                        .G = 255u,
+                        .B = 255u,
+                        .Alpha = 255u};
+                    const QuadSpec qRod{
+                        .Pos = {{{-2.0625f, 4.0f, -3.5f}, {-1.9375f, 4.0f, -3.5f}, {-1.9375f, 4.0f, -14.5f}, {-2.0625f, 4.0f, -14.5f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 180u,
+                        .G = 180u,
+                        .B = 180u,
+                        .Alpha = 255u};
+                    const QuadSpec qRoof{
+                        .Pos = {{{1.50f, 128.0f, 0.0f}, {6.50f, 128.0f, 0.0f}, {6.50f, 128.0f, -14.0f}, {1.50f, 128.0f, -14.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 180u,
+                        .G = 180u,
+                        .B = 180u,
+                        .Alpha = 255u};
+                    CHECK(makeLitSection(bytes, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, secGnd));
+                    CHECK(makeLitSection(bytes, 2u, {-3, 4, -15}, {&qRod, 1u}, 0u, 240u, secRod));
+                    CHECK(makeLitSection(bytes, 3u, {1, 128, -14}, {&qRoof, 1u}, 0u, 240u, secRoof));
+                    auto pageBuf = makePageBuf(bytes);
+                    CHECK(pageBuf.Gpu);
+                    const luciora_terrain_section_desc secs[]{secGnd, secRod, secRoof};
+                    const uint32_t visGnd[]{1u};
+                    const auto sceneBytes = makeS8SceneBytes(870u, 3.0f, sunZen, &pageBuf, secs, visGnd);
+                    std::vector<uint8_t> rg;
+                    S8ResolveExtra extra{};
+                    CHECK(runShadowResolveCase(bytes, &pageBuf, sceneBytes,
+                                               {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                               true, rg, &extra));
+
+                    bool valid87a = true;
+                    auto sampleGnd = [&](float wx, float wz) -> float {
+                        const float d = -wz;
+                        const uint32_t px = static_cast<uint32_t>(std::clamp(((wx / d) * 0.5f + 0.5f) * float(kS8W), 0.0f, float(kS8W - 1u)));
+                        const uint32_t py = static_cast<uint32_t>(std::clamp(((-3.0f / d) * 0.5f + 0.5f) * float(kS8H), 0.0f, float(kS8H - 1u)));
+                        const size_t pIdx = size_t{py} * kS8W + px;
+                        if (extra.SurfaceValid[pIdx] == 0u) valid87a = false;
+                        return static_cast<float>(rg[pIdx * 2u]) / 255.0f;
+                    };
+
+                    float maxRodVis = 0.0f;
+                    float maxOuterPenumbra = 0.0f;
+                    float sumOuterPenumbra = 0.0f;
+                    uint32_t rowSamples = 0u;
+                    for (float wz = -6.5f; wz >= -11.5f; wz -= 0.5f) {
+                        maxRodVis = std::max(maxRodVis, sampleGnd(-2.0f, wz));
+                        const float outerV = sampleGnd(1.10f, wz);  // 0.40 m outside x=1.50 roof edge (penumbra radius = 0.592 m)
+                        maxOuterPenumbra = std::max(maxOuterPenumbra, outerV);
+                        sumOuterPenumbra += outerV;
+                        ++rowSamples;
+                    }
+                    const float avgOuterPenumbra = sumOuterPenumbra / float(rowSamples);
+                    const float roofUmbra = sampleGnd(2.40f, -9.0f);
+                    const float roofOutsideLit = sampleGnd(0.40f, -9.0f);
+                    std::printf("world_depth_test: %s Suite8.7a rodMaxVis=%.3f outer128m=(avg=%.3f max=%.3f) umbra=%.3f lit=%.3f\n",
+                                backendName, maxRodVis, avgOuterPenumbra, maxOuterPenumbra, roofUmbra, roofOutsideLit);
+                    CHECK(valid87a);
+                    CHECK(maxRodVis < 0.35f);
+                    CHECK(maxOuterPenumbra < 0.96f && avgOuterPenumbra > 0.55f && avgOuterPenumbra < 0.92f);
+                    CHECK(roofUmbra == 0.0f && roofOutsideLit == 1.0f);
+
+                    // 8.7a-ii: 64 m elevated 0.125 m thin rod off-center penumbra has zero ring-gap blind spots
+                    // across IGN rotation angles (including pixel (95, 83) at x ~ -2.191 m, ~20% physical occlusion).
+                    {
+                        std::vector<uint8_t> bytes64;
+                        luciora_terrain_section_desc secGnd64{}, secRod64{};
+                        const QuadSpec qRod64{
+                            .Pos = {{{-2.0625f, 64.0f, -2.5f}, {-1.9375f, 64.0f, -2.5f}, {-1.9375f, 64.0f, -15.5f}, {-2.0625f, 64.0f, -15.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        CHECK(makeLitSection(bytes64, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, secGnd64));
+                        CHECK(makeLitSection(bytes64, 2u, {-3, 64, -16}, {&qRod64, 1u}, 0u, 240u, secRod64));
+                        auto pageBuf64 = makePageBuf(bytes64);
+                        CHECK(pageBuf64.Gpu);
+                        const luciora_terrain_section_desc secs64[]{secGnd64, secRod64};
+                        const auto sceneBytes64 = makeS8SceneBytes(8701u, 3.0f, sunZen, &pageBuf64, secs64, visGnd);
+                        std::vector<uint8_t> rg64;
+                        S8ResolveExtra extra64{};
+                        CHECK(runShadowResolveCase(bytes64, &pageBuf64, sceneBytes64,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg64, &extra64));
+
+                        const size_t px95_83 = size_t{83u} * kS8W + 95u;
+                        CHECK(extra64.SurfaceValid[px95_83] != 0u);
+                        const float vis95_83 = static_cast<float>(rg64[px95_83 * 2u]) / 255.0f;
+
+                        float maxPen64 = 0.0f;
+                        float sumPen64 = 0.0f;
+                        uint32_t countPen64 = 0u;
+                        for (uint32_t py = 74u; py <= 96u; ++py) {
+                            const float ndcY = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                            const float d = -3.0f / ndcY;
+                            const uint32_t px = static_cast<uint32_t>(std::clamp(((-2.191f / d) * 0.5f + 0.5f) * float(kS8W), 0.0f, float(kS8W - 1u)));
+                            const size_t pIdx = size_t{py} * kS8W + px;
+                            CHECK(extra64.SurfaceValid[pIdx] != 0u);
+                            const float v = static_cast<float>(rg64[pIdx * 2u]) / 255.0f;
+                            maxPen64 = std::max(maxPen64, v);
+                            sumPen64 += v;
+                            ++countPen64;
+                        }
+                        const float avgPen64 = sumPen64 / float(countPen64);
+                        std::printf("world_depth_test: %s Suite8.7a-64m px(95,83)=%.3f penumbra=(avg=%.3f max=%.3f over %u rows)\n",
+                                    backendName, vis95_83, avgPen64, maxPen64, countPen64);
+                        CHECK(vis95_83 > 0.55f && vis95_83 < 0.95f);
+                        CHECK(maxPen64 < 0.96f && avgPen64 > 0.65f && avgPen64 < 0.92f);
+                    }
+
+                    // 8.7a-iii: Near 4 m rod umbra alongside an unrelated 128 m roof at x = -1.375 m (0.612 m outside
+                    // rod umbra pixel (102, 89) > 0.592 m solar cone) must never leak light into the near rod umbra.
+                    {
+                        std::vector<uint8_t> bytesAdj;
+                        luciora_terrain_section_desc secGndAdj{}, secRodAdj{}, secRoofAdj{};
+                        const QuadSpec qRoofAdj{
+                            .Pos = {{{-1.375f, 128.0f, 0.0f}, {3.625f, 128.0f, 0.0f}, {3.625f, 128.0f, -14.0f}, {-1.375f, 128.0f, -14.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        CHECK(makeLitSection(bytesAdj, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, secGndAdj));
+                        CHECK(makeLitSection(bytesAdj, 2u, {-3, 4, -15}, {&qRod, 1u}, 0u, 240u, secRodAdj));
+                        CHECK(makeLitSection(bytesAdj, 3u, {-2, 128, -14}, {&qRoofAdj, 1u}, 0u, 240u, secRoofAdj));
+                        auto pageBufAdj = makePageBuf(bytesAdj);
+                        CHECK(pageBufAdj.Gpu);
+                        const luciora_terrain_section_desc secsAdj[]{secGndAdj, secRodAdj, secRoofAdj};
+                        const auto sceneBytesAdj = makeS8SceneBytes(8702u, 3.0f, sunZen, &pageBufAdj, secsAdj, visGnd);
+                        std::vector<uint8_t> rgAdj;
+                        S8ResolveExtra extraAdj{};
+                        CHECK(runShadowResolveCase(bytesAdj, &pageBufAdj, sceneBytesAdj,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rgAdj, &extraAdj));
+                        const size_t px102_89 = size_t{89u} * kS8W + 102u;
+                        CHECK(extraAdj.SurfaceValid[px102_89] != 0u);
+                        const float vis102_89 = static_cast<float>(rgAdj[px102_89 * 2u]) / 255.0f;
+                        std::printf("world_depth_test: %s Suite8.7a-cone px(102,89)=%.4f\n", backendName, vis102_89);
+                        CHECK(vis102_89 < 0.05f);
+                    }
+
+                    // 8.7a-iv: 22 m elevated 0.125 m thin rod off-center penumbra (0.0486 m from edge inside 0.1018 m
+                    // penumbra, pixel (99, 87), ~20.8% physical occlusion) has zero radial cone-gate blind spots.
+                    {
+                        std::vector<uint8_t> bytes22;
+                        luciora_terrain_section_desc secGnd22{}, secRod22{};
+                        const QuadSpec qRod22{
+                            .Pos = {{{-2.0625f, 22.0f, -2.5f}, {-1.9375f, 22.0f, -2.5f}, {-1.9375f, 22.0f, -15.5f}, {-2.0625f, 22.0f, -15.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        CHECK(makeLitSection(bytes22, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, secGnd22));
+                        CHECK(makeLitSection(bytes22, 2u, {-3, 22, -16}, {&qRod22, 1u}, 0u, 240u, secRod22));
+                        auto pageBuf22 = makePageBuf(bytes22);
+                        CHECK(pageBuf22.Gpu);
+                        const luciora_terrain_section_desc secs22[]{secGnd22, secRod22};
+                        const auto sceneBytes22 = makeS8SceneBytes(8703u, 3.0f, sunZen, &pageBuf22, secs22, visGnd);
+                        std::vector<uint8_t> rg22;
+                        S8ResolveExtra extra22{};
+                        CHECK(runShadowResolveCase(bytes22, &pageBuf22, sceneBytes22,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg22, &extra22));
+
+                        const size_t px99_87 = size_t{87u} * kS8W + 99u;
+                        CHECK(extra22.SurfaceValid[px99_87] != 0u);
+                        const float vis99_87 = static_cast<float>(rg22[px99_87 * 2u]) / 255.0f;
+
+                        float maxPen22 = 0.0f;
+                        float sumPen22 = 0.0f;
+                        uint32_t countPen22 = 0u;
+                        for (uint32_t py = 60u; py <= 118u; ++py) {
+                            const float ndcY = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                            if (ndcY >= -0.05f) continue;
+                            const float d = -3.0f / ndcY;
+                            if (-d < -13.5f || -d > -4.5f) continue;
+                            for (uint32_t px = 70u; px <= 115u; ++px) {
+                                const float wx = (((float(px) + 0.5f) / float(kS8W)) * 2.0f - 1.0f) * d;
+                                if (wx < -2.128f || wx > -2.070f) continue;
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                CHECK(extra22.SurfaceValid[pIdx] != 0u);
+                                const float v = static_cast<float>(rg22[pIdx * 2u]) / 255.0f;
+                                maxPen22 = std::max(maxPen22, v);
+                                sumPen22 += v;
+                                ++countPen22;
+                            }
+                        }
+                        const float avgPen22 = sumPen22 / float(std::max(countPen22, 1u));
+                        std::printf("world_depth_test: %s Suite8.7a-22m px(99,87)=%.3f penumbra=(avg=%.3f max=%.3f over %u px)\n",
+                                    backendName, vis99_87, avgPen22, maxPen22, countPen22);
+                        CHECK(vis99_87 > 0.55f && vis99_87 < 0.95f);
+                        CHECK(countPen22 >= 30u && maxPen22 < 0.96f && avgPen22 > 0.55f && avgPen22 < 0.90f);
+                    }
+
+                    // 8.7a-v: Final PCF solar-cone filtering prevents an out-of-cone 4 m near plate (x <= 1.0 m)
+                    // from polluting the outer penumbra of a 128 m far roof (x >= 1.50 m, including pixel (145, 80)).
+                    {
+                        std::vector<uint8_t> bytesPcf;
+                        luciora_terrain_section_desc secGndPcf{}, secPlate4m{}, secRoofPcf{};
+                        const QuadSpec qPlate4m{
+                            .Pos = {{{-3.0f, 4.0f, -3.5f}, {1.0f, 4.0f, -3.5f}, {1.0f, 4.0f, -14.5f}, {-3.0f, 4.0f, -14.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        CHECK(makeLitSection(bytesPcf, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, secGndPcf));
+                        CHECK(makeLitSection(bytesPcf, 2u, {-3, 4, -15}, {&qPlate4m, 1u}, 0u, 240u, secPlate4m));
+                        CHECK(makeLitSection(bytesPcf, 3u, {1, 128, -14}, {&qRoof, 1u}, 0u, 240u, secRoofPcf));
+                        auto pageBufPcf = makePageBuf(bytesPcf);
+                        CHECK(pageBufPcf.Gpu);
+                        const luciora_terrain_section_desc secsPcf[]{secGndPcf, secPlate4m, secRoofPcf};
+                        const auto sceneBytesPcf = makeS8SceneBytes(8704u, 3.0f, sunZen, &pageBufPcf, secsPcf, visGnd);
+                        std::vector<uint8_t> rgPcf;
+                        S8ResolveExtra extraPcf{};
+                        CHECK(runShadowResolveCase(bytesPcf, &pageBufPcf, sceneBytesPcf,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rgPcf, &extraPcf));
+
+                        const size_t px145_80 = size_t{80u} * kS8W + 145u;
+                        CHECK(extra.SurfaceValid[px145_80] != 0u && extraPcf.SurfaceValid[px145_80] != 0u);
+                        const float visBase145_80 = static_cast<float>(rg[px145_80 * 2u]) / 255.0f;
+                        const float visWithPlate145_80 = static_cast<float>(rgPcf[px145_80 * 2u]) / 255.0f;
+
+                        float maxPollutionDelta = 0.0f;
+                        uint32_t checkedPcfStrip = 0u;
+                        for (uint32_t py = 74u; py <= 96u; ++py) {
+                            const float ndcY = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                            const float d = -3.0f / ndcY;
+                            for (uint32_t px = 135u; px <= 175u; ++px) {
+                                const float wx = (((float(px) + 0.5f) / float(kS8W)) * 2.0f - 1.0f) * d;
+                                if (wx < 1.05f || wx > 1.45f) continue;
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                CHECK(extra.SurfaceValid[pIdx] != 0u && extraPcf.SurfaceValid[pIdx] != 0u);
+                                const float vBase = static_cast<float>(rg[pIdx * 2u]) / 255.0f;
+                                const float vPlate = static_cast<float>(rgPcf[pIdx * 2u]) / 255.0f;
+                                maxPollutionDelta = std::max(maxPollutionDelta, std::abs(vPlate - vBase));
+                                ++checkedPcfStrip;
+                            }
+                        }
+                        // Control point directly under the 4 m near plate (x = 0.50 m, z = -9.0 m) must be pure umbra.
+                        const uint32_t plateCtrlPx = static_cast<uint32_t>(((0.50f / 9.0f) * 0.5f + 0.5f) * float(kS8W));
+                        const uint32_t plateCtrlPy = static_cast<uint32_t>(((-3.0f / 9.0f) * 0.5f + 0.5f) * float(kS8H));
+                        const float plateUmbraVis = static_cast<float>(rgPcf[(size_t{plateCtrlPy} * kS8W + plateCtrlPx) * 2u]) / 255.0f;
+                        std::printf("world_depth_test: %s Suite8.7a-pcfCone px(145,80)=(base=%.4f plate=%.4f) maxDelta=%.5f (%u px) plateUmbra=%.4f\n",
+                                    backendName, visBase145_80, visWithPlate145_80, maxPollutionDelta, checkedPcfStrip, plateUmbraVis);
+                        CHECK(visBase145_80 > 0.70f && visBase145_80 < 0.96f);
+                        CHECK(std::abs(visWithPlate145_80 - visBase145_80) < 1e-4f);
+                        CHECK(checkedPcfStrip >= 80u && maxPollutionDelta < 1e-4f);
+                        CHECK(plateUmbraVis == 0.0f);
+                    }
+
+                    // 8.7a-vi: Dual-layer occlusion monotonicity when a 4 m near plate (x <= 1.4375 m) and 128 m
+                    // far roof (x >= 1.50 m) simultaneously overlap the solar cone (including pixel (151, 79)).
+                    // Adding an opaque foreground blocker must never brighten the far roof's penumbra.
+                    {
+                        std::vector<uint8_t> bytesDual;
+                        luciora_terrain_section_desc secGndDual{}, secNearDual{}, secRoofDual{};
+                        const QuadSpec qNearDual{
+                            .Pos = {{{-3.0f, 4.0f, -3.5f}, {1.4375f, 4.0f, -3.5f}, {1.4375f, 4.0f, -14.5f}, {-3.0f, 4.0f, -14.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        CHECK(makeLitSection(bytesDual, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, secGndDual));
+                        CHECK(makeLitSection(bytesDual, 2u, {-3, 4, -15}, {&qNearDual, 1u}, 0u, 240u, secNearDual));
+                        CHECK(makeLitSection(bytesDual, 3u, {1, 128, -14}, {&qRoof, 1u}, 0u, 240u, secRoofDual));
+                        auto pageBufDual = makePageBuf(bytesDual);
+                        CHECK(pageBufDual.Gpu);
+                        const luciora_terrain_section_desc secsDual[]{secGndDual, secNearDual, secRoofDual};
+                        const auto sceneBytesDual = makeS8SceneBytes(8705u, 3.0f, sunZen, &pageBufDual, secsDual, visGnd);
+                        std::vector<uint8_t> rgDual;
+                        S8ResolveExtra extraDual{};
+                        CHECK(runShadowResolveCase(bytesDual, &pageBufDual, sceneBytesDual,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rgDual, &extraDual));
+
+                        const size_t px151_79 = size_t{79u} * kS8W + 151u;
+                        CHECK(extra.SurfaceValid[px151_79] != 0u && extraDual.SurfaceValid[px151_79] != 0u);
+                        const float visRoof151_79 = static_cast<float>(rg[px151_79 * 2u]) / 255.0f;
+                        const float visDual151_79 = static_cast<float>(rgDual[px151_79 * 2u]) / 255.0f;
+
+                        const size_t px152_80 = size_t{80u} * kS8W + 152u;
+                        CHECK(extra.SurfaceValid[px152_80] != 0u && extraDual.SurfaceValid[px152_80] != 0u);
+                        const float visRoof152_80 = static_cast<float>(rg[px152_80 * 2u]) / 255.0f;
+                        const float visDual152_80 = static_cast<float>(rgDual[px152_80 * 2u]) / 255.0f;
+
+                        float maxBrightening = 0.0f;
+                        float maxOutOfConeDarkening = 0.0f;
+                        uint32_t checkedDualStrip = 0u;
+                        uint32_t checkedOutOfConeInner = 0u;
+                        for (uint32_t py = 74u; py <= 96u; ++py) {
+                            const float ndcY = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                            const float d = -3.0f / ndcY;
+                            for (uint32_t px = 135u; px <= 195u; ++px) {
+                                const float wx = (((float(px) + 0.5f) / float(kS8W)) * 2.0f - 1.0f) * d;
+                                if (wx < 0.95f || wx > 2.20f) continue;
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                CHECK(extra.SurfaceValid[pIdx] != 0u && extraDual.SurfaceValid[pIdx] != 0u);
+                                const float vRoof = static_cast<float>(rg[pIdx * 2u]) / 255.0f;
+                                const float vDual = static_cast<float>(rgDual[pIdx * 2u]) / 255.0f;
+                                maxBrightening = std::max(maxBrightening, vDual - vRoof);
+                                ++checkedDualStrip;
+                                // For wx >= 1.48 m (> 1.4375 m + 0.0185 m near-plate solar cone + 1.5 texels),
+                                // the 4 m near plate is completely outside the solar cone and must not darken the roof penumbra.
+                                if (wx >= 1.48f) {
+                                    maxOutOfConeDarkening = std::max(maxOutOfConeDarkening, vRoof - vDual);
+                                    ++checkedOutOfConeInner;
+                                }
+                            }
+                        }
+                        std::printf("world_depth_test: %s Suite8.7a-dualMono px(151,79)=(%.4f->%.4f) px(152,80)=(%.4f->%.4f) maxBright=%.5f (%u px) maxDarkOut=%.5f (%u px)\n",
+                                    backendName, visRoof151_79, visDual151_79, visRoof152_80, visDual152_80,
+                                    maxBrightening, checkedDualStrip, maxOutOfConeDarkening, checkedOutOfConeInner);
+                        CHECK(visRoof151_79 > 0.45f && visRoof151_79 < 0.65f);
+                        CHECK(visDual151_79 > 0.35f && visDual151_79 <= visRoof151_79 + 1e-4f);
+                        CHECK(visRoof152_80 > 0.40f && visRoof152_80 < 0.60f);
+                        CHECK(std::abs(visDual152_80 - visRoof152_80) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(checkedDualStrip >= 200u && maxBrightening <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(checkedOutOfConeInner >= 150u && maxOutOfConeDarkening <= (1.0f / 255.0f + 1e-4f));
+                    }
+
+                    // 8.7a-viii: Deferred sector pullback prevents an out-of-cone 4 m narrow foreground plate
+                    // (x in [1.3125, 1.50]) from consuming angular sectors and erasing a 100 m roof penumbra
+                    // (including pixel (146, 82) at x ~ 1.220 m).
+                    {
+                        const QuadSpec qRoof100{
+                            .Pos = {{{1.50f, 100.0f, 0.0f}, {6.50f, 100.0f, 0.0f}, {6.50f, 100.0f, -14.0f}, {1.50f, 100.0f, -14.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qNear16{
+                            .Pos = {{{1.3125f, 4.0f, -3.5f}, {1.50f, 4.0f, -3.5f}, {1.50f, 4.0f, -14.5f}, {1.3125f, 4.0f, -14.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytesR100, bytesR100P;
+                        luciora_terrain_section_desc sG0{}, sR0{}, sG1{}, sN1{}, sR1{};
+                        CHECK(makeLitSection(bytesR100, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, sG0));
+                        CHECK(makeLitSection(bytesR100, 2u, {1, 100, -14}, {&qRoof100, 1u}, 0u, 240u, sR0));
+                        CHECK(makeLitSection(bytesR100P, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, sG1));
+                        CHECK(makeLitSection(bytesR100P, 2u, {1, 4, -15}, {&qNear16, 1u}, 0u, 240u, sN1));
+                        CHECK(makeLitSection(bytesR100P, 3u, {1, 100, -14}, {&qRoof100, 1u}, 0u, 240u, sR1));
+                        auto pbR100 = makePageBuf(bytesR100);
+                        auto pbR100P = makePageBuf(bytesR100P);
+                        CHECK(pbR100.Gpu && pbR100P.Gpu);
+                        const luciora_terrain_section_desc secsR100[]{sG0, sR0};
+                        const luciora_terrain_section_desc secsR100P[]{sG1, sN1, sR1};
+                        const auto scR100 = makeS8SceneBytes(8707u, 3.0f, sunZen, &pbR100, secsR100, visGnd);
+                        const auto scR100P = makeS8SceneBytes(8708u, 3.0f, sunZen, &pbR100P, secsR100P, visGnd);
+                        std::vector<uint8_t> rgR100, rgR100P;
+                        S8ResolveExtra exR100{}, exR100P{};
+                        CHECK(runShadowResolveCase(bytesR100, &pbR100, scR100,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rgR100, &exR100));
+                        CHECK(runShadowResolveCase(bytesR100P, &pbR100P, scR100P,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rgR100P, &exR100P));
+
+                        const size_t px146_82 = size_t{82u} * kS8W + 146u;
+                        CHECK(exR100.SurfaceValid[px146_82] != 0u && exR100P.SurfaceValid[px146_82] != 0u);
+                        const float vBase146_82 = static_cast<float>(rgR100[px146_82 * 2u]) / 255.0f;
+                        const float vPlate146_82 = static_cast<float>(rgR100P[px146_82 * 2u]) / 255.0f;
+                        float maxDelta16 = 0.0f;
+                        uint32_t cnt16 = 0u;
+                        for (uint32_t py = 74u; py <= 96u; ++py) {
+                            const float ndcY = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                            const float d = -3.0f / ndcY;
+                            for (uint32_t px = 135u; px <= 170u; ++px) {
+                                const float wx = (((float(px) + 0.5f) / float(kS8W)) * 2.0f - 1.0f) * d;
+                                if (wx < 1.05f || wx > 1.28f) continue;
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                CHECK(exR100.SurfaceValid[pIdx] != 0u && exR100P.SurfaceValid[pIdx] != 0u);
+                                const float vb = static_cast<float>(rgR100[pIdx * 2u]) / 255.0f;
+                                const float vp = static_cast<float>(rgR100P[pIdx * 2u]) / 255.0f;
+                                maxDelta16 = std::max(maxDelta16, std::abs(vp - vb));
+                                ++cnt16;
+                            }
+                        }
+                        std::printf("world_depth_test: %s Suite8.7a-sectorPull px(146,82)=(%.4f->%.4f) maxDelta=%.5f (%u px)\n",
+                                    backendName, vBase146_82, vPlate146_82, maxDelta16, cnt16);
+                        CHECK(vBase146_82 > 0.70f && vBase146_82 < 0.92f);
+                        CHECK(std::abs(vPlate146_82 - vBase146_82) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(cnt16 >= 50u && maxDelta16 <= (1.0f / 255.0f + 1e-4f));
+
+                        // Higher-score invalid foreground plate (53 m at x in [1.3125, 1.50]) must not evict
+                        // a lower-score valid far roof candidate (140 m at x >= 1.50) in the same sector (ISSUE-16).
+                        const QuadSpec qRoof140{
+                            .Pos = {{{1.50f, 140.0f, 0.0f}, {6.50f, 140.0f, 0.0f}, {6.50f, 140.0f, -14.0f}, {1.50f, 140.0f, -14.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qNear53{
+                            .Pos = {{{1.3125f, 53.0f, -3.5f}, {1.50f, 53.0f, -3.5f}, {1.50f, 53.0f, -14.5f}, {1.3125f, 53.0f, -14.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytesR140, bytesR140P;
+                        luciora_terrain_section_desc sG140_0{}, sR140_0{}, sG140_1{}, sN53_1{}, sR140_1{};
+                        CHECK(makeLitSection(bytesR140, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, sG140_0));
+                        CHECK(makeLitSection(bytesR140, 2u, {1, 140, -14}, {&qRoof140, 1u}, 0u, 240u, sR140_0));
+                        CHECK(makeLitSection(bytesR140P, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, sG140_1));
+                        CHECK(makeLitSection(bytesR140P, 2u, {1, 53, -15}, {&qNear53, 1u}, 0u, 240u, sN53_1));
+                        CHECK(makeLitSection(bytesR140P, 3u, {1, 140, -14}, {&qRoof140, 1u}, 0u, 240u, sR140_1));
+                        auto pbR140 = makePageBuf(bytesR140);
+                        auto pbR140P = makePageBuf(bytesR140P);
+                        CHECK(pbR140.Gpu && pbR140P.Gpu);
+                        const luciora_terrain_section_desc secsR140[]{sG140_0, sR140_0};
+                        const luciora_terrain_section_desc secsR140P[]{sG140_1, sN53_1, sR140_1};
+                        const auto scR140 = makeS8SceneBytes(8720u, 3.0f, sunZen, &pbR140, secsR140, visGnd);
+                        const auto scR140P = makeS8SceneBytes(8721u, 3.0f, sunZen, &pbR140P, secsR140P, visGnd);
+                        std::vector<uint8_t> rgR140, rgR140P;
+                        S8ResolveExtra exR140{}, exR140P{};
+                        CHECK(runShadowResolveCase(bytesR140, &pbR140, scR140,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rgR140, &exR140));
+                        CHECK(runShadowResolveCase(bytesR140P, &pbR140P, scR140P,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rgR140P, &exR140P));
+                        const size_t px144_80 = size_t{80u} * kS8W + 144u;
+                        CHECK(exR140.SurfaceValid[px144_80] != 0u && exR140P.SurfaceValid[px144_80] != 0u);
+                        const float vBase144_80 = static_cast<float>(rgR140[px144_80 * 2u]) / 255.0f;
+                        const float vPlate144_80 = static_cast<float>(rgR140P[px144_80 * 2u]) / 255.0f;
+
+                        // When a 55 m narrow foreground plate actually hits on primary pullback (sectorPrimaryHit = 1),
+                        // remaining pullback budget must still confirm the 140 m far roof envelope at pixel (144, 81) (ISSUE-16).
+                        const QuadSpec qNear55{
+                            .Pos = {{{1.3125f, 55.0f, -3.5f}, {1.50f, 55.0f, -3.5f}, {1.50f, 55.0f, -14.5f}, {1.3125f, 55.0f, -14.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytesR140P55;
+                        luciora_terrain_section_desc sG140_2{}, sN55_2{}, sR140_2{};
+                        CHECK(makeLitSection(bytesR140P55, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, sG140_2));
+                        CHECK(makeLitSection(bytesR140P55, 2u, {1, 55, -15}, {&qNear55, 1u}, 0u, 240u, sN55_2));
+                        CHECK(makeLitSection(bytesR140P55, 3u, {1, 140, -14}, {&qRoof140, 1u}, 0u, 240u, sR140_2));
+                        auto pbR140P55 = makePageBuf(bytesR140P55);
+                        CHECK(pbR140P55.Gpu);
+                        const luciora_terrain_section_desc secsR140P55[]{sG140_2, sN55_2, sR140_2};
+                        const auto scR140P55 = makeS8SceneBytes(8725u, 3.0f, sunZen, &pbR140P55, secsR140P55, visGnd);
+                        std::vector<uint8_t> rgR140P55;
+                        S8ResolveExtra exR140P55{};
+                        CHECK(runShadowResolveCase(bytesR140P55, &pbR140P55, scR140P55,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rgR140P55, &exR140P55));
+                        const size_t px144_81 = size_t{81u} * kS8W + 144u;
+                        CHECK(exR140.SurfaceValid[px144_81] != 0u && exR140P55.SurfaceValid[px144_81] != 0u);
+                        const float vBase144_81 = static_cast<float>(rgR140[px144_81 * 2u]) / 255.0f;
+                        const float vPlate55_144_81 = static_cast<float>(rgR140P55[px144_81 * 2u]) / 255.0f;
+                        std::printf("world_depth_test: %s Suite8.7a-sectorAlt px(144,80)=(%.4f->%.4f) px(144,81)=(%.4f->%.4f)\n",
+                                    backendName, vBase144_80, vPlate144_80, vBase144_81, vPlate55_144_81);
+                        CHECK(vBase144_80 > 0.80f && vBase144_80 < 0.94f);
+                        CHECK(std::abs(vPlate144_80 - vBase144_80) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(vBase144_81 > 0.80f && vBase144_81 < 0.94f);
+                        CHECK(vPlate55_144_81 <= vBase144_81 + (1.0f / 255.0f + 1e-4f));
+                        CHECK(std::abs(vPlate55_144_81 - vBase144_81) <= (1.0f / 255.0f + 1e-4f));
+                    }
+
+                    // 8.7a-ix: Three-layer blocker hierarchy (both near-in-cone + mid-out-of-cone and
+                    // reversed mid-in-cone + near-out-of-cone, plus negative depth-jump rejection).
+                    {
+                        const QuadSpec qMid40{
+                            .Pos = {{{-3.0f, 40.0f, -2.0f}, {-2.25f, 40.0f, -2.0f}, {-2.25f, 40.0f, -15.0f}, {-3.0f, 40.0f, -15.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qRoof19{
+                            .Pos = {{{-1.625f, 128.0f, 0.0f}, {3.625f, 128.0f, 0.0f}, {3.625f, 128.0f, -14.0f}, {-1.625f, 128.0f, -14.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes3L;
+                        luciora_terrain_section_desc sG3{}, sRod3{}, sMid3{}, sRoof3{};
+                        CHECK(makeLitSection(bytes3L, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, sG3));
+                        CHECK(makeLitSection(bytes3L, 2u, {-3, 4, -15}, {&qRod, 1u}, 0u, 240u, sRod3));
+                        CHECK(makeLitSection(bytes3L, 3u, {-3, 40, -15}, {&qMid40, 1u}, 0u, 240u, sMid3));
+                        CHECK(makeLitSection(bytes3L, 4u, {-2, 128, -14}, {&qRoof19, 1u}, 0u, 240u, sRoof3));
+                        auto pb3L = makePageBuf(bytes3L);
+                        CHECK(pb3L.Gpu);
+                        const luciora_terrain_section_desc secs3L[]{sG3, sRod3, sMid3, sRoof3};
+                        const auto sc3L = makeS8SceneBytes(8709u, 3.0f, sunZen, &pb3L, secs3L, visGnd);
+                        std::vector<uint8_t> rg3L;
+                        S8ResolveExtra ex3L{};
+                        CHECK(runShadowResolveCase(bytes3L, &pb3L, sc3L,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg3L, &ex3L));
+                        const size_t px102_89 = size_t{89u} * kS8W + 102u;
+                        const size_t px94_78 = size_t{78u} * kS8W + 94u;
+                        CHECK(ex3L.SurfaceValid[px102_89] != 0u && ex3L.SurfaceValid[px94_78] != 0u);
+                        const float v3L_102_89 = static_cast<float>(rg3L[px102_89 * 2u]) / 255.0f;
+                        const float v3L_94_78 = static_cast<float>(rg3L[px94_78 * 2u]) / 255.0f;
+
+                        // Reversed hierarchy (ISSUE-19): 40 m umbra plate + out-of-cone 4 m plate (rReproj < rNear) + 128 m roof.
+                        const QuadSpec qUmbra40{
+                            .Pos = {{{-2.25f, 40.0f, -2.0f}, {-1.75f, 40.0f, -2.0f}, {-1.75f, 40.0f, -15.0f}, {-2.25f, 40.0f, -15.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qOut4{
+                            .Pos = {{{-3.0f, 4.0f, -2.0f}, {-2.3125f, 4.0f, -2.0f}, {-2.3125f, 4.0f, -15.0f}, {-3.0f, 4.0f, -15.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes3LRev;
+                        luciora_terrain_section_desc sGR{}, sOut4{}, sUmbra40{}, sRoofR{};
+                        CHECK(makeLitSection(bytes3LRev, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, sGR));
+                        CHECK(makeLitSection(bytes3LRev, 2u, {-3, 4, -15}, {&qOut4, 1u}, 0u, 240u, sOut4));
+                        CHECK(makeLitSection(bytes3LRev, 3u, {-3, 40, -15}, {&qUmbra40, 1u}, 0u, 240u, sUmbra40));
+                        CHECK(makeLitSection(bytes3LRev, 4u, {-2, 128, -14}, {&qRoof19, 1u}, 0u, 240u, sRoofR));
+                        auto pb3LRev = makePageBuf(bytes3LRev);
+                        CHECK(pb3LRev.Gpu);
+                        const luciora_terrain_section_desc secs3LRev[]{sGR, sOut4, sUmbra40, sRoofR};
+                        const auto sc3LRev = makeS8SceneBytes(8722u, 3.0f, sunZen, &pb3LRev, secs3LRev, visGnd);
+                        std::vector<uint8_t> rg3LRev;
+                        S8ResolveExtra ex3LRev{};
+                        CHECK(runShadowResolveCase(bytes3LRev, &pb3LRev, sc3LRev,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg3LRev, &ex3LRev));
+                        CHECK(ex3LRev.SurfaceValid[px102_89] != 0u && ex3LRev.SurfaceValid[px94_78] != 0u);
+                        const float vRev_102_89 = static_cast<float>(rg3LRev[px102_89 * 2u]) / 255.0f;
+                        const float vRev_94_78 = static_cast<float>(rg3LRev[px94_78 * 2u]) / 255.0f;
+
+                        // Negative depth-jump rejection (ISSUE-17): out-of-cone 28 m plate must not accept reprojection onto 20 m narrow plate.
+                        const QuadSpec qNarrow20{
+                            .Pos = {{{1.25f, 20.0f, -3.5f}, {1.375f, 20.0f, -3.5f}, {1.375f, 20.0f, -14.5f}, {1.25f, 20.0f, -14.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qPlate28{
+                            .Pos = {{{-3.0f, 28.0f, -3.5f}, {1.25f, 28.0f, -3.5f}, {1.25f, 28.0f, -14.5f}, {-3.0f, 28.0f, -14.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes17A, bytes17B;
+                        luciora_terrain_section_desc sG17A{}, sN20A{}, sR17A{}, sG17B{}, sP28B{}, sN20B{}, sR17B{};
+                        CHECK(makeLitSection(bytes17A, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, sG17A));
+                        CHECK(makeLitSection(bytes17A, 2u, {1, 20, -15}, {&qNarrow20, 1u}, 0u, 240u, sN20A));
+                        CHECK(makeLitSection(bytes17A, 3u, {1, 128, -14}, {&qRoof, 1u}, 0u, 240u, sR17A));
+                        CHECK(makeLitSection(bytes17B, 1u, {-5, 0, -14}, {&qGnd, 1u}, 0u, 240u, sG17B));
+                        CHECK(makeLitSection(bytes17B, 2u, {-3, 28, -15}, {&qPlate28, 1u}, 0u, 240u, sP28B));
+                        CHECK(makeLitSection(bytes17B, 3u, {1, 20, -15}, {&qNarrow20, 1u}, 0u, 240u, sN20B));
+                        CHECK(makeLitSection(bytes17B, 4u, {1, 128, -14}, {&qRoof, 1u}, 0u, 240u, sR17B));
+                        auto pb17A = makePageBuf(bytes17A);
+                        auto pb17B = makePageBuf(bytes17B);
+                        CHECK(pb17A.Gpu && pb17B.Gpu);
+                        const luciora_terrain_section_desc secs17A[]{sG17A, sN20A, sR17A};
+                        const luciora_terrain_section_desc secs17B[]{sG17B, sP28B, sN20B, sR17B};
+                        const auto sc17A = makeS8SceneBytes(8723u, 3.0f, sunZen, &pb17A, secs17A, visGnd);
+                        const auto sc17B = makeS8SceneBytes(8724u, 3.0f, sunZen, &pb17B, secs17B, visGnd);
+                        std::vector<uint8_t> rg17A, rg17B;
+                        S8ResolveExtra ex17A{}, ex17B{};
+                        CHECK(runShadowResolveCase(bytes17A, &pb17A, sc17A,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17A, &ex17A));
+                        CHECK(runShadowResolveCase(bytes17B, &pb17B, sc17B,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17B, &ex17B));
+                        const size_t px153_74 = size_t{74u} * kS8W + 153u;
+                        CHECK(ex17A.SurfaceValid[px153_74] != 0u && ex17B.SurfaceValid[px153_74] != 0u);
+                        const float v17Base = static_cast<float>(rg17A[px153_74 * 2u]) / 255.0f;
+                        const float v17Plate28 = static_cast<float>(rg17B[px153_74 * 2u]) / 255.0f;
+
+                        std::printf("world_depth_test: %s Suite8.7a-3layer fwd=(%.4f,%.4f) rev=(%.4f,%.4f) negJump(153,74)=(%.4f->%.4f)\n",
+                                    backendName, v3L_102_89, v3L_94_78, vRev_102_89, vRev_94_78, v17Base, v17Plate28);
+                        CHECK(v3L_102_89 < 0.05f && v3L_94_78 < 0.05f);
+                        CHECK(vRev_102_89 < 0.05f && vRev_94_78 < 0.05f);
+                        CHECK(v17Base > 0.50f && v17Base < 0.65f);
+                        CHECK(std::abs(v17Plate28 - v17Base) <= (1.0f / 255.0f + 1e-4f));
+
+                        // Detached 92 m grazing wall separation under 0.573 deg sunrise (far wall x = 100, z in [-6.375, -4]
+                        // vs out-of-cone near wall x = 8, z in [-20, -6.4375] at pixel (116, 67)): Reverse-Z max-depth
+                        // ray-projection check must reject cross-wall perpH drift without darkening 0.50 -> 0.25 (ISSUE-17).
+                        const float invLen17G = 1.0f / std::sqrt(1.0f + 0.01f * 0.01f);
+                        const float sun17G[3]{1.0f * invLen17G, 0.01f * invLen17G, 0.0f};
+                        const QuadSpec qGnd17G{
+                            .Pos = {{{-16.0f, 0.0f, -4.0f}, {0.0f, 0.0f, -4.0f}, {0.0f, 0.0f, -20.0f}, {-16.0f, 0.0f, -20.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 255u,
+                            .G = 255u,
+                            .B = 255u,
+                            .Alpha = 255u};
+                        const QuadSpec qFarW100{
+                            .Pos = {{{100.0f, 0.0f, -4.0f}, {100.0f, 3.0f, -4.0f}, {100.0f, 3.0f, -6.375f}, {100.0f, 0.0f, -6.375f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qNearW8{
+                            .Pos = {{{8.0f, 0.0f, -6.4375f}, {8.0f, 3.0f, -6.4375f}, {8.0f, 3.0f, -20.0f}, {8.0f, 0.0f, -20.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes17GFar, bytes17GBoth;
+                        luciora_terrain_section_desc sG17GF{}, sW100F{}, sG17GB{}, sW100B{}, sW8B{};
+                        CHECK(makeLitSection(bytes17GFar, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17GF));
+                        CHECK(makeLitSection(bytes17GFar, 2u, {100, 0, -7}, {&qFarW100, 1u}, 0u, 240u, sW100F));
+                        CHECK(makeLitSection(bytes17GBoth, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17GB));
+                        CHECK(makeLitSection(bytes17GBoth, 2u, {100, 0, -7}, {&qFarW100, 1u}, 0u, 240u, sW100B));
+                        CHECK(makeLitSection(bytes17GBoth, 3u, {8, 0, -20}, {&qNearW8, 1u}, 0u, 240u, sW8B));
+                        auto pb17GFar = makePageBuf(bytes17GFar);
+                        auto pb17GBoth = makePageBuf(bytes17GBoth);
+                        CHECK(pb17GFar.Gpu && pb17GBoth.Gpu);
+                        const luciora_terrain_section_desc secs17GFar[]{sG17GF, sW100F};
+                        const luciora_terrain_section_desc secs17GBoth[]{sG17GB, sW100B, sW8B};
+                        const auto sc17GFar = makeS8SceneBytes(8726u, 3.0f, sun17G, &pb17GFar, secs17GFar, visGnd);
+                        const auto sc17GBoth = makeS8SceneBytes(8727u, 3.0f, sun17G, &pb17GBoth, secs17GBoth, visGnd);
+                        std::vector<uint8_t> rg17GFar, rg17GBoth;
+                        S8ResolveExtra ex17GFar{}, ex17GBoth{};
+                        CHECK(runShadowResolveCase(bytes17GFar, &pb17GFar, sc17GFar,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17GFar, &ex17GFar));
+                        CHECK(runShadowResolveCase(bytes17GBoth, &pb17GBoth, sc17GBoth,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17GBoth, &ex17GBoth));
+                        const size_t px116_67 = size_t{67u} * kS8W + 116u;
+                        CHECK(ex17GFar.SurfaceValid[px116_67] != 0u && ex17GBoth.SurfaceValid[px116_67] != 0u);
+                        const float v17GFar = static_cast<float>(rg17GFar[px116_67 * 2u]) / 255.0f;
+                        const float v17GBoth = static_cast<float>(rg17GBoth[px116_67 * 2u]) / 255.0f;
+
+                        // Direct rNear hit max-depth ray-projection check (ISSUE-17): far wall x = 100, z in [-7.5, -4]
+                        // plus out-of-cone near wall x = 7, z in [-20, -7.5] at pixel (110, 76) must reject rNear taps
+                        // that hit the 100 m wall when their physical solar-cone projection falls in an empty rFar texel.
+                        const QuadSpec qFarW100_75{
+                            .Pos = {{{100.0f, 0.0f, -4.0f}, {100.0f, 3.0f, -4.0f}, {100.0f, 3.0f, -7.5f}, {100.0f, 0.0f, -7.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qNearW7_75{
+                            .Pos = {{{7.0f, 0.0f, -7.5f}, {7.0f, 3.0f, -7.5f}, {7.0f, 3.0f, -20.0f}, {7.0f, 0.0f, -20.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes17NFar, bytes17NBoth;
+                        luciora_terrain_section_desc sG17NF{}, sW100NF{}, sG17NB{}, sW100NB{}, sW7NB{};
+                        CHECK(makeLitSection(bytes17NFar, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17NF));
+                        CHECK(makeLitSection(bytes17NFar, 2u, {100, 0, -8}, {&qFarW100_75, 1u}, 0u, 240u, sW100NF));
+                        CHECK(makeLitSection(bytes17NBoth, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17NB));
+                        CHECK(makeLitSection(bytes17NBoth, 2u, {100, 0, -8}, {&qFarW100_75, 1u}, 0u, 240u, sW100NB));
+                        CHECK(makeLitSection(bytes17NBoth, 3u, {7, 0, -20}, {&qNearW7_75, 1u}, 0u, 240u, sW7NB));
+                        auto pb17NFar = makePageBuf(bytes17NFar);
+                        auto pb17NBoth = makePageBuf(bytes17NBoth);
+                        CHECK(pb17NFar.Gpu && pb17NBoth.Gpu);
+                        const luciora_terrain_section_desc secs17NFar[]{sG17NF, sW100NF};
+                        const luciora_terrain_section_desc secs17NBoth[]{sG17NB, sW100NB, sW7NB};
+                        const auto sc17NFar = makeS8SceneBytes(8728u, 3.0f, sun17G, &pb17NFar, secs17NFar, visGnd);
+                        const auto sc17NBoth = makeS8SceneBytes(8729u, 3.0f, sun17G, &pb17NBoth, secs17NBoth, visGnd);
+                        std::vector<uint8_t> rg17NFar, rg17NBoth;
+                        S8ResolveExtra ex17NFar{}, ex17NBoth{};
+                        CHECK(runShadowResolveCase(bytes17NFar, &pb17NFar, sc17NFar,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17NFar, &ex17NFar));
+                        CHECK(runShadowResolveCase(bytes17NBoth, &pb17NBoth, sc17NBoth,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17NBoth, &ex17NBoth));
+                        const size_t px110_76 = size_t{76u} * kS8W + 110u;
+                        CHECK(ex17NFar.SurfaceValid[px110_76] != 0u && ex17NBoth.SurfaceValid[px110_76] != 0u);
+                        const float v17NFar = static_cast<float>(rg17NFar[px110_76 * 2u]) / 255.0f;
+                        const float v17NBoth = static_cast<float>(rg17NBoth[px110_76 * 2u]) / 255.0f;
+
+                        // Short-distance 7.5 m wall separation (far wall x = 31, z in [-5.5, -4] plus out-of-cone
+                        // near wall x = 23.5, z in [-20, -5.5625] at pixel (107, 57)): max-depth contradiction must
+                        // also gate the rRayNear <= rNearTap + 1.5*texelSize branch (0.3125 -> 0.3125, ISSUE-17).
+                        const QuadSpec qFarW31{
+                            .Pos = {{{31.0f, 0.0f, -4.0f}, {31.0f, 3.0f, -4.0f}, {31.0f, 3.0f, -5.5f}, {31.0f, 0.0f, -5.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qNearW23_5{
+                            .Pos = {{{23.5f, 0.0f, -5.5625f}, {23.5f, 3.0f, -5.5625f}, {23.5f, 3.0f, -20.0f}, {23.5f, 0.0f, -20.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes17SFar, bytes17SBoth;
+                        luciora_terrain_section_desc sG17SF{}, sW31SF{}, sG17SB{}, sW31SB{}, sW23SB{};
+                        CHECK(makeLitSection(bytes17SFar, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17SF));
+                        CHECK(makeLitSection(bytes17SFar, 2u, {31, 0, -6}, {&qFarW31, 1u}, 0u, 240u, sW31SF));
+                        CHECK(makeLitSection(bytes17SBoth, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17SB));
+                        CHECK(makeLitSection(bytes17SBoth, 2u, {31, 0, -6}, {&qFarW31, 1u}, 0u, 240u, sW31SB));
+                        CHECK(makeLitSection(bytes17SBoth, 3u, {23, 0, -20}, {&qNearW23_5, 1u}, 0u, 240u, sW23SB));
+                        auto pb17SFar = makePageBuf(bytes17SFar);
+                        auto pb17SBoth = makePageBuf(bytes17SBoth);
+                        CHECK(pb17SFar.Gpu && pb17SBoth.Gpu);
+                        const luciora_terrain_section_desc secs17SFar[]{sG17SF, sW31SF};
+                        const luciora_terrain_section_desc secs17SBoth[]{sG17SB, sW31SB, sW23SB};
+                        const auto sc17SFar = makeS8SceneBytes(8730u, 3.0f, sun17G, &pb17SFar, secs17SFar, visGnd);
+                        const auto sc17SBoth = makeS8SceneBytes(8731u, 3.0f, sun17G, &pb17SBoth, secs17SBoth, visGnd);
+                        std::vector<uint8_t> rg17SFar, rg17SBoth;
+                        S8ResolveExtra ex17SFar{}, ex17SBoth{};
+                        CHECK(runShadowResolveCase(bytes17SFar, &pb17SFar, sc17SFar,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17SFar, &ex17SFar));
+                        CHECK(runShadowResolveCase(bytes17SBoth, &pb17SBoth, sc17SBoth,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17SBoth, &ex17SBoth));
+                        const size_t px107_57 = size_t{57u} * kS8W + 107u;
+                        CHECK(ex17SFar.SurfaceValid[px107_57] != 0u && ex17SBoth.SurfaceValid[px107_57] != 0u);
+                        const float v17SFar = static_cast<float>(rg17SFar[px107_57 * 2u]) / 255.0f;
+                        const float v17SBoth = static_cast<float>(rg17SBoth[px107_57 * 2u]) / 255.0f;
+
+                        // Sub-1.5-texel radius delta 5.0 m wall separation (far wall x = 28.5, z in [-5.5, -4] plus
+                        // out-of-cone near wall x = 23.5, z in [-20, -5.5625] at pixel (107, 57)): rProj - rNear ~
+                        // 0.02313 m < 1.5*texelSize (0.02344 m) must still reject rNear hits landing back inside an
+                        // empty/behind-receiver rFar texel (0.25 -> 0.25, ISSUE-17).
+                        const QuadSpec qFarW28_5{
+                            .Pos = {{{28.5f, 0.0f, -4.0f}, {28.5f, 3.0f, -4.0f}, {28.5f, 3.0f, -5.5f}, {28.5f, 0.0f, -5.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes17M5Far, bytes17M5Both;
+                        luciora_terrain_section_desc sG17M5F{}, sW28M5F{}, sG17M5B{}, sW28M5B{}, sW23M5B{};
+                        CHECK(makeLitSection(bytes17M5Far, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17M5F));
+                        CHECK(makeLitSection(bytes17M5Far, 2u, {28, 0, -6}, {&qFarW28_5, 1u}, 0u, 240u, sW28M5F));
+                        CHECK(makeLitSection(bytes17M5Both, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17M5B));
+                        CHECK(makeLitSection(bytes17M5Both, 2u, {28, 0, -6}, {&qFarW28_5, 1u}, 0u, 240u, sW28M5B));
+                        CHECK(makeLitSection(bytes17M5Both, 3u, {23, 0, -20}, {&qNearW23_5, 1u}, 0u, 240u, sW23M5B));
+                        auto pb17M5Far = makePageBuf(bytes17M5Far);
+                        auto pb17M5Both = makePageBuf(bytes17M5Both);
+                        CHECK(pb17M5Far.Gpu && pb17M5Both.Gpu);
+                        const luciora_terrain_section_desc secs17M5Far[]{sG17M5F, sW28M5F};
+                        const luciora_terrain_section_desc secs17M5Both[]{sG17M5B, sW28M5B, sW23M5B};
+                        const auto sc17M5Far = makeS8SceneBytes(8732u, 3.0f, sun17G, &pb17M5Far, secs17M5Far, visGnd);
+                        const auto sc17M5Both = makeS8SceneBytes(8733u, 3.0f, sun17G, &pb17M5Both, secs17M5Both, visGnd);
+                        std::vector<uint8_t> rg17M5Far, rg17M5Both;
+                        S8ResolveExtra ex17M5Far{}, ex17M5Both{};
+                        CHECK(runShadowResolveCase(bytes17M5Far, &pb17M5Far, sc17M5Far,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17M5Far, &ex17M5Far));
+                        CHECK(runShadowResolveCase(bytes17M5Both, &pb17M5Both, sc17M5Both,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17M5Both, &ex17M5Both));
+                        CHECK(ex17M5Far.SurfaceValid[px107_57] != 0u && ex17M5Both.SurfaceValid[px107_57] != 0u);
+                        const float v17M5Far = static_cast<float>(rg17M5Far[px107_57 * 2u]) / 255.0f;
+                        const float v17M5Both = static_cast<float>(rg17M5Both[px107_57 * 2u]) / 255.0f;
+
+                        // Extended horizontal ground x in [-16, 16] control for 5.0 m wall separation (ISSUE-17):
+                        // rFar tap j = 11 hits positive-light-Z uphill receiver ground (dist1M ~ 7.919 m, !isBlocker1),
+                        // and short-range max-depth contradiction must still reject rNear far-wall double-counting.
+                        const QuadSpec qGnd17GR{
+                            .Pos = {{{0.0f, 0.0f, -4.0f}, {16.0f, 0.0f, -4.0f}, {16.0f, 0.0f, -20.0f}, {0.0f, 0.0f, -20.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 255u,
+                            .G = 255u,
+                            .B = 255u,
+                            .Alpha = 255u};
+                        const uint32_t visGnd17Ext[]{1u, 2u};
+                        std::vector<uint8_t> bytes17M5EFar, bytes17M5EBoth;
+                        luciora_terrain_section_desc sG17M5EFL{}, sG17M5EFR{}, sW28M5EF{};
+                        luciora_terrain_section_desc sG17M5EBL{}, sG17M5EBR{}, sW28M5EB{}, sW23M5EB{};
+                        CHECK(makeLitSection(bytes17M5EFar, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17M5EFL));
+                        CHECK(makeLitSection(bytes17M5EFar, 2u, {0, 0, -20}, {&qGnd17GR, 1u}, 0u, 240u, sG17M5EFR));
+                        CHECK(makeLitSection(bytes17M5EFar, 3u, {28, 0, -6}, {&qFarW28_5, 1u}, 0u, 240u, sW28M5EF));
+                        CHECK(makeLitSection(bytes17M5EBoth, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17M5EBL));
+                        CHECK(makeLitSection(bytes17M5EBoth, 2u, {0, 0, -20}, {&qGnd17GR, 1u}, 0u, 240u, sG17M5EBR));
+                        CHECK(makeLitSection(bytes17M5EBoth, 3u, {28, 0, -6}, {&qFarW28_5, 1u}, 0u, 240u, sW28M5EB));
+                        CHECK(makeLitSection(bytes17M5EBoth, 4u, {23, 0, -20}, {&qNearW23_5, 1u}, 0u, 240u, sW23M5EB));
+                        auto pb17M5EFar = makePageBuf(bytes17M5EFar);
+                        auto pb17M5EBoth = makePageBuf(bytes17M5EBoth);
+                        CHECK(pb17M5EFar.Gpu && pb17M5EBoth.Gpu);
+                        const luciora_terrain_section_desc secs17M5EFar[]{sG17M5EFL, sG17M5EFR, sW28M5EF};
+                        const luciora_terrain_section_desc secs17M5EBoth[]{sG17M5EBL, sG17M5EBR, sW28M5EB, sW23M5EB};
+                        const auto sc17M5EFar = makeS8SceneBytes(8734u, 3.0f, sun17G, &pb17M5EFar, secs17M5EFar, visGnd17Ext);
+                        const auto sc17M5EBoth = makeS8SceneBytes(8735u, 3.0f, sun17G, &pb17M5EBoth, secs17M5EBoth, visGnd17Ext);
+                        std::vector<uint8_t> rg17M5EFar, rg17M5EBoth;
+                        S8ResolveExtra ex17M5EFar{}, ex17M5EBoth{};
+                        CHECK(runShadowResolveCase(bytes17M5EFar, &pb17M5EFar, sc17M5EFar,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17M5EFar, &ex17M5EFar));
+                        CHECK(runShadowResolveCase(bytes17M5EBoth, &pb17M5EBoth, sc17M5EBoth,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17M5EBoth, &ex17M5EBoth));
+                        CHECK(ex17M5EFar.SurfaceValid[px107_57] != 0u && ex17M5EBoth.SurfaceValid[px107_57] != 0u);
+                        const float v17M5EFar = static_cast<float>(rg17M5EFar[px107_57 * 2u]) / 255.0f;
+                        const float v17M5EBoth = static_cast<float>(rg17M5EBoth[px107_57 * 2u]) / 255.0f;
+
+                        // Inward-reprojection short-distance shared-Z-boundary walls when hasNearLayer == false
+                        // (far wall x = 9.5, z in [-7.5, -4] vs out-of-cone near wall x = 5.5 at pixel (94, 76) and
+                        // x = 7.0 at pixel (106, 76), ISSUE-17): rFar tap hits the out-of-cone near wall and
+                        // reprojects inward onto the far wall across the z = -7.5 gap; PackOct8 perpendicular
+                        // tolerance + short-range max-depth contradiction must reject cross-wall merges (0.0625 -> 0.0625)
+                        // while preserving penumbra monotonicity across the full edge strip.
+                        const QuadSpec qFarW9_5{
+                            .Pos = {{{9.5f, 0.0f, -4.0f}, {9.5f, 3.0f, -4.0f}, {9.5f, 3.0f, -7.5f}, {9.5f, 0.0f, -7.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qNearW5_5{
+                            .Pos = {{{5.5f, 0.0f, -7.5f}, {5.5f, 3.0f, -7.5f}, {5.5f, 3.0f, -20.0f}, {5.5f, 0.0f, -20.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes17RFar, bytes17R4Both, bytes17R25Both;
+                        luciora_terrain_section_desc sG17RF{}, sW95RF{};
+                        luciora_terrain_section_desc sG17R4B{}, sW95R4B{}, sW55R4B{};
+                        luciora_terrain_section_desc sG17R25B{}, sW95R25B{}, sW70R25B{};
+                        CHECK(makeLitSection(bytes17RFar, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17RF));
+                        CHECK(makeLitSection(bytes17RFar, 2u, {9, 0, -8}, {&qFarW9_5, 1u}, 0u, 240u, sW95RF));
+                        CHECK(makeLitSection(bytes17R4Both, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17R4B));
+                        CHECK(makeLitSection(bytes17R4Both, 2u, {9, 0, -8}, {&qFarW9_5, 1u}, 0u, 240u, sW95R4B));
+                        CHECK(makeLitSection(bytes17R4Both, 3u, {5, 0, -20}, {&qNearW5_5, 1u}, 0u, 240u, sW55R4B));
+                        CHECK(makeLitSection(bytes17R25Both, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17R25B));
+                        CHECK(makeLitSection(bytes17R25Both, 2u, {9, 0, -8}, {&qFarW9_5, 1u}, 0u, 240u, sW95R25B));
+                        CHECK(makeLitSection(bytes17R25Both, 3u, {7, 0, -20}, {&qNearW7_75, 1u}, 0u, 240u, sW70R25B));
+                        auto pb17RFar = makePageBuf(bytes17RFar);
+                        auto pb17R4Both = makePageBuf(bytes17R4Both);
+                        auto pb17R25Both = makePageBuf(bytes17R25Both);
+                        CHECK(pb17RFar.Gpu && pb17R4Both.Gpu && pb17R25Both.Gpu);
+                        const luciora_terrain_section_desc secs17RFar[]{sG17RF, sW95RF};
+                        const luciora_terrain_section_desc secs17R4Both[]{sG17R4B, sW95R4B, sW55R4B};
+                        const luciora_terrain_section_desc secs17R25Both[]{sG17R25B, sW95R25B, sW70R25B};
+                        const auto sc17RFar = makeS8SceneBytes(8736u, 3.0f, sun17G, &pb17RFar, secs17RFar, visGnd);
+                        const auto sc17R4Both = makeS8SceneBytes(8737u, 3.0f, sun17G, &pb17R4Both, secs17R4Both, visGnd);
+                        const auto sc17R25Both = makeS8SceneBytes(8738u, 3.0f, sun17G, &pb17R25Both, secs17R25Both, visGnd);
+                        std::vector<uint8_t> rg17RFar, rg17R4Both, rg17R25Both;
+                        S8ResolveExtra ex17RFar{}, ex17R4Both{}, ex17R25Both{};
+                        CHECK(runShadowResolveCase(bytes17RFar, &pb17RFar, sc17RFar,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17RFar, &ex17RFar));
+                        CHECK(runShadowResolveCase(bytes17R4Both, &pb17R4Both, sc17R4Both,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17R4Both, &ex17R4Both));
+                        CHECK(runShadowResolveCase(bytes17R25Both, &pb17R25Both, sc17R25Both,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17R25Both, &ex17R25Both));
+                        const size_t px94_76 = size_t{76u} * kS8W + 94u;
+                        const size_t px106_76 = size_t{76u} * kS8W + 106u;
+                        CHECK(ex17RFar.SurfaceValid[px94_76] != 0u && ex17R4Both.SurfaceValid[px94_76] != 0u);
+                        CHECK(ex17RFar.SurfaceValid[px106_76] != 0u && ex17R25Both.SurfaceValid[px106_76] != 0u);
+                        const float v17R4Far = static_cast<float>(rg17RFar[px94_76 * 2u]) / 255.0f;
+                        const float v17R4Both = static_cast<float>(rg17R4Both[px94_76 * 2u]) / 255.0f;
+                        const float v17R25Far = static_cast<float>(rg17RFar[px106_76 * 2u]) / 255.0f;
+                        const float v17R25Both = static_cast<float>(rg17R25Both[px106_76 * 2u]) / 255.0f;
+                        constexpr float kC0TexelM = 2.0f / float(shaders::kTitanVsmPageTexels);
+                        constexpr float kSunHalfTan = 0.0046251555f;
+                        auto evalReprojStripStats = [](const S8ResolveExtra& exF,
+                                                       const std::vector<uint8_t>& rgF,
+                                                       const S8ResolveExtra& exB4,
+                                                       const std::vector<uint8_t>& rgB4,
+                                                       const S8ResolveExtra& exB25,
+                                                       const std::vector<uint8_t>& rgB25,
+                                                       float sunX,
+                                                       float& outMaxB4Bright,
+                                                       float& outMaxB25Bright,
+                                                       float& outMaxOut4Abs,
+                                                       float& outMaxOut25Abs,
+                                                       uint32_t& outStripCnt,
+                                                       uint32_t& outOut4Cnt,
+                                                       uint32_t& outOut25Cnt) {
+                            outMaxB4Bright = 0.0f;
+                            outMaxB25Bright = 0.0f;
+                            outMaxOut4Abs = 0.0f;
+                            outMaxOut25Abs = 0.0f;
+                            outStripCnt = 0u;
+                            outOut4Cnt = 0u;
+                            outOut25Cnt = 0u;
+                            for (uint32_t py = 72u; py <= 80u; ++py) {
+                                const float ndcY = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                                const float hitD = -3.0f / ndcY;
+                                const float hitZ = -hitD;
+                                for (uint32_t px = 88u; px <= 120u; ++px) {
+                                    const size_t pIdx = size_t{py} * kS8W + px;
+                                    if (exF.SurfaceValid[pIdx] == 0u ||
+                                        exB4.SurfaceValid[pIdx] == 0u ||
+                                        exB25.SurfaceValid[pIdx] == 0u) {
+                                        continue;
+                                    }
+                                    const float ndcX = ((float(px) + 0.5f) / float(kS8W)) * 2.0f - 1.0f;
+                                    const float hitX = ndcX * hitD;
+                                    const float vFar = static_cast<float>(rgF[pIdx * 2u]) / 255.0f;
+                                    const float vB4 = static_cast<float>(rgB4[pIdx * 2u]) / 255.0f;
+                                    const float vB25 = static_cast<float>(rgB25[pIdx * 2u]) / 255.0f;
+                                    outMaxB4Bright = std::max(outMaxB4Bright, vB4 - vFar);
+                                    outMaxB25Bright = std::max(outMaxB25Bright, vB25 - vFar);
+                                    ++outStripCnt;
+                                    const float dist4M = (5.5f - hitX) / sunX;
+                                    const float dist25M = (7.0f - hitX) / sunX;
+                                    const float acc4M = std::max(dist4M * kSunHalfTan, 0.65f * kC0TexelM) + 0.5f * kC0TexelM;
+                                    const float acc25M = std::max(dist25M * kSunHalfTan, 0.65f * kC0TexelM) + 0.5f * kC0TexelM;
+                                    if (hitZ - (-7.5f) > acc4M + 1e-4f) {
+                                        outMaxOut4Abs = std::max(outMaxOut4Abs, std::abs(vB4 - vFar));
+                                        ++outOut4Cnt;
+                                    }
+                                    if (hitZ - (-7.5f) > acc25M + 1e-4f) {
+                                        outMaxOut25Abs = std::max(outMaxOut25Abs, std::abs(vB25 - vFar));
+                                        ++outOut25Cnt;
+                                    }
+                                }
+                            }
+                        };
+                        float max17R4Bright = 0.0f;
+                        float max17R25Bright = 0.0f;
+                        float max17R4OutAbs = 0.0f;
+                        float max17R25OutAbs = 0.0f;
+                        uint32_t cnt17RStrip = 0u;
+                        uint32_t cnt17R4Out = 0u;
+                        uint32_t cnt17R25Out = 0u;
+                        evalReprojStripStats(ex17RFar, rg17RFar, ex17R4Both, rg17R4Both, ex17R25Both, rg17R25Both,
+                                             sun17G[0], max17R4Bright, max17R25Bright, max17R4OutAbs, max17R25OutAbs,
+                                             cnt17RStrip, cnt17R4Out, cnt17R25Out);
+
+                        // Lower solar elevation normalize(400, 2, 0) (~0.286 deg) on the same 4.0 m and 2.5 m
+                        // shared-Z-boundary walls at pixel (103, 76) (ISSUE-17): both walls lie within the
+                        // PackOct8 perpendicular height band, so detachedForeground must reject cross-wall
+                        // inward reprojection against the depth-concentrated confirmed solar-cone blocker
+                        // (0.0625 -> 0.0625) and keep bidirectional visibility delta zero outside the cone.
+                        const float invLen17Low = 1.0f / std::sqrt(400.0f * 400.0f + 2.0f * 2.0f);
+                        const float sun17Low[3]{400.0f * invLen17Low, 2.0f * invLen17Low, 0.0f};
+                        const auto sc17RLFar = makeS8SceneBytes(8739u, 3.0f, sun17Low, &pb17RFar, secs17RFar, visGnd);
+                        const auto sc17RL4Both = makeS8SceneBytes(8740u, 3.0f, sun17Low, &pb17R4Both, secs17R4Both, visGnd);
+                        const auto sc17RL25Both = makeS8SceneBytes(8741u, 3.0f, sun17Low, &pb17R25Both, secs17R25Both, visGnd);
+                        std::vector<uint8_t> rg17RLFar, rg17RL4Both, rg17RL25Both;
+                        S8ResolveExtra ex17RLFar{}, ex17RL4Both{}, ex17RL25Both{};
+                        CHECK(runShadowResolveCase(bytes17RFar, &pb17RFar, sc17RLFar,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17RLFar, &ex17RLFar));
+                        CHECK(runShadowResolveCase(bytes17R4Both, &pb17R4Both, sc17RL4Both,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17RL4Both, &ex17RL4Both));
+                        CHECK(runShadowResolveCase(bytes17R25Both, &pb17R25Both, sc17RL25Both,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17RL25Both, &ex17RL25Both));
+                        const size_t px103_76 = size_t{76u} * kS8W + 103u;
+                        CHECK(ex17RLFar.SurfaceValid[px103_76] != 0u &&
+                              ex17RL4Both.SurfaceValid[px103_76] != 0u &&
+                              ex17RL25Both.SurfaceValid[px103_76] != 0u);
+                        const float v17RLFar = static_cast<float>(rg17RLFar[px103_76 * 2u]) / 255.0f;
+                        const float v17RL4Both = static_cast<float>(rg17RL4Both[px103_76 * 2u]) / 255.0f;
+                        const float v17RL25Both = static_cast<float>(rg17RL25Both[px103_76 * 2u]) / 255.0f;
+                        float max17RL4Bright = 0.0f;
+                        float max17RL25Bright = 0.0f;
+                        float max17RL4OutAbs = 0.0f;
+                        float max17RL25OutAbs = 0.0f;
+                        uint32_t cnt17RLStrip = 0u;
+                        uint32_t cnt17RL4Out = 0u;
+                        uint32_t cnt17RL25Out = 0u;
+                        evalReprojStripStats(ex17RLFar, rg17RLFar, ex17RL4Both, rg17RL4Both, ex17RL25Both, rg17RL25Both,
+                                             sun17Low[0], max17RL4Bright, max17RL25Bright, max17RL4OutAbs, max17RL25OutAbs,
+                                             cnt17RLStrip, cnt17RL4Out, cnt17RL25Out);
+
+                        // Tilted far-wall variants x = 9.5 + 2*(z + 7.5) and x = 9.5 - 2*(z + 7.5) (z in [-7.5, -4])
+                        // under sun17Low at pixel (103, 76) (ISSUE-17): global confirmed blocker spread (~0.188 m)
+                        // exceeds the local 2-texel step bound (~0.112 m), so detachedForeground must compare global
+                        // blocker spread against maxSearchJumpZM rather than local maxJumpRefZM (0.0625 -> 0.0625)
+                        // and keep bidirectional visibility delta zero across all cone-exterior strip pixels.
+                        const QuadSpec qFarWTiltPos{
+                            .Pos = {{{16.5f, 0.0f, -4.0f}, {16.5f, 3.0f, -4.0f}, {9.5f, 3.0f, -7.5f}, {9.5f, 0.0f, -7.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qFarWTiltNeg{
+                            .Pos = {{{2.5f, 0.0f, -4.0f}, {2.5f, 3.0f, -4.0f}, {9.5f, 3.0f, -7.5f}, {9.5f, 0.0f, -7.5f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes17RTPFar, bytes17RTP4Both, bytes17RTP25Both;
+                        luciora_terrain_section_desc sG17RTPF{}, sWTPRTPF{};
+                        luciora_terrain_section_desc sG17RTP4B{}, sWTPRTP4B{}, sW55RTP4B{};
+                        luciora_terrain_section_desc sG17RTP25B{}, sWTPRTP25B{}, sW70RTP25B{};
+                        CHECK(makeLitSection(bytes17RTPFar, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17RTPF));
+                        CHECK(makeLitSection(bytes17RTPFar, 2u, {9, 0, -8}, {&qFarWTiltPos, 1u}, 0u, 240u, sWTPRTPF));
+                        CHECK(makeLitSection(bytes17RTP4Both, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17RTP4B));
+                        CHECK(makeLitSection(bytes17RTP4Both, 2u, {9, 0, -8}, {&qFarWTiltPos, 1u}, 0u, 240u, sWTPRTP4B));
+                        CHECK(makeLitSection(bytes17RTP4Both, 3u, {5, 0, -20}, {&qNearW5_5, 1u}, 0u, 240u, sW55RTP4B));
+                        CHECK(makeLitSection(bytes17RTP25Both, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17RTP25B));
+                        CHECK(makeLitSection(bytes17RTP25Both, 2u, {9, 0, -8}, {&qFarWTiltPos, 1u}, 0u, 240u, sWTPRTP25B));
+                        CHECK(makeLitSection(bytes17RTP25Both, 3u, {7, 0, -20}, {&qNearW7_75, 1u}, 0u, 240u, sW70RTP25B));
+                        auto pb17RTPFar = makePageBuf(bytes17RTPFar);
+                        auto pb17RTP4Both = makePageBuf(bytes17RTP4Both);
+                        auto pb17RTP25Both = makePageBuf(bytes17RTP25Both);
+                        CHECK(pb17RTPFar.Gpu && pb17RTP4Both.Gpu && pb17RTP25Both.Gpu);
+                        const luciora_terrain_section_desc secs17RTPFar[]{sG17RTPF, sWTPRTPF};
+                        const luciora_terrain_section_desc secs17RTP4Both[]{sG17RTP4B, sWTPRTP4B, sW55RTP4B};
+                        const luciora_terrain_section_desc secs17RTP25Both[]{sG17RTP25B, sWTPRTP25B, sW70RTP25B};
+                        const auto sc17RTPFar = makeS8SceneBytes(8742u, 3.0f, sun17Low, &pb17RTPFar, secs17RTPFar, visGnd);
+                        const auto sc17RTP4Both = makeS8SceneBytes(8743u, 3.0f, sun17Low, &pb17RTP4Both, secs17RTP4Both, visGnd);
+                        const auto sc17RTP25Both = makeS8SceneBytes(8744u, 3.0f, sun17Low, &pb17RTP25Both, secs17RTP25Both, visGnd);
+                        std::vector<uint8_t> rg17RTPFar, rg17RTP4Both, rg17RTP25Both;
+                        S8ResolveExtra ex17RTPFar{}, ex17RTP4Both{}, ex17RTP25Both{};
+                        CHECK(runShadowResolveCase(bytes17RTPFar, &pb17RTPFar, sc17RTPFar,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17RTPFar, &ex17RTPFar));
+                        CHECK(runShadowResolveCase(bytes17RTP4Both, &pb17RTP4Both, sc17RTP4Both,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17RTP4Both, &ex17RTP4Both));
+                        CHECK(runShadowResolveCase(bytes17RTP25Both, &pb17RTP25Both, sc17RTP25Both,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17RTP25Both, &ex17RTP25Both));
+                        CHECK(ex17RTPFar.SurfaceValid[px103_76] != 0u &&
+                              ex17RTP4Both.SurfaceValid[px103_76] != 0u &&
+                              ex17RTP25Both.SurfaceValid[px103_76] != 0u);
+                        const float v17RTPFar = static_cast<float>(rg17RTPFar[px103_76 * 2u]) / 255.0f;
+                        const float v17RTP4Both = static_cast<float>(rg17RTP4Both[px103_76 * 2u]) / 255.0f;
+                        const float v17RTP25Both = static_cast<float>(rg17RTP25Both[px103_76 * 2u]) / 255.0f;
+                        float max17RTP4Bright = 0.0f;
+                        float max17RTP25Bright = 0.0f;
+                        float max17RTP4OutAbs = 0.0f;
+                        float max17RTP25OutAbs = 0.0f;
+                        uint32_t cnt17RTPStrip = 0u;
+                        uint32_t cnt17RTP4Out = 0u;
+                        uint32_t cnt17RTP25Out = 0u;
+                        evalReprojStripStats(ex17RTPFar, rg17RTPFar, ex17RTP4Both, rg17RTP4Both, ex17RTP25Both, rg17RTP25Both,
+                                             sun17Low[0], max17RTP4Bright, max17RTP25Bright, max17RTP4OutAbs, max17RTP25OutAbs,
+                                             cnt17RTPStrip, cnt17RTP4Out, cnt17RTP25Out);
+
+                        std::vector<uint8_t> bytes17RTNFar, bytes17RTN4Both, bytes17RTN25Both;
+                        luciora_terrain_section_desc sG17RTNF{}, sWTNRTNF{};
+                        luciora_terrain_section_desc sG17RTN4B{}, sWTNRTN4B{}, sW55RTN4B{};
+                        luciora_terrain_section_desc sG17RTN25B{}, sWTNRTN25B{}, sW70RTN25B{};
+                        CHECK(makeLitSection(bytes17RTNFar, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17RTNF));
+                        CHECK(makeLitSection(bytes17RTNFar, 2u, {2, 0, -8}, {&qFarWTiltNeg, 1u}, 0u, 240u, sWTNRTNF));
+                        CHECK(makeLitSection(bytes17RTN4Both, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17RTN4B));
+                        CHECK(makeLitSection(bytes17RTN4Both, 2u, {2, 0, -8}, {&qFarWTiltNeg, 1u}, 0u, 240u, sWTNRTN4B));
+                        CHECK(makeLitSection(bytes17RTN4Both, 3u, {5, 0, -20}, {&qNearW5_5, 1u}, 0u, 240u, sW55RTN4B));
+                        CHECK(makeLitSection(bytes17RTN25Both, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17RTN25B));
+                        CHECK(makeLitSection(bytes17RTN25Both, 2u, {2, 0, -8}, {&qFarWTiltNeg, 1u}, 0u, 240u, sWTNRTN25B));
+                        CHECK(makeLitSection(bytes17RTN25Both, 3u, {7, 0, -20}, {&qNearW7_75, 1u}, 0u, 240u, sW70RTN25B));
+                        auto pb17RTNFar = makePageBuf(bytes17RTNFar);
+                        auto pb17RTN4Both = makePageBuf(bytes17RTN4Both);
+                        auto pb17RTN25Both = makePageBuf(bytes17RTN25Both);
+                        CHECK(pb17RTNFar.Gpu && pb17RTN4Both.Gpu && pb17RTN25Both.Gpu);
+                        const luciora_terrain_section_desc secs17RTNFar[]{sG17RTNF, sWTNRTNF};
+                        const luciora_terrain_section_desc secs17RTN4Both[]{sG17RTN4B, sWTNRTN4B, sW55RTN4B};
+                        const luciora_terrain_section_desc secs17RTN25Both[]{sG17RTN25B, sWTNRTN25B, sW70RTN25B};
+                        const auto sc17RTNFar = makeS8SceneBytes(8745u, 3.0f, sun17Low, &pb17RTNFar, secs17RTNFar, visGnd);
+                        const auto sc17RTN4Both = makeS8SceneBytes(8746u, 3.0f, sun17Low, &pb17RTN4Both, secs17RTN4Both, visGnd);
+                        const auto sc17RTN25Both = makeS8SceneBytes(8747u, 3.0f, sun17Low, &pb17RTN25Both, secs17RTN25Both, visGnd);
+                        std::vector<uint8_t> rg17RTNFar, rg17RTN4Both, rg17RTN25Both;
+                        S8ResolveExtra ex17RTNFar{}, ex17RTN4Both{}, ex17RTN25Both{};
+                        CHECK(runShadowResolveCase(bytes17RTNFar, &pb17RTNFar, sc17RTNFar,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17RTNFar, &ex17RTNFar));
+                        CHECK(runShadowResolveCase(bytes17RTN4Both, &pb17RTN4Both, sc17RTN4Both,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17RTN4Both, &ex17RTN4Both));
+                        CHECK(runShadowResolveCase(bytes17RTN25Both, &pb17RTN25Both, sc17RTN25Both,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17RTN25Both, &ex17RTN25Both));
+                        CHECK(ex17RTNFar.SurfaceValid[px103_76] != 0u &&
+                              ex17RTN4Both.SurfaceValid[px103_76] != 0u &&
+                              ex17RTN25Both.SurfaceValid[px103_76] != 0u);
+                        const float v17RTNFar = static_cast<float>(rg17RTNFar[px103_76 * 2u]) / 255.0f;
+                        const float v17RTN4Both = static_cast<float>(rg17RTN4Both[px103_76 * 2u]) / 255.0f;
+                        const float v17RTN25Both = static_cast<float>(rg17RTN25Both[px103_76 * 2u]) / 255.0f;
+                        float max17RTN4Bright = 0.0f;
+                        float max17RTN25Bright = 0.0f;
+                        float max17RTN4OutAbs = 0.0f;
+                        float max17RTN25OutAbs = 0.0f;
+                        uint32_t cnt17RTNStrip = 0u;
+                        uint32_t cnt17RTN4Out = 0u;
+                        uint32_t cnt17RTN25Out = 0u;
+                        evalReprojStripStats(ex17RTNFar, rg17RTNFar, ex17RTN4Both, rg17RTN4Both, ex17RTN25Both, rg17RTN25Both,
+                                             sun17Low[0], max17RTN4Bright, max17RTN25Bright, max17RTN4OutAbs, max17RTN25OutAbs,
+                                             cnt17RTNStrip, cnt17RTN4Out, cnt17RTN25Out);
+
+                        // Single continuous 75 m tilted far walls x = 75 + 3.75*(z + 6.125) and x = 82.96875 - 3.75*(z + 6.125)
+                        // (z in [-6.125, -4]) paired with out-of-cone near wall x = 70.5 (z in [-20, -6.125]) under sun17Low
+                        // at pixel (55, 61) (ISSUE-17): confirmed cone depth spread (~2.70 m) triggers hasNearLayer = true
+                        // (rFar - rNear > 0.75 * texelSize), so singleLayerDetached must decouple radial sampling spread from
+                        // 1st-order single-surface blocker continuity (0.0625 -> 0.0625).
+                        const QuadSpec qFarWTilt75Pos{
+                            .Pos = {{{82.96875f, 0.0f, -4.0f}, {82.96875f, 3.0f, -4.0f}, {75.0f, 3.0f, -6.125f}, {75.0f, 0.0f, -6.125f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qFarWTilt75Neg{
+                            .Pos = {{{75.0f, 0.0f, -4.0f}, {75.0f, 3.0f, -4.0f}, {82.96875f, 3.0f, -6.125f}, {82.96875f, 0.0f, -6.125f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        const QuadSpec qNearW70_5{
+                            .Pos = {{{70.5f, 0.0f, -6.125f}, {70.5f, 3.0f, -6.125f}, {70.5f, 3.0f, -20.0f}, {70.5f, 0.0f, -20.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        std::vector<uint8_t> bytes17T75PFar, bytes17T75PBoth, bytes17T75NFar, bytes17T75NBoth;
+                        luciora_terrain_section_desc sG17T75PF{}, sW17T75PF{};
+                        luciora_terrain_section_desc sG17T75PB{}, sW17T75PB{}, sN17T75PB{};
+                        luciora_terrain_section_desc sG17T75NF{}, sW17T75NF{};
+                        luciora_terrain_section_desc sG17T75NB{}, sW17T75NB{}, sN17T75NB{};
+                        CHECK(makeLitSection(bytes17T75PFar, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17T75PF));
+                        CHECK(makeLitSection(bytes17T75PFar, 2u, {75, 0, -7}, {&qFarWTilt75Pos, 1u}, 0u, 240u, sW17T75PF));
+                        CHECK(makeLitSection(bytes17T75PBoth, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17T75PB));
+                        CHECK(makeLitSection(bytes17T75PBoth, 2u, {75, 0, -7}, {&qFarWTilt75Pos, 1u}, 0u, 240u, sW17T75PB));
+                        CHECK(makeLitSection(bytes17T75PBoth, 3u, {70, 0, -20}, {&qNearW70_5, 1u}, 0u, 240u, sN17T75PB));
+                        CHECK(makeLitSection(bytes17T75NFar, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17T75NF));
+                        CHECK(makeLitSection(bytes17T75NFar, 2u, {75, 0, -7}, {&qFarWTilt75Neg, 1u}, 0u, 240u, sW17T75NF));
+                        CHECK(makeLitSection(bytes17T75NBoth, 1u, {-16, 0, -20}, {&qGnd17G, 1u}, 0u, 240u, sG17T75NB));
+                        CHECK(makeLitSection(bytes17T75NBoth, 2u, {75, 0, -7}, {&qFarWTilt75Neg, 1u}, 0u, 240u, sW17T75NB));
+                        CHECK(makeLitSection(bytes17T75NBoth, 3u, {70, 0, -20}, {&qNearW70_5, 1u}, 0u, 240u, sN17T75NB));
+                        auto pb17T75PFar = makePageBuf(bytes17T75PFar);
+                        auto pb17T75PBoth = makePageBuf(bytes17T75PBoth);
+                        auto pb17T75NFar = makePageBuf(bytes17T75NFar);
+                        auto pb17T75NBoth = makePageBuf(bytes17T75NBoth);
+                        CHECK(pb17T75PFar.Gpu && pb17T75PBoth.Gpu && pb17T75NFar.Gpu && pb17T75NBoth.Gpu);
+                        const luciora_terrain_section_desc secs17T75PFar[]{sG17T75PF, sW17T75PF};
+                        const luciora_terrain_section_desc secs17T75PBoth[]{sG17T75PB, sW17T75PB, sN17T75PB};
+                        const luciora_terrain_section_desc secs17T75NFar[]{sG17T75NF, sW17T75NF};
+                        const luciora_terrain_section_desc secs17T75NBoth[]{sG17T75NB, sW17T75NB, sN17T75NB};
+                        const auto sc17T75PFar = makeS8SceneBytes(8748u, 3.0f, sun17Low, &pb17T75PFar, secs17T75PFar, visGnd);
+                        const auto sc17T75PBoth = makeS8SceneBytes(8749u, 3.0f, sun17Low, &pb17T75PBoth, secs17T75PBoth, visGnd);
+                        const auto sc17T75NFar = makeS8SceneBytes(8750u, 3.0f, sun17Low, &pb17T75NFar, secs17T75NFar, visGnd);
+                        const auto sc17T75NBoth = makeS8SceneBytes(8751u, 3.0f, sun17Low, &pb17T75NBoth, secs17T75NBoth, visGnd);
+                        std::vector<uint8_t> rg17T75PFar, rg17T75PBoth, rg17T75NFar, rg17T75NBoth;
+                        S8ResolveExtra ex17T75PFar{}, ex17T75PBoth{}, ex17T75NFar{}, ex17T75NBoth{};
+                        CHECK(runShadowResolveCase(bytes17T75PFar, &pb17T75PFar, sc17T75PFar,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17T75PFar, &ex17T75PFar));
+                        CHECK(runShadowResolveCase(bytes17T75PBoth, &pb17T75PBoth, sc17T75PBoth,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17T75PBoth, &ex17T75PBoth));
+                        CHECK(runShadowResolveCase(bytes17T75NFar, &pb17T75NFar, sc17T75NFar,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17T75NFar, &ex17T75NFar));
+                        CHECK(runShadowResolveCase(bytes17T75NBoth, &pb17T75NBoth, sc17T75NBoth,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rg17T75NBoth, &ex17T75NBoth));
+                        const size_t px55_61 = size_t{61u} * kS8W + 55u;
+                        CHECK(ex17T75PFar.SurfaceValid[px55_61] != 0u &&
+                              ex17T75PBoth.SurfaceValid[px55_61] != 0u &&
+                              ex17T75NFar.SurfaceValid[px55_61] != 0u &&
+                              ex17T75NBoth.SurfaceValid[px55_61] != 0u);
+                        const float v17T75PFar = static_cast<float>(rg17T75PFar[px55_61 * 2u]) / 255.0f;
+                        const float v17T75PBoth = static_cast<float>(rg17T75PBoth[px55_61 * 2u]) / 255.0f;
+                        const float v17T75NFar = static_cast<float>(rg17T75NFar[px55_61 * 2u]) / 255.0f;
+                        const float v17T75NBoth = static_cast<float>(rg17T75NBoth[px55_61 * 2u]) / 255.0f;
+                        float max17T75PBright = 0.0f;
+                        float max17T75NBright = 0.0f;
+                        float max17T75POutAbs = 0.0f;
+                        float max17T75NOutAbs = 0.0f;
+                        uint32_t cnt17T75Strip = 0u;
+                        uint32_t cnt17T75POut = 0u;
+                        uint32_t cnt17T75NOut = 0u;
+                        for (uint32_t py = 58u; py <= 65u; ++py) {
+                            const float ndcY = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                            const float hitD = -3.0f / ndcY;
+                            const float hitZ = -hitD;
+                            for (uint32_t px = 48u; px <= 67u; ++px) {
+                                const size_t pIdx = size_t{py} * kS8W + px;
+                                if (ex17T75PFar.SurfaceValid[pIdx] == 0u ||
+                                    ex17T75PBoth.SurfaceValid[pIdx] == 0u ||
+                                    ex17T75NFar.SurfaceValid[pIdx] == 0u ||
+                                    ex17T75NBoth.SurfaceValid[pIdx] == 0u) {
+                                    continue;
+                                }
+                                const float ndcX = ((float(px) + 0.5f) / float(kS8W)) * 2.0f - 1.0f;
+                                const float hitX = ndcX * hitD;
+                                const float vPF = static_cast<float>(rg17T75PFar[pIdx * 2u]) / 255.0f;
+                                const float vPB = static_cast<float>(rg17T75PBoth[pIdx * 2u]) / 255.0f;
+                                const float vNF = static_cast<float>(rg17T75NFar[pIdx * 2u]) / 255.0f;
+                                const float vNB = static_cast<float>(rg17T75NBoth[pIdx * 2u]) / 255.0f;
+                                max17T75PBright = std::max(max17T75PBright, vPB - vPF);
+                                max17T75NBright = std::max(max17T75NBright, vNB - vNF);
+                                ++cnt17T75Strip;
+                                const float dist70M = (70.5f - hitX) / sun17Low[0];
+                                const float acc70M = std::max(dist70M * kSunHalfTan, 0.65f * kC0TexelM) + 0.5f * kC0TexelM;
+                                if (hitZ - (-6.125f) > acc70M + 1e-4f) {
+                                    max17T75NOutAbs = std::max(max17T75NOutAbs, std::abs(vNB - vNF));
+                                    ++cnt17T75NOut;
+                                    if (py <= 60u || px >= 55u) {
+                                        max17T75POutAbs = std::max(max17T75POutAbs, std::abs(vPB - vPF));
+                                        ++cnt17T75POut;
+                                    }
+                                }
+                            }
+                        }
+
+                        std::printf("world_depth_test: %s Suite8.7a-walls92m px(116,67)=(%.4f->%.4f) walls93m px(110,76)=(%.4f->%.4f) walls7m5 px(107,57)=(%.4f->%.4f) walls5m px(107,57)=(%.4f->%.4f) walls5mExt px(107,57)=(%.4f->%.4f) walls4mReproj px(94,76)=(%.4f->%.4f) walls2m5Reproj px(106,76)=(%.4f->%.4f) lowSun4m/2m5 px(103,76)=(%.4f->%.4f,%.4f) tiltPos px(103,76)=(%.4f->%.4f,%.4f) tiltNeg px(103,76)=(%.4f->%.4f,%.4f) tilt75Pos/Neg px(55,61)=(%.4f->%.4f / %.4f->%.4f) maxBright=(%.5f,%.5f/%.5f,%.5f/%.5f,%.5f/%.5f,%.5f %u px; 75m:%.5f,%.5f %u px) outAbs=(%.5f,%.5f %u/%u; %.5f,%.5f %u/%u; +2:%.5f,%.5f; -2:%.5f,%.5f; 75m:%.5f %u, %.5f %u)\n",
+                                    backendName, v17GFar, v17GBoth, v17NFar, v17NBoth, v17SFar, v17SBoth, v17M5Far, v17M5Both,
+                                    v17M5EFar, v17M5EBoth, v17R4Far, v17R4Both, v17R25Far, v17R25Both,
+                                    v17RLFar, v17RL4Both, v17RL25Both,
+                                    v17RTPFar, v17RTP4Both, v17RTP25Both,
+                                    v17RTNFar, v17RTN4Both, v17RTN25Both,
+                                    v17T75PFar, v17T75PBoth, v17T75NFar, v17T75NBoth,
+                                    max17R4Bright, max17R25Bright, max17RL4Bright, max17RL25Bright,
+                                    max17RTP4Bright, max17RTP25Bright, max17RTN4Bright, max17RTN25Bright, cnt17RStrip,
+                                    max17T75PBright, max17T75NBright, cnt17T75Strip,
+                                    max17R4OutAbs, max17R25OutAbs, cnt17R4Out, cnt17R25Out,
+                                    max17RL4OutAbs, max17RL25OutAbs, cnt17RL4Out, cnt17RL25Out,
+                                    max17RTP4OutAbs, max17RTP25OutAbs,
+                                    max17RTN4OutAbs, max17RTN25OutAbs,
+                                    max17T75POutAbs, cnt17T75POut, max17T75NOutAbs, cnt17T75NOut);
+                        CHECK(v17GFar > 0.40f && v17GFar < 0.60f);
+                        CHECK(std::abs(v17GBoth - v17GFar) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v17NFar > 0.40f && v17NFar < 0.60f);
+                        CHECK(std::abs(v17NBoth - v17NFar) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v17SFar > 0.24f && v17SFar < 0.39f);
+                        CHECK(std::abs(v17SBoth - v17SFar) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v17M5Far > 0.18f && v17M5Far < 0.32f);
+                        CHECK(std::abs(v17M5Both - v17M5Far) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v17M5EFar > 0.18f && v17M5EFar < 0.32f);
+                        CHECK(std::abs(v17M5EBoth - v17M5EFar) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v17R4Far > 0.03f && v17R4Far < 0.12f);
+                        CHECK(std::abs(v17R4Both - v17R4Far) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v17R25Far > 0.03f && v17R25Far < 0.12f);
+                        CHECK(std::abs(v17R25Both - v17R25Far) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v17RLFar > 0.03f && v17RLFar < 0.12f);
+                        CHECK(std::abs(v17RL4Both - v17RLFar) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(std::abs(v17RL25Both - v17RLFar) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v17RTPFar > 0.03f && v17RTPFar < 0.12f);
+                        CHECK(std::abs(v17RTP4Both - v17RTPFar) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(std::abs(v17RTP25Both - v17RTPFar) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v17RTNFar > 0.03f && v17RTNFar < 0.12f);
+                        CHECK(std::abs(v17RTN4Both - v17RTNFar) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(std::abs(v17RTN25Both - v17RTNFar) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v17T75PFar > 0.03f && v17T75PFar < 0.12f);
+                        CHECK(std::abs(v17T75PBoth - v17T75PFar) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(v17T75NFar > 0.03f && v17T75NFar < 0.12f);
+                        CHECK(std::abs(v17T75NBoth - v17T75NFar) <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(cnt17RStrip >= 250u && cnt17RLStrip == cnt17RStrip &&
+                              cnt17RTPStrip == cnt17RStrip && cnt17RTNStrip == cnt17RStrip &&
+                              cnt17T75Strip >= 150u &&
+                              max17R4Bright <= (1.0f / 255.0f + 1e-4f) &&
+                              max17R25Bright <= (1.0f / 255.0f + 1e-4f) &&
+                              max17RL4Bright <= (1.0f / 255.0f + 1e-4f) &&
+                              max17RL25Bright <= (1.0f / 255.0f + 1e-4f) &&
+                              max17RTP4Bright <= (1.0f / 255.0f + 1e-4f) &&
+                              max17RTP25Bright <= (1.0f / 255.0f + 1e-4f) &&
+                              max17RTN4Bright <= (1.0f / 255.0f + 1e-4f) &&
+                              max17RTN25Bright <= (1.0f / 255.0f + 1e-4f) &&
+                              max17T75PBright <= (1.0f / 255.0f + 1e-4f) &&
+                              max17T75NBright <= (1.0f / 255.0f + 1e-4f));
+                        CHECK(cnt17R4Out >= 150u && cnt17R25Out >= 130u &&
+                              cnt17RL4Out >= 150u && cnt17RL25Out >= 130u &&
+                              cnt17RTP4Out == cnt17RL4Out && cnt17RTP25Out == cnt17RL25Out &&
+                              cnt17RTN4Out == cnt17RL4Out && cnt17RTN25Out == cnt17RL25Out &&
+                              cnt17T75POut >= 70u && cnt17T75NOut >= 75u &&
+                              max17R4OutAbs <= (1.0f / 255.0f + 1e-4f) &&
+                              max17R25OutAbs <= (1.0f / 255.0f + 1e-4f) &&
+                              max17RL4OutAbs <= (1.0f / 255.0f + 1e-4f) &&
+                              max17RL25OutAbs <= (1.0f / 255.0f + 1e-4f) &&
+                              max17RTP4OutAbs <= (1.0f / 255.0f + 1e-4f) &&
+                              max17RTP25OutAbs <= (1.0f / 255.0f + 1e-4f) &&
+                              max17RTN4OutAbs <= (1.0f / 255.0f + 1e-4f) &&
+                              max17RTN25OutAbs <= (1.0f / 255.0f + 1e-4f) &&
+                              max17T75POutAbs <= (1.0f / 255.0f + 1e-4f) &&
+                              max17T75NOutAbs <= (1.0f / 255.0f + 1e-4f));
+                    }
+
+                    // 8.7a-vii: Cascade 1 high-elevation 312 m wide roof outer penumbra (1.443 m physical solar cone
+                    // > old 0.860 m C1 search cap, including pixel (131, 110) at 0.900 m from x = 1.50 m edge).
+                    {
+                        const float sunNoon[3]{0.0f, 1.0f, 0.0f};
+                        std::vector<uint8_t> bytesC1;
+                        luciora_terrain_section_desc secGndC1L{}, secGndC1R{}, secRoof312{};
+                        const QuadSpec qGndC1L{
+                            .Pos = {{{-16.0f, 0.0f, -16.0f}, {0.0f, 0.0f, -16.0f}, {0.0f, 0.0f, -28.0f}, {-16.0f, 0.0f, -28.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 255u,
+                            .G = 255u,
+                            .B = 255u,
+                            .Alpha = 255u};
+                        const QuadSpec qGndC1R{
+                            .Pos = {{{0.0f, 0.0f, -16.0f}, {16.0f, 0.0f, -16.0f}, {16.0f, 0.0f, -28.0f}, {0.0f, 0.0f, -28.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 255u,
+                            .G = 255u,
+                            .B = 255u,
+                            .Alpha = 255u};
+                        const QuadSpec qRoof312{
+                            .Pos = {{{1.5f, 312.0f, -16.0f}, {6.5f, 312.0f, -16.0f}, {6.5f, 312.0f, -28.0f}, {1.5f, 312.0f, -28.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        CHECK(makeLitSection(bytesC1, 1u, {-16, 0, -28}, {&qGndC1L, 1u}, 0u, 240u, secGndC1L));
+                        CHECK(makeLitSection(bytesC1, 2u, {0, 0, -28}, {&qGndC1R, 1u}, 0u, 240u, secGndC1R));
+                        CHECK(makeLitSection(bytesC1, 3u, {1, 312, -28}, {&qRoof312, 1u}, 0u, 240u, secRoof312));
+                        auto pageBufC1 = makePageBuf(bytesC1);
+                        CHECK(pageBufC1.Gpu);
+                        const luciora_terrain_section_desc secsC1[]{secGndC1L, secGndC1R, secRoof312};
+                        const uint32_t visGndC1[]{1u, 2u};
+                        const auto sceneBytesC1 = makeS8SceneBytes(8706u, 3.0f, sunNoon, &pageBufC1, secsC1, visGndC1);
+                        std::vector<uint8_t> rgC1;
+                        S8ResolveExtra extraC1{};
+                        CHECK(runShadowResolveCase(bytesC1, &pageBufC1, sceneBytesC1,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rgC1, &extraC1));
+
+                        const size_t px131_110 = size_t{110u} * kS8W + 131u;
+                        CHECK(extraC1.SurfaceValid[px131_110] != 0u);
+                        const float vis131_110 = static_cast<float>(rgC1[px131_110 * 2u]) / 255.0f;
+
+                        float sumC1Pen = 0.0f;
+                        float maxC1Pen = 0.0f;
+                        uint32_t cntC1Pen = 0u;
+                        for (uint32_t py = 106u; py <= 113u; ++py) {
+                            const float ndcY = ((float(py) + 0.5f) / float(kS8H)) * 2.0f - 1.0f;
+                            const float d = -3.0f / ndcY;
+                            const uint32_t px = static_cast<uint32_t>(std::clamp(((0.60f / d) * 0.5f + 0.5f) * float(kS8W), 0.0f, float(kS8W - 1u)));
+                            const size_t pIdx = size_t{py} * kS8W + px;
+                            CHECK(extraC1.SurfaceValid[pIdx] != 0u);
+                            const float v = static_cast<float>(rgC1[pIdx * 2u]) / 255.0f;
+                            sumC1Pen += v;
+                            maxC1Pen = std::max(maxC1Pen, v);
+                            ++cntC1Pen;
+                        }
+                        const float avgC1Pen = sumC1Pen / float(std::max(cntC1Pen, 1u));
+                        const uint32_t umbraPx = static_cast<uint32_t>(((3.50f / 21.9429f) * 0.5f + 0.5f) * float(kS8W));
+                        const uint32_t litPx = static_cast<uint32_t>(((-1.50f / 21.9429f) * 0.5f + 0.5f) * float(kS8W));
+                        const float c1Umbra = static_cast<float>(rgC1[(size_t{110u} * kS8W + umbraPx) * 2u]) / 255.0f;
+                        const float c1Lit = static_cast<float>(rgC1[(size_t{110u} * kS8W + litPx) * 2u]) / 255.0f;
+                        std::printf("world_depth_test: %s Suite8.7a-C1-312m px(131,110)=%.4f pen=(avg=%.3f max=%.3f) umbra=%.3f lit=%.3f\n",
+                                    backendName, vis131_110, avgC1Pen, maxC1Pen, c1Umbra, c1Lit);
+                        CHECK(vis131_110 > 0.65f && vis131_110 < 0.95f);
+                        CHECK(cntC1Pen >= 6u && avgC1Pen > 0.65f && avgC1Pen < 0.93f && maxC1Pen < 0.96f);
+                        CHECK(c1Umbra == 0.0f && c1Lit == 1.0f);
+                    }
+                }
+
+                // 8.7b: Identical 1/8 m (0.125 m) horizontal snow-layer ledge casts crisp VSM umbras across
+                // Cascade 0, Cascade 0/1 blend zone, and Cascade 1 (including pixel (127, 107)).
+                {
+                    const float s = 0.70710678f;
+                    const float sunSide[3]{s, s, 0.0f};
+                    std::vector<uint8_t> bytes;
+                    luciora_terrain_section_desc secG0{}, secSnow0{}, secGB{}, secSnowB{}, secG1{}, secSnow1{};
+                    const QuadSpec qG0{
+                        .Pos = {{{-4.0f, 0.0f, -5.0f}, {4.0f, 0.0f, -5.0f}, {4.0f, 0.0f, -12.0f}, {-4.0f, 0.0f, -12.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 255u,
+                        .G = 255u,
+                        .B = 255u,
+                        .Alpha = 255u};
+                    const QuadSpec qSnow0{
+                        .Pos = {{{0.0f, 0.125f, -5.0f}, {2.0f, 0.125f, -5.0f}, {2.0f, 0.125f, -12.0f}, {0.0f, 0.125f, -12.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 240u,
+                        .G = 240u,
+                        .B = 240u,
+                        .Alpha = 255u};
+                    const QuadSpec qGB{
+                        .Pos = {{{-6.0f, 0.0f, -12.0f}, {6.0f, 0.0f, -12.0f}, {6.0f, 0.0f, -20.0f}, {-6.0f, 0.0f, -20.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 255u,
+                        .G = 255u,
+                        .B = 255u,
+                        .Alpha = 255u};
+                    const QuadSpec qSnowB{
+                        .Pos = {{{0.0f, 0.125f, -12.0f}, {2.0f, 0.125f, -12.0f}, {2.0f, 0.125f, -20.0f}, {0.0f, 0.125f, -20.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 240u,
+                        .G = 240u,
+                        .B = 240u,
+                        .Alpha = 255u};
+                    const QuadSpec qG1{
+                        .Pos = {{{-6.0f, 0.0f, -20.0f}, {6.0f, 0.0f, -20.0f}, {6.0f, 0.0f, -28.0f}, {-6.0f, 0.0f, -28.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 255u,
+                        .G = 255u,
+                        .B = 255u,
+                        .Alpha = 255u};
+                    const QuadSpec qSnow1{
+                        .Pos = {{{0.0f, 0.125f, -20.0f}, {2.0f, 0.125f, -20.0f}, {2.0f, 0.125f, -28.0f}, {0.0f, 0.125f, -28.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 240u,
+                        .G = 240u,
+                        .B = 240u,
+                        .Alpha = 255u};
+                    CHECK(makeLitSection(bytes, 1u, {-4, 0, -12}, {&qG0, 1u}, 0u, 240u, secG0));
+                    CHECK(makeLitSection(bytes, 2u, {0, 0, -12}, {&qSnow0, 1u}, 0u, 240u, secSnow0));
+                    CHECK(makeLitSection(bytes, 3u, {-6, 0, -20}, {&qGB, 1u}, 0u, 240u, secGB));
+                    CHECK(makeLitSection(bytes, 4u, {0, 0, -20}, {&qSnowB, 1u}, 0u, 240u, secSnowB));
+                    CHECK(makeLitSection(bytes, 5u, {-6, 0, -28}, {&qG1, 1u}, 0u, 240u, secG1));
+                    CHECK(makeLitSection(bytes, 6u, {0, 0, -28}, {&qSnow1, 1u}, 0u, 240u, secSnow1));
+                    auto pageBuf = makePageBuf(bytes);
+                    CHECK(pageBuf.Gpu);
+                    const luciora_terrain_section_desc secs[]{secG0, secSnow0, secGB, secSnowB, secG1, secSnow1};
+                    const uint32_t visGnd[]{1u, 3u, 5u};
+                    const auto sceneBytes = makeS8SceneBytes(871u, 4.0f, sunSide, &pageBuf, secs, visGnd);
+                    std::vector<uint8_t> rg;
+                    S8ResolveExtra extra{};
+                    CHECK(runShadowResolveCase(bytes, &pageBuf, sceneBytes,
+                                               {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                               true, rg, &extra));
+                    bool valid87b = true;
+                    auto sampleAt = [&](float wx, float wz) -> float {
+                        const float d = -wz;
+                        const uint32_t px = static_cast<uint32_t>(std::clamp(((wx / d) * 0.5f + 0.5f) * float(kS8W), 0.0f, float(kS8W - 1u)));
+                        const uint32_t py = static_cast<uint32_t>(std::clamp(((-4.0f / d) * 0.5f + 0.5f) * float(kS8H), 0.0f, float(kS8H - 1u)));
+                        const size_t pIdx = size_t{py} * kS8W + px;
+                        if (extra.SurfaceValid[pIdx] == 0u) valid87b = false;
+                        return static_cast<float>(rg[pIdx * 2u]) / 255.0f;
+                    };
+                    const size_t px127_107 = size_t{107u} * kS8W + 127u;
+                    CHECK(extra.SurfaceValid[px127_107] != 0u);
+                    const float snowPx127_107 = static_cast<float>(rg[px127_107 * 2u]) / 255.0f;
+                    const float snowC0 = sampleAt(-0.05f, -8.0f);
+                    const float litC0 = sampleAt(-1.50f, -8.0f);
+                    const float snowBlend = sampleAt(-0.06f, -15.2f);
+                    const float litBlend = sampleAt(-2.50f, -15.2f);
+                    const float snowC1 = sampleAt(-0.06f, -24.5f);
+                    const float litC1 = sampleAt(-3.50f, -24.5f);
+                    std::printf("world_depth_test: %s Suite8.7b 1/8m snow C0=%.3f blend=%.3f C1=%.3f px(127,107)=%.3f\n",
+                                backendName, snowC0, snowBlend, snowC1, snowPx127_107);
+                    CHECK(valid87b);
+                    CHECK(snowC0 < 0.15f && litC0 == 1.0f);
+                    CHECK(snowBlend < 0.25f && litBlend == 1.0f);
+                    CHECK(snowC1 < 0.20f && snowPx127_107 < 0.25f && litC1 == 1.0f);
+
+                    // 8.7b-ii: Overhanging 0.125 m thin slab (x in [-10, -8], y = 0.125 m) under 45 deg light
+                    // must never misclassify receiver-ground PCF taps as occluded when centerTexCenter hits the slab
+                    // (pixel (84, 106) at x ~ -8.093 m stays ~0.50 rather than collapsing to 0.00; sunlit strip x > -7.90 stays 1.0).
+                    {
+                        std::vector<uint8_t> bytesSlab;
+                        luciora_terrain_section_desc sGW{}, sGE{}, sSlab{};
+                        const QuadSpec qGW{
+                            .Pos = {{{-12.0f, 0.0f, -20.0f}, {0.0f, 0.0f, -20.0f}, {0.0f, 0.0f, -28.0f}, {-12.0f, 0.0f, -28.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 255u,
+                            .G = 255u,
+                            .B = 255u,
+                            .Alpha = 255u};
+                        const QuadSpec qGE{
+                            .Pos = {{{0.0f, 0.0f, -20.0f}, {6.0f, 0.0f, -20.0f}, {6.0f, 0.0f, -28.0f}, {0.0f, 0.0f, -28.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 255u,
+                            .G = 255u,
+                            .B = 255u,
+                            .Alpha = 255u};
+                        const QuadSpec qSlab{
+                            .Pos = {{{-10.0f, 0.125f, -20.0f}, {-8.0f, 0.125f, -20.0f}, {-8.0f, 0.125f, -28.0f}, {-10.0f, 0.125f, -28.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                            .R = 240u,
+                            .G = 240u,
+                            .B = 240u,
+                            .Alpha = 255u};
+                        CHECK(makeLitSection(bytesSlab, 1u, {-12, 0, -28}, {&qGW, 1u}, 0u, 240u, sGW));
+                        CHECK(makeLitSection(bytesSlab, 2u, {0, 0, -28}, {&qGE, 1u}, 0u, 240u, sGE));
+                        CHECK(makeLitSection(bytesSlab, 3u, {-10, 0, -28}, {&qSlab, 1u}, 0u, 240u, sSlab));
+                        auto pbSlab = makePageBuf(bytesSlab);
+                        CHECK(pbSlab.Gpu);
+                        const luciora_terrain_section_desc secsSlab[]{sGW, sGE, sSlab};
+                        const uint32_t visSlabGnd[]{1u, 2u};
+                        const auto scSlab = makeS8SceneBytes(8711u, 4.0f, sunSide, &pbSlab, secsSlab, visSlabGnd);
+                        std::vector<uint8_t> rgSlab;
+                        S8ResolveExtra exSlab{};
+                        CHECK(runShadowResolveCase(bytesSlab, &pbSlab, scSlab,
+                                                   {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                                   true, rgSlab, &exSlab));
+                        const size_t px84_106 = size_t{106u} * kS8W + 84u;
+                        CHECK(exSlab.SurfaceValid[px84_106] != 0u);
+                        const float v84_106 = static_cast<float>(rgSlab[px84_106 * 2u]) / 255.0f;
+                        float minSunlitRight = 1.0f;
+                        for (uint32_t px = 86u; px <= 105u; ++px) {
+                            const size_t pIdx = size_t{106u} * kS8W + px;
+                            CHECK(exSlab.SurfaceValid[pIdx] != 0u);
+                            minSunlitRight = std::min(minSunlitRight, float(rgSlab[pIdx * 2u]) / 255.0f);
+                        }
+                        const float slabInnerUmbra = static_cast<float>(rgSlab[(size_t{106u} * kS8W + 79u) * 2u]) / 255.0f;
+                        std::printf("world_depth_test: %s Suite8.7b-thinSlab px(84,106)=%.4f sunlitRightMin=%.4f innerUmbra=%.4f\n",
+                                    backendName, v84_106, minSunlitRight, slabInnerUmbra);
+                        CHECK(v84_106 > 0.35f && v84_106 < 0.70f);
+                        CHECK(minSunlitRight == 1.0f && slabInnerUmbra < 0.15f);
+                    }
+                }
+            }
+
+            // 8.8: Outermost VSM cascade smooth continuous fade across page snaps (ISSUE-4) and backlit foliage (ISSUE-5).
+            {
+                // 8.8a: Two-cascade VSM (outer radius = 48 m) fades umbra smoothly over [0.90, 1.00] of safeOuterXY
+                // and stays continuous (< 2% change) when a 2 mm camera step snaps CascadeOriginSnap by a full 6 m page.
+                {
+                    const float sunZen[3]{0.0f, 0.9998477f, 0.0174524f};
+                    std::vector<uint8_t> bytes;
+                    luciora_terrain_section_desc sG0{}, sG1{}, sG2{}, sB0{}, sB1{};
+                    const QuadSpec qG0{
+                        .Pos = {{{-4.0f, 0.0f, -20.0f}, {4.0f, 0.0f, -20.0f}, {4.0f, 0.0f, -34.0f}, {-4.0f, 0.0f, -34.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 255u,
+                        .G = 255u,
+                        .B = 255u,
+                        .Alpha = 255u};
+                    const QuadSpec qG1{
+                        .Pos = {{{-4.0f, 0.0f, -34.0f}, {4.0f, 0.0f, -34.0f}, {4.0f, 0.0f, -48.0f}, {-4.0f, 0.0f, -48.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 255u,
+                        .G = 255u,
+                        .B = 255u,
+                        .Alpha = 255u};
+                    const QuadSpec qG2{
+                        .Pos = {{{-4.0f, 0.0f, -48.0f}, {4.0f, 0.0f, -48.0f}, {4.0f, 0.0f, -60.0f}, {-4.0f, 0.0f, -60.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 255u,
+                        .G = 255u,
+                        .B = 255u,
+                        .Alpha = 255u};
+                    const QuadSpec qB0{
+                        .Pos = {{{-3.0f, 26.0f, -30.0f}, {3.0f, 26.0f, -30.0f}, {3.0f, 26.0f, -45.0f}, {-3.0f, 26.0f, -45.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 180u,
+                        .G = 180u,
+                        .B = 180u,
+                        .Alpha = 255u};
+                    const QuadSpec qB1{
+                        .Pos = {{{-3.0f, 26.0f, -45.0f}, {3.0f, 26.0f, -45.0f}, {3.0f, 26.0f, -58.0f}, {-3.0f, 26.0f, -58.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 180u,
+                        .G = 180u,
+                        .B = 180u,
+                        .Alpha = 255u};
+                    CHECK(makeLitSection(bytes, 1u, {-4, 0, -34}, {&qG0, 1u}, 0u, 240u, sG0));
+                    CHECK(makeLitSection(bytes, 2u, {-4, 0, -48}, {&qG1, 1u}, 0u, 240u, sG1));
+                    CHECK(makeLitSection(bytes, 3u, {-4, 0, -60}, {&qG2, 1u}, 0u, 240u, sG2));
+                    CHECK(makeLitSection(bytes, 4u, {-3, 26, -45}, {&qB0, 1u}, 0u, 240u, sB0));
+                    CHECK(makeLitSection(bytes, 5u, {-3, 26, -58}, {&qB1, 1u}, 0u, 240u, sB1));
+                    auto pageBuf = makePageBuf(bytes);
+                    CHECK(pageBuf.Gpu);
+                    const luciora_terrain_section_desc secs[]{sG0, sG1, sG2, sB0, sB1};
+                    const uint32_t visG[]{1u, 2u, 3u};
+
+                    VisibleScene persistScene;
+                    TitanVsm persistVsm;
+                    const auto sceneBytes0 = makeS8SceneBytesAt(880u, {0.0, 24.0, 0.0}, sunZen, &pageBuf, secs, visG);
+                    std::vector<uint8_t> rg;
+                    S8ResolveExtra extra{};
+                    extra.CascadeCount = 2u;
+                    extra.PersistentScene = &persistScene;
+                    extra.PersistentVsm = &persistVsm;
+                    CHECK(runShadowResolveCase(bytes, &pageBuf, sceneBytes0,
+                                               {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                               true, rg, &extra));
+                    bool valid88a = true;
+                    auto sampleZAtCamZ = [&](const std::vector<uint8_t>& rgBuf,
+                                             const S8ResolveExtra& ex,
+                                             float camZ,
+                                             float wz) -> float {
+                        const float d = camZ - wz;
+                        const uint32_t px = kS8W / 2u;
+                        const uint32_t py = static_cast<uint32_t>(std::clamp(((-24.0f / d) * 0.5f + 0.5f) * float(kS8H), 0.0f, float(kS8H - 1u)));
+                        const size_t pIdx = size_t{py} * kS8W + px;
+                        if (ex.SurfaceValid[pIdx] == 0u) valid88a = false;
+                        return static_cast<float>(rgBuf[pIdx * 2u]) / 255.0f;
+                    };
+                    const auto& vp = extra.VsmParams;
+                    const float safeOuterXY = vp.CascadeBounds[6] * (447.0f / 512.0f);
+                    // Map wz < 0 (in front of camera at camZ = 0) to exact continuous camera-relative normDist.
+                    auto zAtNormDist = [&](float normD) {
+                        const float dirSign = (vp.LightUp[2] >= 0.0f) ? -1.0f : 1.0f;
+                        const float targetCamLy = dirSign * normD * safeOuterXY;
+                        const float camRelY = -24.0f;
+                        return (targetCamLy - camRelY * vp.LightUp[1]) / vp.LightUp[2];
+                    };
+                    const float visInner = sampleZAtCamZ(rg, extra, 0.0f, zAtNormDist(0.82f));
+                    const float visMidFade = sampleZAtCamZ(rg, extra, 0.0f, zAtNormDist(0.935f));
+                    const float visNearEdge = sampleZAtCamZ(rg, extra, 0.0f, zAtNormDist(0.985f));
+                    const float visOutside = sampleZAtCamZ(rg, extra, 0.0f, zAtNormDist(1.06f));
+
+                    // Step camera 2 mm across the 6 m C1 page snap boundary (camZ = 6.000 -> 6.002, anchorZ = 0).
+                    const auto scenePreSnap = makeS8SceneBytesAt(880u, {0.0, 24.0, 6.000}, sunZen, &pageBuf, {}, visG);
+                    const auto scenePostSnap = makeS8SceneBytesAt(880u, {0.0, 24.0, 6.002}, sunZen, &pageBuf, {}, visG);
+                    std::vector<uint8_t> rgPre, rgPost;
+                    S8ResolveExtra exPre{}, exPost{};
+                    exPre.CascadeCount = 2u;
+                    exPre.PersistentScene = &persistScene;
+                    exPre.PersistentVsm = &persistVsm;
+                    exPost.CascadeCount = 2u;
+                    exPost.PersistentScene = &persistScene;
+                    exPost.PersistentVsm = &persistVsm;
+                    CHECK(runShadowResolveCase(bytes, &pageBuf, scenePreSnap,
+                                               {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                               true, rgPre, &exPre));
+                    CHECK(runShadowResolveCase(bytes, &pageBuf, scenePostSnap,
+                                               {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                               true, rgPost, &exPost));
+                    CHECK(exPost.VsmParams.CascadeOriginSnap[5] == exPre.VsmParams.CascadeOriginSnap[5] + 1);
+
+                    const float preUmbra = sampleZAtCamZ(rgPre, exPre, 6.000f, -31.0f);
+                    const float postUmbra = sampleZAtCamZ(rgPost, exPost, 6.002f, -31.0f);
+                    const float preMid = sampleZAtCamZ(rgPre, exPre, 6.000f, -34.0f);
+                    const float postMid = sampleZAtCamZ(rgPost, exPost, 6.002f, -34.0f);
+                    const float preFar = sampleZAtCamZ(rgPre, exPre, 6.000f, -41.9f);
+                    const float postFar = sampleZAtCamZ(rgPost, exPost, 6.002f, -41.9f);
+                    std::printf("world_depth_test: %s Suite8.8a outerFade inner=%.3f mid=%.3f nearEdge=%.3f outside=%.3f | snap(%d->%d) umbra=(%.3f,%.3f) mid=(%.3f,%.3f) far=(%.3f,%.3f)\n",
+                                backendName, visInner, visMidFade, visNearEdge, visOutside,
+                                exPre.VsmParams.CascadeOriginSnap[5], exPost.VsmParams.CascadeOriginSnap[5],
+                                preUmbra, postUmbra, preMid, postMid, preFar, postFar);
+                    CHECK(valid88a);
+                    CHECK(visInner == 0.0f);
+                    CHECK(visMidFade > 0.15f && visMidFade < 0.65f);
+                    CHECK(visNearEdge > visMidFade + 0.20f && visNearEdge < 1.0f);
+                    CHECK(visOutside == 1.0f);
+                    CHECK(preUmbra == 0.0f && postUmbra == 0.0f);
+                    CHECK(preMid > 0.25f && preMid < 0.70f && std::abs(postMid - preMid) < 0.03f);
+                    CHECK(preFar == 1.0f && postFar == 1.0f);
+                }
+
+                // 8.8b: Backlit double-sided cross-plant foliage (rawNL < 0) avoids self-shadowing across C0 & C2
+                // while retaining real external blocker shadows.
+                {
+                    const float invLen = 1.0f / std::sqrt(1.25f);
+                    const float s = 0.70710678f;
+                    const float sunBack[3]{s * invLen, 0.5f * invLen, -s * invLen};
+                    std::vector<uint8_t> bytes;
+                    luciora_terrain_section_desc sPlantC0{}, sPlantC2{}, sPlantOcc{}, sWall{};
+                    const QuadSpec qPlantC0{
+                        .Pos = {{{-2.8f, 0.0f, -8.8f}, {-1.2f, 0.0f, -7.2f}, {-1.2f, 2.2f, -7.2f}, {-2.8f, 2.2f, -8.8f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 120u,
+                        .G = 200u,
+                        .B = 90u,
+                        .Alpha = 255u};
+                    const QuadSpec qPlantC2{
+                        .Pos = {{{-3.0f, -1.0f, -63.0f}, {3.0f, -1.0f, -57.0f}, {3.0f, 5.0f, -57.0f}, {-3.0f, 5.0f, -63.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 120u,
+                        .G = 200u,
+                        .B = 90u,
+                        .Alpha = 255u};
+                    const QuadSpec qPlantOcc{
+                        .Pos = {{{1.7f, 0.0f, -8.8f}, {3.3f, 0.0f, -7.2f}, {3.3f, 2.2f, -7.2f}, {1.7f, 2.2f, -8.8f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 120u,
+                        .G = 200u,
+                        .B = 90u,
+                        .Alpha = 255u};
+                    const QuadSpec qWall{
+                        .Pos = {{{3.5f, -1.0f, -12.5f}, {7.5f, -1.0f, -8.5f}, {7.5f, 5.5f, -8.5f}, {3.5f, 5.5f, -12.5f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 180u,
+                        .G = 180u,
+                        .B = 180u,
+                        .Alpha = 255u};
+                    CHECK(makeLitSection(bytes, 1u, {-3, 0, -9}, {&qPlantC0, 1u}, 0u, 240u, sPlantC0));
+                    CHECK(makeLitSection(bytes, 2u, {-3, -1, -63}, {&qPlantC2, 1u}, 0u, 240u, sPlantC2));
+                    CHECK(makeLitSection(bytes, 3u, {1, 0, -9}, {&qPlantOcc, 1u}, 0u, 240u, sPlantOcc));
+                    CHECK(makeLitSection(bytes, 4u, {3, -1, -13}, {&qWall, 1u}, 0u, 240u, sWall));
+                    auto pageBuf = makePageBuf(bytes);
+                    CHECK(pageBuf.Gpu);
+                    const luciora_terrain_section_desc secs[]{sPlantC0, sPlantC2, sPlantOcc, sWall};
+                    const uint32_t visPlants[]{1u, 2u, 3u};
+                    const auto sceneBytes = makeS8SceneBytes(881u, 2.0f, sunBack, &pageBuf, secs, visPlants);
+                    std::vector<uint8_t> rg;
+                    S8ResolveExtra extra{};
+                    extra.Archetype = LUCIORA_ARCHETYPE_FOLIAGE_CROSS;
+                    extra.Subsurface = 0.65f;
+                    extra.UpwardWeight = 0.85f;
+                    CHECK(runShadowResolveCase(bytes, &pageBuf, sceneBytes,
+                                               {.EnableVsm = true, .EnablePcss = true, .EnableContactShadows = false},
+                                               true, rg, &extra));
+                    bool valid88b = true;
+                    auto sample3d = [&](float wx, float wy, float wz) -> float {
+                        const float d = -wz;
+                        const uint32_t px = static_cast<uint32_t>(std::clamp(((wx / d) * 0.5f + 0.5f) * float(kS8W), 0.0f, float(kS8W - 1u)));
+                        const uint32_t py = static_cast<uint32_t>(std::clamp((((wy - 2.0f) / d) * 0.5f + 0.5f) * float(kS8H), 0.0f, float(kS8H - 1u)));
+                        const size_t pIdx = size_t{py} * kS8W + px;
+                        if (extra.SurfaceValid[pIdx] == 0u) valid88b = false;
+                        return static_cast<float>(rg[pIdx * 2u]) / 255.0f;
+                    };
+                    const float visC0 = sample3d(-2.0f, 1.0f, -8.0f);
+                    const float visC2 = sample3d(0.0f, 2.0f, -60.0f);
+                    const float visOcc = sample3d(2.5f, 1.0f, -8.0f);
+                    std::printf("world_depth_test: %s Suite8.8b backlit foliage C0=%.3f C2=%.3f occluded=%.3f\n",
+                                backendName, visC0, visC2, visOcc);
+                    CHECK(valid88b);
+                    CHECK(visC0 > 0.95f);
+                    CHECK(visC2 > 0.95f);
+                    CHECK(visOcc < 0.15f);
+                }
             }
         }
 

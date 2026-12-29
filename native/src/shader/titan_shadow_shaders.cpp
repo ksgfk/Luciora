@@ -114,9 +114,13 @@ constexpr float kCascadeBlendStart = 0.85f;
 constexpr float kCascadeBlendInvSpan = 1.0f / (1.0f - kCascadeBlendStart);
 constexpr float kCascadeMarkMargin = 0.04f;
 constexpr float kHaloPageMargin = 0.43f;  // Covers max 0.40 page PCSS radius + normal bias across borders.
-// Physical 0.53 deg full solar angular diameter: 2 * tan(0.53 deg / 2) = 0.00925.
-constexpr float kSunAngularDiameterRatio = 0.00925f;
-constexpr float kOct8NormalQuantMargin = 0.006f;
+// Physical 0.53 deg solar angular diameter -> half-angle tan(0.53 deg / 2) = 0.0046251555.
+constexpr float kSunHalfAngleTan = 0.0046251555f;
+// Worst-case PackOct8 cell half-diagonal ||du||_2 <= sqrt(1^2 + 1^2 + 2^2) / 255 = 0.009606;
+// dividing by raw unnormalized octahedron vector length ||uf||_2 bounds angular error across S^2.
+constexpr float kOct8CellHalfDiag = 0.0097f;
+constexpr float kVsmOuterFadeStart = 0.90f;
+constexpr float kVsmOuterFadeInvSpan = 1.0f / (1.0f - kVsmOuterFadeStart);
 
 Var<TitanVsmUint4> MakeVsmUint4(const UInt& x, const UInt& y, const UInt& z, const UInt& w) {
     Var<TitanVsmUint4> v;
@@ -1332,15 +1336,18 @@ bool CompileTitanVsmProbe(const compiler::LuisaTargetConfig& target, compiler::L
     return compiler::CompileLuisaComputeKernel<TitanVsmProbeSignature>(target, kernel, out, error);
 }
 
-Float3 DecodeOct8Packed(const UInt& packed) {
+Float3 DecodeOct8Packed(const UInt& packed, Float& outQuantMargin) {
     $float ox = (cast<float>(packed & 255u) / 255.f) * 2.f - 1.f;
     $float oy = (cast<float>((packed >> 8u) & 255u) / 255.f) * 2.f - 1.f;
     $float3 v = make_float3(ox, oy, 1.f - abs(ox) - abs(oy));
     $float t = luisa::compute::max(-v.z, 0.f);
-    return normalize(make_float3(
+    $float3 uf = make_float3(
         v.x + select(t, -t, v.x >= 0.f),
         v.y + select(t, -t, v.y >= 0.f),
-        v.z));
+        v.z);
+    $float rawLen = luisa::compute::max(length(uf), 1e-4f);
+    outQuantMargin = kOct8CellHalfDiag / rawLen;
+    return uf * (1.f / rawLen);
 }
 
 Float InterleavedGradientNoise(const UInt2& px) {
@@ -1363,14 +1370,17 @@ Float SampleVsmDepthAtLightXY(const Var<TitanVsmParams>& params,
                               const Int& originY,
                               const Float& pageSize,
                               const Float& invPageSize,
+                              const Float& texelSize,
                               const Float& lx,
                               const Float& ly,
                               const BufferVar<uint32_t>& pageTable,
                               const ImageVar<float>& staticAtlas,
-                              const ImageVar<float>& dynamicAtlas) {
+                              const ImageVar<float>& dynamicAtlas,
+                              Float2& outTexCenter) {
     $int wx = SafePageFloor(lx * invPageSize, originX);
     $int wy = SafePageFloor(ly * invPageSize, originY);
     $float outDepth = -1.f;
+    outTexCenter = make_float2(lx, ly);
     $bool inside = (wx >= originX) & (wx < originX + 16) &
                    (wy >= originY) & (wy < originY + 16);
     $if(inside) {
@@ -1383,6 +1393,9 @@ Float SampleVsmDepthAtLightXY(const Var<TitanVsmParams>& params,
             $float tileV = (ly - cast<float>(wy) * pageSize) * invPageSize;
             $uint texX = clamp(cast<uint32_t>(floor(tileU * float(kTitanVsmPageTexels))), 0u, kTitanVsmPageTexels - 1u);
             $uint texY = clamp(cast<uint32_t>(floor(tileV * float(kTitanVsmPageTexels))), 0u, kTitanVsmPageTexels - 1u);
+            outTexCenter = make_float2(
+                cast<float>(wx) * pageSize + (cast<float>(texX) + 0.5f) * texelSize,
+                cast<float>(wy) * pageSize + (cast<float>(texY) + 0.5f) * texelSize);
             $uint phys = (entry >> kTitanVsmPageStaticShift) & kTitanVsmPageStaticMask;
             $uint px = phys & (params.StaticPagesPerAxis - 1u);
             $uint py = phys / params.StaticPagesPerAxis;
@@ -1405,6 +1418,115 @@ Float SampleVsmDepthAtLightXY(const Var<TitanVsmParams>& params,
     return outDepth;
 }
 
+struct Oct8FrontLitBounds {
+    Bool HasFrontCell;
+    Float GxMin;
+    Float GxMax;
+    Float GyMin;
+    Float GyMax;
+    Float CMin;
+    Float CMax;
+};
+
+// Exact spherical-polytope projection bounds of the PackOct8 quantization cell clipped to
+// front-lit geometric normals (dot(n, lightDir) >= 0) in the orthonormal (right, up, lightDir) basis.
+// Decomposes each non-zero-crossing quadrant cell across the |ex| + |ey| = 1 fold seam into dual
+// upper/lower L1 pentagons scaled by the worst-case geodesic chord bulge (1 / beta < 1.0004).
+Oct8FrontLitBounds ComputeOct8FrontLitBounds(const UInt& packed,
+                                             const Float& normalSign,
+                                             const Float3& right,
+                                             const Float3& up,
+                                             const Float3& lightDir) {
+    constexpr float kOct8BulgeScale = 1.0004f;
+    constexpr float kOct8FloatPad = 2.5e-5f;
+
+    $float qx = cast<float>(packed & 255u);
+    $float qy = cast<float>((packed >> 8u) & 255u);
+    $float ex0 = luisa::compute::max(-1.f, (2.f * qx - 256.f) * (1.f / 255.f));
+    $float ex1 = luisa::compute::min(1.f, (2.f * qx - 254.f) * (1.f / 255.f));
+    $float ey0 = luisa::compute::max(-1.f, (2.f * qy - 256.f) * (1.f / 255.f));
+    $float ey1 = luisa::compute::min(1.f, (2.f * qy - 254.f) * (1.f / 255.f));
+    $float sx = select(-1.f, 1.f, qx >= 128.f);
+    $float sy = select(-1.f, 1.f, qy >= 128.f);
+    $float x0 = luisa::compute::min(abs(ex0), abs(ex1));
+    $float x1 = luisa::compute::max(abs(ex0), abs(ex1));
+    $float y0 = luisa::compute::min(abs(ey0), abs(ey1));
+    $float y1 = luisa::compute::max(abs(ey0), abs(ey1));
+
+    Oct8FrontLitBounds out{
+        .HasFrontCell = false,
+        .GxMin = 1e30f,
+        .GxMax = -1e30f,
+        .GyMin = 1e30f,
+        .GyMax = -1e30f,
+        .CMin = 1e30f,
+        .CMax = -1e30f};
+
+    auto accumUnnorm = [&](const Float3& u) {
+        $float invLen = 1.f / luisa::compute::max(length(u), 1e-4f);
+        $float3 v = u * invLen;
+        $float gx = dot(v, right);
+        $float gy = dot(v, up);
+        $float cv = luisa::compute::max(0.f, dot(v, lightDir));
+        out.GxMin = luisa::compute::min(out.GxMin, gx);
+        out.GxMax = luisa::compute::max(out.GxMax, gx);
+        out.GyMin = luisa::compute::min(out.GyMin, gy);
+        out.GyMax = luisa::compute::max(out.GyMax, gy);
+        out.CMin = luisa::compute::min(out.CMin, cv);
+        out.CMax = luisa::compute::max(out.CMax, cv);
+        out.HasFrontCell = true;
+    };
+
+    auto evalHemisphere = [&](const Float& a0,
+                              const Float& a1,
+                              const Float& b0,
+                              const Float& b1,
+                              float zSign) {
+        $if(a0 + b0 <= 1.f + 1e-6f) {
+            $float xb = luisa::compute::min(a1, 1.f - b0);
+            $float ya = luisa::compute::min(b1, 1.f - a0);
+            const std::array<Float2, 5> pts{
+                make_float2(a0, b0),
+                make_float2(xb, b0),
+                make_float2(xb, luisa::compute::min(b1, 1.f - xb)),
+                make_float2(luisa::compute::min(a1, 1.f - ya), ya),
+                make_float2(a0, ya)};
+            std::array<Float3, 5> uVerts;
+            std::array<Float, 5> cVerts;
+            for (uint32_t m = 0u; m < 5u; ++m) {
+                $float uz = zSign * luisa::compute::max(0.f, 1.f - pts[m].x - pts[m].y);
+                uVerts[m] = make_float3(sx * pts[m].x, sy * pts[m].y, uz) * normalSign;
+                cVerts[m] = dot(uVerts[m], lightDir);
+            }
+            for (uint32_t m = 0u; m < 5u; ++m) {
+                $if(cVerts[m] >= -kOct8FloatPad) {
+                    accumUnnorm(uVerts[m]);
+                };
+                const uint32_t n = (m + 1u) % 5u;
+                $float ca = cVerts[m];
+                $float cb = cVerts[n];
+                $if(((ca < 0.f) & (cb > 0.f)) | ((ca > 0.f) & (cb < 0.f))) {
+                    $float t = clamp(ca / (ca - cb), 0.f, 1.f);
+                    accumUnnorm(uVerts[m] + (uVerts[n] - uVerts[m]) * t);
+                };
+            }
+        };
+    };
+
+    evalHemisphere(x0, x1, y0, y1, 1.f);
+    evalHemisphere(1.f - y1, 1.f - y0, 1.f - x1, 1.f - x0, -1.f);
+
+    $if(out.HasFrontCell) {
+        out.GxMin = select(out.GxMin * kOct8BulgeScale, out.GxMin, out.GxMin >= 0.f) - kOct8FloatPad;
+        out.GxMax = select(out.GxMax, out.GxMax * kOct8BulgeScale, out.GxMax >= 0.f) + kOct8FloatPad;
+        out.GyMin = select(out.GyMin * kOct8BulgeScale, out.GyMin, out.GyMin >= 0.f) - kOct8FloatPad;
+        out.GyMax = select(out.GyMax, out.GyMax * kOct8BulgeScale, out.GyMax >= 0.f) + kOct8FloatPad;
+        out.CMin = luisa::compute::max(0.f, out.CMin - kOct8FloatPad);
+        out.CMax = select(out.CMax, out.CMax * kOct8BulgeScale, out.CMax >= 0.f) + kOct8FloatPad;
+    };
+    return out;
+}
+
 // Evaluates physical 0.53 deg PCSS (or 4-tap fixed-radius hard PCF when enablePcss == 0) inside a single cascade.
 // Returns visibility in [0, 1], or -1.0f if the center page itself is out of bounds or not resident.
 Float EvaluateCascadePcss(const Var<TitanVsmParams>& params,
@@ -1416,6 +1538,8 @@ Float EvaluateCascadePcss(const Var<TitanVsmParams>& params,
                           const Float& zOrigin,
                           const Float3& anchorRelPos,
                           const Float3& nGeom,
+                          const Float& oct8QuantMargin,
+                          const Oct8FrontLitBounds& oct8Bounds,
                           const Float3& lightDir,
                           const Float& phi,
                           const UInt& enablePcss,
@@ -1430,10 +1554,11 @@ Float EvaluateCascadePcss(const Var<TitanVsmParams>& params,
     $float texelSize = pageSize * (1.f / float(kTitanVsmPageTexels));
     $float rawNL = dot(nGeom, lightDir);
     $float cosNL = saturate(rawNL);
-    $float sinNL = sqrt(saturate(1.f - cosNL * cosNL));
-    $float3 pBiased = anchorRelPos +
-                      nGeom * (texelSize * (0.75f + 1.35f * sinNL)) +
-                      lightDir * (texelSize * 0.5f);
+    $float sinNL2 = saturate(1.f - cosNL * cosNL);
+    $float lx0 = dot(anchorRelPos, right);
+    $float ly0 = dot(anchorRelPos, up);
+    $float lz0 = dot(anchorRelPos, fwd);
+    $float3 pBiased = anchorRelPos + nGeom * (texelSize * (0.82f * sinNL2));
     $float lx = dot(pBiased, right);
     $float ly = dot(pBiased, up);
     $float lz = dot(pBiased, fwd);
@@ -1456,99 +1581,606 @@ Float EvaluateCascadePcss(const Var<TitanVsmParams>& params,
         $uint vPage = c * kTitanVsmPagesPerCascade + ty * kTitanVsmGridDim + tx;
         $uint entry = pageTable.read(vPage);
         $if((entry & kTitanVsmPageResidentClean) != 0u) {
-            $float receiverZ = 0.5f - (lz - zOrigin) * params.InvZSpan;
-            $float depthBias = luisa::compute::max(1.5f * texelSize * params.InvZSpan, 2.5e-4f);
+            $float receiverZ0 = 0.5f - (lz0 - zOrigin) * params.InvZSpan;
+            $float depthBiasM = luisa::compute::max(0.75f * texelSize, 0.002f);
+            $float depthBias = depthBiasM * params.InvZSpan;
+            $float perpBiasM = luisa::compute::max(cosNL, 0.002f) * depthBiasM;
 
-            // Analytical receiver-plane depth gradient keeps wide blocker/PCF disks free of
-            // self-shadowing acne on 45 deg slopes and grazing sunrise/sunset planes (down to ~0.6 deg)
-            // without inflating base depthBias.
+            // Evaluate the analytical receiver tangent plane directly from the unbiased surface hit
+            // (lx0, ly0, receiverZ0) to the exact rasterized VSM texel center so normal-offset sampling
+            // never double-counts uphill slope compensation or leaks light through near vertical walls
+            // at sub-degree horizon elevation while keeping grazing plains 100% acne-free.
             $float2 horizG = make_float2(0.f, 0.f);
             $float2 gradZ = make_float2(0.f, 0.f);
-            $float diffInvCos = 0.f;
-            $if(rawNL > 0.01f) {
+            $bool hasFrontSlope = rawNL > -oct8QuantMargin;
+            $float cosLower = cosNL - oct8QuantMargin;
+            $if(hasFrontSlope) {
                 horizG = make_float2(dot(right, nGeom), dot(up, nGeom));
-                constexpr float kInvCosClamp = 1.f / 0.15f;
                 $float invCos = 1.f / luisa::compute::max(cosNL, 0.15f);
                 gradZ = horizG * invCos;
-                // Account for both the 0.15 slope clamp and worst-case PackOct8 normal tilt (~0.006 rad)
-                // along the uphill direction only, so flat sunrise ground stays acne-free while real
-                // vertical blockers still cast shadows and back-facing foliage stays unskipped.
-                $float invCosFull = 1.f / luisa::compute::max(cosNL - kOct8NormalQuantMargin, 0.02f);
-                diffInvCos = select(0.f, luisa::compute::max(invCosFull - kInvCosClamp, 0.f), cosNL < 0.15f);
             };
 
-            auto evalTapPlaneAndBias = [&](const Float2& offset, Float& outPlaneZ, Float& outBias) {
-                $float maxPlaneDeltaM = luisa::compute::min(6.75f * length(offset) + 2.f * texelSize, 24.f);
-                $float dzM = clamp(dot(offset, gradZ), -maxPlaneDeltaM, maxPlaneDeltaM);
-                outPlaneZ = clamp(receiverZ - dzM * params.InvZSpan, 0.f, 1.f);
-                $float residualErrorM = luisa::compute::max(0.f, -dot(offset, horizG) * diffInvCos);
-                outBias = depthBias + residualErrorM * params.InvZSpan;
+            // Perpendicular signed height (in meters, along nGeom) above the nominal receiver plane without 1/cosNL blowup.
+            auto perpHeightAbovePlaneM = [&](const Float& distM, const Float2& texCenter) {
+                $float2 delta0 = texCenter - make_float2(lx0, ly0);
+                return dot(delta0, horizG) + cosNL * distM;
+            };
+
+            // Division-free conservative PackOct8 receiver-plane occlusion check: when cosLower <= 0,
+            // uphill candidates cannot satisfy clearDistM * cosLower > worstUphillProj, preventing open-slope
+            // self-shadowing below cosNL = 0.002 while keeping strictly downhill taps unaffected.
+            auto exceedsReceiverPlane = [&](const Float& dTap, const Float2& texCenter) {
+                $float2 delta0 = texCenter - make_float2(lx0, ly0);
+                $float offsetLen = length(delta0);
+                $float maxPlaneDeltaM = luisa::compute::min(6.75f * offsetLen + 2.f * texelSize, 24.f);
+                $float dzM = clamp(dot(delta0, gradZ), -maxPlaneDeltaM, maxPlaneDeltaM);
+                $float planeZ = clamp(receiverZ0 - dzM * params.InvZSpan, 0.f, 1.f);
+                $float worstUphillProj = select(
+                    0.f,
+                    luisa::compute::max(0.f, -dot(delta0, horizG) + offsetLen * oct8QuantMargin),
+                    hasFrontSlope);
+                $float clearDistM = (dTap - receiverZ0) * (2.f * params.ZHalfExtent) - depthBiasM;
+                $bool clearPlane = (dTap > 0.f) & (dTap > planeZ + depthBias);
+                $bool clearUphill = (worstUphillProj <= 0.f) |
+                                    ((clearDistM > 0.f) & (clearDistM * cosLower > worstUphillProj));
+                return clearPlane & clearUphill;
+            };
+
+            // Exact front-lit PackOct8 quantization-cell two-sided directed projection compatibility
+            // (ordered so dzM >= 0): true when at least one normal in the front-lit Oct8 cell keeps the
+            // perpendicular height step between A and B within [-localTolM, +localTolM].
+            auto isOct8CellCompatible = [&](const Float& distAM,
+                                            const Float2& centerA,
+                                            const Float& distBM,
+                                            const Float2& centerB,
+                                            const Float& localTolM) {
+                $float dzM = abs(distAM - distBM);
+                $float2 orderedDeltaXY = select(centerB - centerA, centerA - centerB, distAM >= distBM);
+                $float gxLo = select(oct8Bounds.GxMax, oct8Bounds.GxMin, orderedDeltaXY.x >= 0.f);
+                $float gxHi = select(oct8Bounds.GxMin, oct8Bounds.GxMax, orderedDeltaXY.x >= 0.f);
+                $float gyLo = select(oct8Bounds.GyMax, oct8Bounds.GyMin, orderedDeltaXY.y >= 0.f);
+                $float gyHi = select(oct8Bounds.GyMin, oct8Bounds.GyMax, orderedDeltaXY.y >= 0.f);
+                $float dirLowerBoundM = orderedDeltaXY.x * gxLo + orderedDeltaXY.y * gyLo + dzM * oct8Bounds.CMin;
+                $float dirUpperBoundM = orderedDeltaXY.x * gxHi + orderedDeltaXY.y * gyHi + dzM * oct8Bounds.CMax;
+                return oct8Bounds.HasFrontCell &
+                       (dirLowerBoundM <= localTolM) &
+                       (dirUpperBoundM >= -localTolM);
+            };
+
+            // Height-layer continuity fallback when light-Z continuity fails: combines the two-sided 3D
+            // Euclidean PackOct8 bound with exact front-lit PackOct8 quantization-cell polytope lower/upper
+            // projection bounds (ordered so dzM >= 0), rejecting receiver-ground merges in either depth order.
+            auto isSameHeightLayer = [&](const Float& distAM,
+                                         const Float2& centerA,
+                                         const Float& hAPerpM,
+                                         const Float& distBM,
+                                         const Float2& centerB,
+                                         const Float& hBPerpM,
+                                         const Float& stepXY,
+                                         const Float& biasM) {
+                $float dzM = abs(distAM - distBM);
+                $float localTolM = 0.25f * stepXY + biasM;
+                $float maxPerpStepM = localTolM +
+                                      oct8QuantMargin * length(make_float2(stepXY, dzM));
+                return (abs(hAPerpM - hBPerpM) <= maxPerpStepM) &
+                       ((!hasFrontSlope) | isOct8CellCompatible(distAM, centerA, distBM, centerB, localTolM));
             };
 
             $if(enablePcss == 0u) {
-                // Hard-edge 4-tap PCF at fixed 1.0 texel radius for "pcss": false parity.
+                // Hard-edge 4-tap PCF at fixed 1.0 texel radius for "pcss": false parity (4 VSM reads max).
                 $float pcfRadius = texelSize;
+                std::array<Float, 4> tapD;
+                std::array<Float2, 4> tapCenter;
+                std::array<Bool, 4> tapBaseHit;
+                std::array<Bool, 4> tapHit;
+                for (uint32_t i = 0u; i < 4u; ++i) {
+                    $float2 offset = VogelDiskSample(i, 4u, phi) * pcfRadius;
+                    $float2 texCenter = make_float2(0.f, 0.f);
+                    $float dTap = SampleVsmDepthAtLightXY(
+                        params, c, originX, originY, pageSize, invPageSize, texelSize,
+                        lx + offset.x, ly + offset.y, pageTable, staticAtlas, dynamicAtlas, texCenter);
+                    tapD[i] = dTap;
+                    tapCenter[i] = texCenter;
+                    $bool baseOccluded = (dTap > 0.f) & (dTap > receiverZ0) & exceedsReceiverPlane(dTap, texCenter);
+                    tapBaseHit[i] = baseOccluded;
+                    tapHit[i] = baseOccluded;
+                }
+                $bool hasBaseAnchor = tapBaseHit[0] | tapBaseHit[1] | tapBaseHit[2] | tapBaseHit[3];
+                $if(hasBaseAnchor & hasFrontSlope & (cosNL < 0.08f)) {
+                    // Reuse conservatively confirmed downhill tap(s) among the 4 PCF reads as continuity anchors
+                    // so sub-degree grazing walls and overhangs never leak without adding extra depth lookups,
+                    // while rejecting coplanar receiver-surface extensions proven by the remaining valid taps.
+                    $float3 nDecLight = make_float3(horizG.x, horizG.y, cosNL);
+                    for (uint32_t i = 0u; i < 4u; ++i) {
+                        $if((!tapHit[i]) & (tapD[i] > 0.f) & (tapD[i] > receiverZ0)) {
+                            $float distIM = (tapD[i] - receiverZ0) * (2.f * params.ZHalfExtent);
+                            $float hIPerpM = perpHeightAbovePlaneM(distIM, tapCenter[i]);
+                            $float2 deltaI = tapCenter[i] - make_float2(lx0, ly0);
+                            $float minPerpHM = perpBiasM -
+                                               oct8QuantMargin * length(make_float3(deltaI.x, deltaI.y, distIM));
+                            $if(hIPerpM > minPerpHM) {
+                                $bool onReceiverPlane = false;
+                                for (uint32_t a = 0u; a < 4u; ++a) {
+                                    if (a == i) continue;
+                                    for (uint32_t b = a + 1u; b < 4u; ++b) {
+                                        if (b == i) continue;
+                                        $if((!tapBaseHit[a]) & (!tapBaseHit[b]) &
+                                            (tapD[a] > 0.f) & (tapD[b] > 0.f) &
+                                            ((tapD[a] <= receiverZ0) | (tapD[b] <= receiverZ0))) {
+                                            $float distAM = (tapD[a] - receiverZ0) * (2.f * params.ZHalfExtent);
+                                            $float distBM = (tapD[b] - receiverZ0) * (2.f * params.ZHalfExtent);
+                                            $float2 vaXY = tapCenter[a] - tapCenter[i];
+                                            $float2 vbXY = tapCenter[b] - tapCenter[i];
+                                            $float2 abXY = vbXY - vaXY;
+                                            $float abLenSq = dot(abXY, abXY);
+                                            $float detXY = vaXY.x * vbXY.y - vaXY.y * vbXY.x;
+                                            $if(abs(detXY) >= 0.5f * texelSize * texelSize) {
+                                                $float3 va = make_float3(vaXY.x, vaXY.y, distAM - distIM);
+                                                $float3 vb = make_float3(vbXY.x, vbXY.y, distBM - distIM);
+                                                $float3 rawN = cross(va, vb);
+                                                rawN = select(-rawN, rawN, rawN.z >= 0.f);
+                                                $float3 nFit = rawN * (1.f / luisa::compute::max(length(rawN), 1e-6f));
+                                                $float hRecvM = abs(dot(nFit, make_float3(deltaI.x, deltaI.y, distIM)));
+                                                onReceiverPlane =
+                                                    onReceiverPlane |
+                                                    ((length(nFit - nDecLight) <= oct8QuantMargin + 1e-3f) &
+                                                     (hRecvM <= 2.f * perpBiasM + 1e-4f));
+                                            }
+                                            $elif((abLenSq > 0.25f * texelSize * texelSize) &
+                                                  (abs(detXY) <= 0.05f * texelSize * sqrt(abLenSq))) {
+                                                $float abLen = sqrt(abLenSq);
+                                                $float hAPerpM = perpHeightAbovePlaneM(distAM, tapCenter[a]);
+                                                $float hBPerpM = perpHeightAbovePlaneM(distBM, tapCenter[b]);
+                                                $float t = -dot(vaXY, abXY) / abLenSq;
+                                                $float dPredM = distAM + t * (distBM - distAM);
+                                                onReceiverPlane =
+                                                    onReceiverPlane |
+                                                    (isSameHeightLayer(distAM, tapCenter[a], hAPerpM,
+                                                                       distBM, tapCenter[b], hBPerpM,
+                                                                       abLen, perpBiasM) &
+                                                     (abs(distIM - dPredM) <= 0.5f * depthBiasM * (1.f + abs(t))));
+                                            };
+                                        };
+                                    }
+                                }
+                                for (uint32_t k = 0u; k < 4u; ++k) {
+                                    if (k == i) continue;
+                                    $if(tapBaseHit[k]) {
+                                        $float stepXY = length(tapCenter[i] - tapCenter[k]);
+                                        $float distKM = (tapD[k] - receiverZ0) * (2.f * params.ZHalfExtent);
+                                        $float dzIKM = abs(distIM - distKM);
+                                        $float hKPerpM = perpHeightAbovePlaneM(distKM, tapCenter[k]);
+                                        $float maxZStepM = 4.f * stepXY + depthBiasM;
+                                        tapHit[i] = tapHit[i] |
+                                                    ((!onReceiverPlane) &
+                                                     ((dzIKM <= maxZStepM) |
+                                                      isSameHeightLayer(distIM, tapCenter[i], hIPerpM,
+                                                                        distKM, tapCenter[k], hKPerpM,
+                                                                        stepXY, perpBiasM)));
+                                    };
+                                }
+                            };
+                        };
+                    }
+                };
                 $float litSum = 0.f;
                 $uint validTaps = 0u;
                 for (uint32_t i = 0u; i < 4u; ++i) {
-                    $float2 offset = VogelDiskSample(i, 4u, phi) * pcfRadius;
-                    $float dTap = SampleVsmDepthAtLightXY(
-                        params, c, originX, originY, pageSize, invPageSize,
-                        lx + offset.x, ly + offset.y, pageTable, staticAtlas, dynamicAtlas);
-                    $if(dTap >= 0.f) {
-                        $float tapPlaneZ = 0.f;
-                        $float tapBias = 0.f;
-                        evalTapPlaneAndBias(offset, tapPlaneZ, tapBias);
-                        litSum += select(0.f, 1.f, (dTap <= 0.f) | (tapPlaneZ + tapBias >= dTap));
+                    $if(tapD[i] >= 0.f) {
+                        litSum += select(1.f, 0.f, tapHit[i]);
                         validTaps += 1u;
                     };
                 }
                 result = select(1.f, litSum / cast<float>(luisa::compute::max(validTaps, 1u)), validTaps != 0u);
             }
             $else {
-                $float searchRadiusM = clamp(0.35f + 0.10f * cast<float>(c),
-                                             2.f * texelSize,
-                                             0.40f * pageSize);
-                $float blockerDeltaSum = 0.f;
+                $float maxSlabDistM = saturate(1.f - receiverZ0) * (2.f * params.ZHalfExtent);
+                $float rMax = clamp(maxSlabDistM * kSunHalfAngleTan + 0.5f * texelSize,
+                                    4.5f * texelSize,
+                                    0.40f * pageSize);
+                $float r1 = luisa::compute::min(luisa::compute::max(1.35f * texelSize, 0.055f * rMax), rMax);
+                $float r2 = luisa::compute::min(luisa::compute::max(2.10f * texelSize, 0.148f * rMax), rMax);
+                $float r3 = luisa::compute::min(luisa::compute::max(2.80f * texelSize, 0.250f * rMax), rMax);
+                $float r4 = luisa::compute::min(luisa::compute::max(3.50f * texelSize, 0.370f * rMax), rMax);
+                $float r5 = luisa::compute::min(luisa::compute::max(4.10f * texelSize, 0.590f * rMax), rMax);
+
+                $bool centerIsBlocker = false;
+                $float2 centerTexCenter = make_float2(lx, ly);
+                $float centerDistM = 0.f;
+                $float centerPerpHeightM = 0.f;
+                $bool allConfirmedContinuous = true;
+                $float firstBlockerDistM = 0.f;
+                $float2 firstBlockerTexCenter = make_float2(lx, ly);
+                $float minBlockerDistM = 1e30f;
+                $float minBlockerPerpHeightM = 1e30f;
+                $float2 minBlockerTexCenter = make_float2(lx, ly);
+                $float maxBlockerDistM = 0.f;
                 $uint blockerCount = 0u;
-                for (uint32_t i = 0u; i < 8u; ++i) {
-                    $float2 offset = VogelDiskSample(i, 8u, phi) * searchRadiusM;
+
+                auto recordValidConeBlocker = [&](const Float& distM, const Float2& texCenter) {
+                    $if(blockerCount == 0u) {
+                        firstBlockerDistM = distM;
+                        firstBlockerTexCenter = texCenter;
+                    }
+                    $else {
+                        allConfirmedContinuous =
+                            allConfirmedContinuous &
+                            (abs(distM - firstBlockerDistM) <=
+                             4.f * length(texCenter - firstBlockerTexCenter) + 2.f * depthBiasM);
+                    };
+                    $if(distM < minBlockerDistM) {
+                        minBlockerDistM = distM;
+                        minBlockerPerpHeightM = perpHeightAbovePlaneM(distM, texCenter);
+                        minBlockerTexCenter = texCenter;
+                    };
+                    maxBlockerDistM = luisa::compute::max(maxBlockerDistM, distM);
+                    blockerCount += 1u;
+                };
+
+                auto isConfirmedBlocker = [&](const Float& dTap, const Float2& texCenter) {
+                    $bool hit = false;
+                    $if((dTap > 0.f) & (dTap > receiverZ0)) {
+                        hit = exceedsReceiverPlane(dTap, texCenter);
+                        $if((!hit) & centerIsBlocker & hasFrontSlope & (cosNL < 0.08f)) {
+                            // Only at sub-4.6-deg grazing incidence (where 0.82*sin^4(theta) > 0.7071*sin(theta)
+                            // guarantees centerTexCenter is strictly downhill), preserve locally continuous blockers
+                            // (vertical walls in light-Z or overhangs parallel to the receiver plane via division-free
+                            // perpendicular height + directed non-negative front-lit PackOct8 projection bounds).
+                            $float tapDistM = (dTap - receiverZ0) * (2.f * params.ZHalfExtent);
+                            $float tapPerpH = perpHeightAbovePlaneM(tapDistM, texCenter);
+                            $float2 delta0 = texCenter - make_float2(lx0, ly0);
+                            $float minPerpHM = perpBiasM -
+                                               oct8QuantMargin * length(make_float3(delta0.x, delta0.y, tapDistM));
+                            $if(tapPerpH > minPerpHM) {
+                                $float stepXY = length(texCenter - centerTexCenter);
+                                $float dzCenterM = abs(tapDistM - centerDistM);
+                                $float maxZStepM = 4.f * stepXY + depthBiasM;
+                                hit = (dzCenterM <= maxZStepM) |
+                                      isSameHeightLayer(tapDistM, texCenter, tapPerpH,
+                                                        centerDistM, centerTexCenter, centerPerpHeightM,
+                                                        stepXY, perpBiasM);
+                            };
+                        };
+                    };
+                    return hit;
+                };
+
+                // Center tap (r = 0): inside every blocker's solar cone and strictly downhill at grazing angles.
+                {
+                    $float2 texCenter0 = make_float2(0.f, 0.f);
+                    $float d0 = SampleVsmDepthAtLightXY(
+                        params, c, originX, originY, pageSize, invPageSize, texelSize,
+                        lx, ly, pageTable, staticAtlas, dynamicAtlas, texCenter0);
+                    $if((d0 > 0.f) & (d0 > receiverZ0) & exceedsReceiverPlane(d0, texCenter0)) {
+                        centerIsBlocker = true;
+                        centerTexCenter = texCenter0;
+                        centerDistM = (d0 - receiverZ0) * (2.f * params.ZHalfExtent);
+                        centerPerpHeightM = perpHeightAbovePlaneM(centerDistM, texCenter0);
+                        recordValidConeBlocker(centerDistM, texCenter0);
+                    };
+                }
+
+                ArrayFloat<12> sectorBestScore;
+                ArrayFloat<12> sectorPullRadius;
+                ArrayFloat2<12> sectorPullOffset;
+                ArrayFloat<12> sectorAltScore;
+                ArrayFloat<12> sectorAltRadius;
+                ArrayFloat2<12> sectorAltOffset;
+                ArrayUInt<12> sectorPrimaryHit;
+                for (uint32_t s = 0u; s < 12u; ++s) {
+                    sectorBestScore[s] = 0.f;
+                    sectorPullRadius[s] = 0.f;
+                    sectorPullOffset[s] = make_float2(0.f, 0.f);
+                    sectorAltScore[s] = 0.f;
+                    sectorAltRadius[s] = 0.f;
+                    sectorAltOffset[s] = make_float2(0.f, 0.f);
+                    sectorPrimaryHit[s] = 0u;
+                }
+                $float distinctPullThresh = 0.75f * texelSize;
+
+                auto accumulateRingTap = [&](const Float2& offset, const Float& rTap, uint32_t sectorIdx) {
+                    $float2 texCenter = make_float2(0.f, 0.f);
                     $float dTap = SampleVsmDepthAtLightXY(
-                        params, c, originX, originY, pageSize, invPageSize,
-                        lx + offset.x, ly + offset.y, pageTable, staticAtlas, dynamicAtlas);
-                    $if(dTap > 0.f) {
-                        $float tapPlaneZ = 0.f;
-                        $float tapBias = 0.f;
-                        evalTapPlaneAndBias(offset, tapPlaneZ, tapBias);
-                        $if(dTap > tapPlaneZ + tapBias) {
-                            blockerDeltaSum += (dTap - tapPlaneZ);
-                            blockerCount += 1u;
+                        params, c, originX, originY, pageSize, invPageSize, texelSize,
+                        lx + offset.x, ly + offset.y, pageTable, staticAtlas, dynamicAtlas, texCenter);
+                    $if(isConfirmedBlocker(dTap, texCenter)) {
+                        $float tapDistM = (dTap - receiverZ0) * (2.f * params.ZHalfExtent);
+                        $float coneAcceptM = luisa::compute::max(tapDistM * kSunHalfAngleTan, 0.65f * texelSize) +
+                                             0.5f * texelSize;
+                        $if(rTap <= coneAcceptM) {
+                            recordValidConeBlocker(tapDistM, texCenter);
+                        }
+                        $else {
+                            $float rPull = clamp(tapDistM * kSunHalfAngleTan, 0.65f * texelSize, rMax);
+                            $if(rPull < rTap) {
+                                $float score = rPull / rTap;
+                                $float prevBestScore = sectorBestScore[sectorIdx];
+                                $float prevBestRadius = sectorPullRadius[sectorIdx];
+                                $bool distinctFromBest = abs(rPull - prevBestRadius) > distinctPullThresh;
+                                $if(score > prevBestScore) {
+                                    $if((prevBestScore > 0.f) & distinctFromBest) {
+                                        sectorAltScore[sectorIdx] = prevBestScore;
+                                        sectorAltRadius[sectorIdx] = prevBestRadius;
+                                        sectorAltOffset[sectorIdx] = sectorPullOffset[sectorIdx];
+                                    };
+                                    sectorBestScore[sectorIdx] = score;
+                                    sectorPullRadius[sectorIdx] = rPull;
+                                    sectorPullOffset[sectorIdx] = offset * score;
+                                }
+                                $elif(distinctFromBest & (score > sectorAltScore[sectorIdx])) {
+                                    sectorAltScore[sectorIdx] = score;
+                                    sectorAltRadius[sectorIdx] = rPull;
+                                    sectorAltOffset[sectorIdx] = offset * score;
+                                };
+                            };
+                        };
+                    };
+                };
+
+                // Center tap + 6 staggered rings (1 + 4 + 5 + 5 + 6 + 6 + 6 = 33 base taps), followed by up to
+                // 12 total deferred pullbacks across primary and distinct-layer backup candidates (<= 45 search taps).
+                constexpr std::array<uint32_t, 4> kR1Sectors{0u, 3u, 6u, 9u};
+                for (uint32_t i = 0u; i < 4u; ++i) {
+                    $float a = phi + static_cast<float>(i) * (0.5f * kPi);
+                    accumulateRingTap(make_float2(cos(a), sin(a)) * r1, r1, kR1Sectors[i]);
+                }
+                constexpr std::array<uint32_t, 5> kR2Sectors{1u, 4u, 6u, 8u, 11u};
+                for (uint32_t i = 0u; i < 5u; ++i) {
+                    $float a = phi + (0.20f * kPi) + static_cast<float>(i) * (0.4f * kPi);
+                    accumulateRingTap(make_float2(cos(a), sin(a)) * r2, r2, kR2Sectors[i]);
+                }
+                constexpr std::array<uint32_t, 5> kR3Sectors{0u, 2u, 5u, 7u, 10u};
+                for (uint32_t i = 0u; i < 5u; ++i) {
+                    $float a = phi + static_cast<float>(i) * (0.4f * kPi);
+                    accumulateRingTap(make_float2(cos(a), sin(a)) * r3, r3, kR3Sectors[i]);
+                }
+                for (uint32_t i = 0u; i < 6u; ++i) {
+                    $float a = phi + ((1.f / 6.f) * kPi) + static_cast<float>(i) * ((1.f / 3.f) * kPi);
+                    accumulateRingTap(make_float2(cos(a), sin(a)) * r4, r4, 2u * i + 1u);
+                }
+                for (uint32_t i = 0u; i < 6u; ++i) {
+                    $float a = phi + static_cast<float>(i) * ((1.f / 3.f) * kPi);
+                    accumulateRingTap(make_float2(cos(a), sin(a)) * r5, r5, 2u * i);
+                }
+                for (uint32_t i = 0u; i < 6u; ++i) {
+                    $float a = phi + ((1.f / 6.f) * kPi) + static_cast<float>(i) * ((1.f / 3.f) * kPi);
+                    accumulateRingTap(make_float2(cos(a), sin(a)) * rMax, rMax, 2u * i + 1u);
+                }
+
+                $uint pullBudgetUsed = 0u;
+                for (const auto& s : dynamic_range(12u)) {
+                    $if(sectorBestScore[s] > 0.f) {
+                        pullBudgetUsed += 1u;
+                        $float2 pullOffset = sectorPullOffset[s];
+                        $float rPull = sectorPullRadius[s];
+                        $float2 pullCenter = make_float2(0.f, 0.f);
+                        $float dPull = SampleVsmDepthAtLightXY(
+                            params, c, originX, originY, pageSize, invPageSize, texelSize,
+                            lx + pullOffset.x, ly + pullOffset.y, pageTable, staticAtlas, dynamicAtlas, pullCenter);
+                        $if(isConfirmedBlocker(dPull, pullCenter)) {
+                            $float pullDistM = (dPull - receiverZ0) * (2.f * params.ZHalfExtent);
+                            $float pullAcceptM = luisa::compute::max(pullDistM * kSunHalfAngleTan, 0.65f * texelSize) +
+                                                 0.5f * texelSize;
+                            $if(rPull <= pullAcceptM) {
+                                recordValidConeBlocker(pullDistM, pullCenter);
+                                sectorPrimaryHit[s] = 1u;
+                            };
                         };
                     };
                 }
-                // Full-lit early exit: skip 12-tap PCF when zero blockers were found.
+                for (const auto& s : dynamic_range(12u)) {
+                    $float minConfirmedRadius = clamp(minBlockerDistM * kSunHalfAngleTan,
+                                                      0.65f * texelSize,
+                                                      0.40f * pageSize);
+                    $float maxConfirmedRadius = clamp(maxBlockerDistM * kSunHalfAngleTan,
+                                                      0.65f * texelSize,
+                                                      0.40f * pageSize);
+                    $bool expandsEnvelope = (blockerCount == 0u) |
+                                            (sectorAltRadius[s] + distinctPullThresh < minConfirmedRadius) |
+                                            (sectorAltRadius[s] > maxConfirmedRadius + distinctPullThresh);
+                    $if(((sectorPrimaryHit[s] == 0u) | expandsEnvelope) &
+                        (sectorAltScore[s] > 0.f) & (pullBudgetUsed < 12u)) {
+                        pullBudgetUsed += 1u;
+                        $float2 pullOffset = sectorAltOffset[s];
+                        $float rPull = sectorAltRadius[s];
+                        $float2 pullCenter = make_float2(0.f, 0.f);
+                        $float dPull = SampleVsmDepthAtLightXY(
+                            params, c, originX, originY, pageSize, invPageSize, texelSize,
+                            lx + pullOffset.x, ly + pullOffset.y, pageTable, staticAtlas, dynamicAtlas, pullCenter);
+                        $if(isConfirmedBlocker(dPull, pullCenter)) {
+                            $float pullDistM = (dPull - receiverZ0) * (2.f * params.ZHalfExtent);
+                            $float pullAcceptM = luisa::compute::max(pullDistM * kSunHalfAngleTan, 0.65f * texelSize) +
+                                                 0.5f * texelSize;
+                            $if(rPull <= pullAcceptM) {
+                                recordValidConeBlocker(pullDistM, pullCenter);
+                            };
+                        };
+                    };
+                }
+
+                // Full-lit early exit: skip 16-tap PCF when zero physical solar-cone blockers were found.
                 $if(blockerCount == 0u) {
                     result = 1.f;
                 }
                 $else {
-                    $float avgDeltaZ = blockerDeltaSum / cast<float>(blockerCount);
-                    $float blockerDistM = luisa::compute::max(0.f, avgDeltaZ * (2.f * params.ZHalfExtent));
-                    $float penumbraRadiusM = clamp(blockerDistM * kSunAngularDiameterRatio,
-                                                   0.65f * texelSize,
-                                                   0.40f * pageSize);
+                    $float rNear = clamp(minBlockerDistM * kSunHalfAngleTan,
+                                         0.65f * texelSize,
+                                         0.40f * pageSize);
+                    $float rFar = clamp(maxBlockerDistM * kSunHalfAngleTan,
+                                        rNear,
+                                        0.40f * pageSize);
+                    $bool hasNearLayer = (rFar - rNear) > (0.75f * texelSize);
+                    // Bound Euclidean texel-center span across all confirmed solar-cone blockers (2 * rFar plus
+                    // (1 + sqrt(2)) * texelSize for dual half-texel cone acceptance and texel-center quantization)
+                    // so global blocker depth spread is measured at search-envelope scale under the 4.0 slope cap.
+                    $float maxSearchSpanM = 2.f * rFar + 2.41421356f * texelSize;
+                    $float maxSearchJumpZM = 4.f * maxSearchSpanM + 2.f * depthBiasM;
                     $float pcfPhi = phi + 0.5f * kPi;
                     $float litSum = 0.f;
                     $uint validTaps = 0u;
-                    for (uint32_t j = 0u; j < 12u; ++j) {
-                        $float2 offset = VogelDiskSample(j, 12u, pcfPhi) * penumbraRadiusM;
-                        $float dTap = SampleVsmDepthAtLightXY(
-                            params, c, originX, originY, pageSize, invPageSize,
-                            lx + offset.x, ly + offset.y, pageTable, staticAtlas, dynamicAtlas);
-                        $if(dTap >= 0.f) {
-                            $float tapPlaneZ = 0.f;
-                            $float tapBias = 0.f;
-                            evalTapPlaneAndBias(offset, tapPlaneZ, tapBias);
-                            litSum += select(0.f, 1.f, (dTap <= 0.f) | (tapPlaneZ + tapBias >= dTap));
+                    for (const auto& j : dynamic_range(16u)) {
+                        $float jf = cast<float>(j);
+                        $float rNorm = sqrt((jf + 0.5f) * (1.f / 16.f));
+                        $float theta = jf * kGoldenAngle + pcfPhi;
+                        $float2 uDisk = make_float2(cos(theta), sin(theta)) * rNorm;
+                        $float r1Tap = rNorm * rFar;
+                        $float2 offset1 = uDisk * rFar;
+                        $float2 texCenter1 = make_float2(0.f, 0.f);
+                        $float dTap1 = SampleVsmDepthAtLightXY(
+                            params, c, originX, originY, pageSize, invPageSize, texelSize,
+                            lx + offset1.x, ly + offset1.y, pageTable, staticAtlas, dynamicAtlas, texCenter1);
+                        $if(dTap1 >= 0.f) {
+                            $bool isBlocker1 = isConfirmedBlocker(dTap1, texCenter1);
+                            $float dist1M = luisa::compute::max(0.f, dTap1 - receiverZ0) * (2.f * params.ZHalfExtent);
+                            $float accept1M = luisa::compute::max(dist1M * kSunHalfAngleTan, 0.65f * texelSize) +
+                                              0.5f * texelSize;
+                            $bool occluded = isBlocker1 & (r1Tap <= accept1M);
+                            $bool didReproj = false;
+                            $float rReproj = rNear;
+                            $bool farReprojValid = false;
+                            $bool farReprojIsBlocker = false;
+                            $float farReprojDistM = 0.f;
+                            $float2 farReprojTexCenter = texCenter1;
+
+                            // Rejects cross-layer far hits whose physical solar-cone ray projection lands back inside
+                            // an already-sampled VSM texel (empty sky, behind-receiver, confirmed non-blocker receiver
+                            // ground, an Oct8-incompatible foreground blocker layer, or a foreground blocker detached
+                            // ahead of a single-layer confirmed solar-cone blocker) whose Reverse-Z max depth is
+                            // strictly closer to the receiver than candDistM allows.
+                            auto contradictsMaxZAt = [&](const Float& candRadius,
+                                                         const Float& candDistM,
+                                                         const Float2& candTexCenter,
+                                                         const Float& refDistM,
+                                                         const Float2& refTexCenter,
+                                                         const Bool& refIsBlocker) {
+                                $float rProj = clamp(candDistM * kSunHalfAngleTan,
+                                                     0.65f * texelSize,
+                                                     0.40f * pageSize);
+                                $float2 projXY = make_float2(lx, ly) + uDisk * rProj;
+                                $float stepRef = length(refTexCenter - candTexCenter);
+                                $float maxJumpRefZM = 4.f * stepRef + 2.f * depthBiasM;
+                                $float perpTolRefM = 0.25f * stepRef + perpBiasM;
+                                $bool oct8CrossLayer =
+                                    hasFrontSlope &
+                                    (!isOct8CellCompatible(refDistM, refTexCenter, candDistM, candTexCenter, perpTolRefM));
+                                $float maxJumpCandFirstZM =
+                                    4.f * length(candTexCenter - firstBlockerTexCenter) + 2.f * depthBiasM;
+                                $float maxJumpCandMinZM =
+                                    4.f * length(candTexCenter - minBlockerTexCenter) + 2.f * depthBiasM;
+                                $float maxJumpRefMinZM =
+                                    4.f * length(refTexCenter - minBlockerTexCenter) + 2.f * depthBiasM;
+                                $bool singleLayerDetached =
+                                    ((!hasNearLayer) & (refDistM + maxJumpRefZM < minBlockerDistM)) |
+                                    (allConfirmedContinuous &
+                                     (abs(candDistM - firstBlockerDistM) <= maxJumpCandFirstZM) &
+                                     (abs(candDistM - minBlockerDistM) <= maxJumpCandMinZM) &
+                                     (refDistM + maxJumpRefMinZM < minBlockerDistM));
+                                $bool detachedForeground =
+                                    singleLayerDetached &
+                                    (maxBlockerDistM - minBlockerDistM <= maxSearchJumpZM) &
+                                    (candDistM >= minBlockerDistM - maxJumpRefZM) &
+                                    (candDistM <= maxBlockerDistM + maxJumpRefZM);
+                                $bool validRadiusSpan =
+                                    (rProj > candRadius + 1.5f * texelSize) |
+                                    (((refDistM <= 0.f) | (!refIsBlocker) | oct8CrossLayer | detachedForeground) &
+                                     (rProj > candRadius));
+                                return validRadiusSpan &
+                                       (candDistM > refDistM + maxJumpRefZM) &
+                                       (luisa::compute::max(abs(projXY.x - refTexCenter.x),
+                                                            abs(projXY.y - refTexCenter.y)) <= 0.505f * texelSize);
+                            };
+
+                            // Re-project this exact solar-disc ray uDisk inward to local blocker height and enforce
+                            // bidirectional 1st-order continuity plus Reverse-Z max-depth ray-projection consistency
+                            // so continuous overhangs stay solid while detached cross-layer walls reject (<= 3 taps/ray).
+                            auto reprojectInward = [&](const Float& baseRadius,
+                                                       const Float& baseDistM,
+                                                       const Float2& baseTexCenter,
+                                                       const Bool& checkTap1MaxZ,
+                                                       Float& outReprojRadius) {
+                                $bool hitReproj = false;
+                                outReprojRadius = clamp(baseDistM * kSunHalfAngleTan,
+                                                        0.65f * texelSize,
+                                                        0.40f * pageSize);
+                                $if(outReprojRadius + 0.25f * texelSize < baseRadius) {
+                                    didReproj = true;
+                                    $float r2Tap = rNorm * outReprojRadius;
+                                    $float2 offset2 = uDisk * outReprojRadius;
+                                    $float2 texCenter2 = make_float2(0.f, 0.f);
+                                    $float dTap2 = SampleVsmDepthAtLightXY(
+                                        params, c, originX, originY, pageSize, invPageSize, texelSize,
+                                        lx + offset2.x, ly + offset2.y, pageTable, staticAtlas, dynamicAtlas, texCenter2);
+                                    $if(dTap2 >= 0.f) {
+                                        $bool isBlocker2 = isConfirmedBlocker(dTap2, texCenter2);
+                                        $float dist2M = luisa::compute::max(0.f, dTap2 - receiverZ0) * (2.f * params.ZHalfExtent);
+                                        $if(!checkTap1MaxZ) {
+                                            farReprojValid = true;
+                                            farReprojIsBlocker = isBlocker2;
+                                            farReprojDistM = dist2M;
+                                            farReprojTexCenter = texCenter2;
+                                        };
+                                        $float accept2M = luisa::compute::max(dist2M * kSunHalfAngleTan, 0.65f * texelSize) +
+                                                          0.5f * texelSize;
+                                        $float step12 = length(baseTexCenter - texCenter2);
+                                        $float dz12M = abs(dist2M - baseDistM);
+                                        $float maxJumpZM = 4.f * step12 + 2.f * depthBiasM;
+                                        $float h1PerpM = perpHeightAbovePlaneM(baseDistM, baseTexCenter);
+                                        $float h2PerpM = perpHeightAbovePlaneM(dist2M, texCenter2);
+                                        $bool contradictsBaseMaxZ =
+                                            contradictsMaxZAt(outReprojRadius, dist2M, texCenter2, baseDistM, baseTexCenter, true);
+                                        $bool contradictsTap1MaxZ =
+                                            checkTap1MaxZ &
+                                            contradictsMaxZAt(outReprojRadius, dist2M, texCenter2, dist1M, texCenter1, isBlocker1);
+                                        $bool sameLayer =
+                                            (dz12M <= maxJumpZM) |
+                                            ((!contradictsBaseMaxZ) & (!contradictsTap1MaxZ) &
+                                             isSameHeightLayer(baseDistM, baseTexCenter, h1PerpM,
+                                                               dist2M, texCenter2, h2PerpM,
+                                                               step12, perpBiasM));
+                                        hitReproj = isBlocker2 & (r2Tap <= accept2M) & sameLayer;
+                                    };
+                                };
+                                return hitReproj;
+                            };
+
+                            $if((!occluded) & isBlocker1) {
+                                occluded = reprojectInward(rFar, dist1M, texCenter1, false, rReproj);
+                            };
+                            $bool hadFarReproj = didReproj;
+                            $if((!occluded) & hasNearLayer & ((!hadFarReproj) | (abs(rReproj - rNear) > 0.25f * texelSize))) {
+                                $float rNearTap = rNorm * rNear;
+                                $float2 offsetNear = uDisk * rNear;
+                                $float2 texCenterNear = make_float2(0.f, 0.f);
+                                $float dTapNear = SampleVsmDepthAtLightXY(
+                                    params, c, originX, originY, pageSize, invPageSize, texelSize,
+                                    lx + offsetNear.x, ly + offsetNear.y, pageTable, staticAtlas, dynamicAtlas, texCenterNear);
+                                $if(dTapNear >= 0.f) {
+                                    $bool isBlockerNear = isConfirmedBlocker(dTapNear, texCenterNear);
+                                    $float distNearM = luisa::compute::max(0.f, dTapNear - receiverZ0) * (2.f * params.ZHalfExtent);
+                                    $float acceptNearM = luisa::compute::max(distNearM * kSunHalfAngleTan, 0.65f * texelSize) +
+                                                         0.5f * texelSize;
+                                    $float rRayNear = rNorm * (distNearM * kSunHalfAngleTan);
+                                    $float hNearPerpM = perpHeightAbovePlaneM(distNearM, texCenterNear);
+                                    $float stepNearMin = length(texCenterNear - minBlockerTexCenter);
+                                    $bool contradictsNearTap1 =
+                                        contradictsMaxZAt(rNear, distNearM, texCenterNear, dist1M, texCenter1, isBlocker1);
+                                    $bool contradictsNearFar2 =
+                                        farReprojValid &
+                                        contradictsMaxZAt(rNear, distNearM, texCenterNear, farReprojDistM, farReprojTexCenter, farReprojIsBlocker);
+                                    $bool nearConsistent =
+                                        (!contradictsNearTap1) & (!contradictsNearFar2) &
+                                        ((rRayNear <= rNearTap + 1.5f * texelSize) |
+                                         isSameHeightLayer(distNearM, texCenterNear, hNearPerpM,
+                                                           minBlockerDistM, minBlockerTexCenter, minBlockerPerpHeightM,
+                                                           stepNearMin, perpBiasM));
+                                    occluded = isBlockerNear & (rNearTap <= acceptNearM) & nearConsistent;
+                                    $if((!occluded) & (!hadFarReproj) & isBlockerNear) {
+                                        $float rReprojNear = rNear;
+                                        occluded = reprojectInward(rNear, distNearM, texCenterNear, true, rReprojNear);
+                                    };
+                                };
+                            };
+                            litSum += select(1.f, 0.f, occluded);
                             validTaps += 1u;
                         };
                     }
@@ -1562,60 +2194,150 @@ Float EvaluateCascadePcss(const Var<TitanVsmParams>& params,
 
 Float SampleVsmShadowPcss(const Var<TitanVsmParams>& params,
                           const Float3& anchorRelPos,
+                          const UInt& packedGeomOct,
+                          const Float& normalSign,
                           const Float3& nGeom,
+                          const Float& oct8QuantMargin,
                           const Float3& lightDir,
                           const Float& phi,
                           const UInt& enablePcss,
                           const BufferVar<uint32_t>& pageTable,
                           const ImageVar<float>& staticAtlas,
-                          const ImageVar<float>& dynamicAtlas) {
+                          const ImageVar<float>& dynamicAtlas,
+                          Bool& outVsmCovered) {
     $float result = -1.f;
-    $bool resolved = false;
-    $bool wantBlend = false;
-    $uint blendNext = 0u;
-    $float blendFactor = 0.f;
+    outVsmCovered = false;
+    $if(params.CascadeCount > 0u) {
+        $float3 right = make_float3(params.LightRight[0], params.LightRight[1], params.LightRight[2]);
+        $float3 up = make_float3(params.LightUp[0], params.LightUp[1], params.LightUp[2]);
+        $float3 fwd = make_float3(params.LightForward[0], params.LightForward[1], params.LightForward[2]);
+        $float3 camRelPos = anchorRelPos - make_float3(params.CameraRel[0], params.CameraRel[1], params.CameraRel[2]);
+        $uint outerIdx = luisa::compute::min(params.CascadeCount, kTitanVsmMaxCascades) - 1u;
+        $float outerPageSize = 2.f;
+        $float outerInvPageSize = 0.5f;
+        $float outerRadius = 16.f;
+        $float outerZOrigin = 0.f;
+        ReadCascadeBounds(params, outerIdx, outerPageSize, outerInvPageSize, outerRadius, outerZOrigin);
 
-    for (uint32_t c = 0u; c < kTitanVsmMaxCascades; ++c) {
-        $if((!resolved) & (c < params.CascadeCount)) {
-            $int originX = params.CascadeOriginSnap[c * 4u + 0u];
-            $int originY = params.CascadeOriginSnap[c * 4u + 1u];
-            $float pageSize = params.CascadeBounds[c * 4u + 0u];
-            $float invPageSize = params.CascadeBounds[c * 4u + 1u];
-            $float zOrigin = params.CascadeBounds[c * 4u + 3u];
-            $float normDist = 0.f;
-            $float visC = EvaluateCascadePcss(
-                params, c, originX, originY, pageSize, invPageSize, zOrigin,
-                anchorRelPos, nGeom, lightDir, phi, enablePcss,
-                pageTable, staticAtlas, dynamicAtlas, normDist);
-            $if(visC >= 0.f) {
-                result = visC;
-                resolved = true;
-                $if((normDist > kCascadeBlendStart) & (c + 1u < params.CascadeCount)) {
-                    wantBlend = true;
-                    blendNext = c + 1u;
-                    blendFactor = saturate((normDist - kCascadeBlendStart) * kCascadeBlendInvSpan);
+        // Measure outer fade continuously from the camera within the guaranteed page/slab-safe extent
+        // (7 * outerPageSize - 2 * outerTexelSize; ZHalfExtent - 82 m) so cross-page movement never jumps.
+        $float safeOuterXY = luisa::compute::max(outerRadius * (447.f / 512.f), 1.f);
+        $float safeOuterZ = luisa::compute::max(params.ZHalfExtent - 82.f, 1.f);
+        $float outerDistXY = luisa::compute::max(abs(dot(camRelPos, right)), abs(dot(camRelPos, up))) / safeOuterXY;
+        $float outerDistZ = abs(dot(camRelPos, fwd)) / safeOuterZ;
+        $float outerEdgeDist = luisa::compute::max(outerDistXY, outerDistZ);
+        $float outerFade = saturate((outerEdgeDist - kVsmOuterFadeStart) * kVsmOuterFadeInvSpan);
+
+        $if(outerEdgeDist < 1.f) {
+            Oct8FrontLitBounds oct8Bounds{
+                .HasFrontCell = false,
+                .GxMin = 0.f,
+                .GxMax = 0.f,
+                .GyMin = 0.f,
+                .GyMax = 0.f,
+                .CMin = 0.f,
+                .CMax = 0.f};
+            $if(dot(nGeom, lightDir) > -oct8QuantMargin) {
+                oct8Bounds = ComputeOct8FrontLitBounds(packedGeomOct, normalSign, right, up, lightDir);
+            };
+
+            $bool resolved = false;
+            $bool wantBlend = false;
+            $uint blendNext = 0u;
+            $float blendFactor = 0.f;
+
+            $uint maxCascades = luisa::compute::min(params.CascadeCount, kTitanVsmMaxCascades);
+            for (const auto& c : dynamic_range(maxCascades)) {
+                $if(!resolved) {
+                    $int originX = 0;
+                    $int originY = 0;
+                    $int zSnap = 0;
+                    ReadCascadeOriginAndSnap(params, c, originX, originY, zSnap);
+                    $float pageSize = 2.f;
+                    $float invPageSize = 0.5f;
+                    $float radius = 16.f;
+                    $float zOrigin = 0.f;
+                    ReadCascadeBounds(params, c, pageSize, invPageSize, radius, zOrigin);
+                    $float normDist = 0.f;
+                    $float visC = EvaluateCascadePcss(
+                        params, c, originX, originY, pageSize, invPageSize, zOrigin,
+                        anchorRelPos, nGeom, oct8QuantMargin, oct8Bounds, lightDir, phi, enablePcss,
+                        pageTable, staticAtlas, dynamicAtlas, normDist);
+                    $if(visC >= 0.f) {
+                        result = visC;
+                        resolved = true;
+                        $if((normDist > kCascadeBlendStart) & (c + 1u < params.CascadeCount)) {
+                            wantBlend = true;
+                            blendNext = c + 1u;
+                            blendFactor = saturate((normDist - kCascadeBlendStart) * kCascadeBlendInvSpan);
+                        };
+                    };
+                };
+            }
+
+            $if(wantBlend) {
+                $int originX = 0;
+                $int originY = 0;
+                $int zSnap = 0;
+                ReadCascadeOriginAndSnap(params, blendNext, originX, originY, zSnap);
+                $float pageSize = 2.f;
+                $float invPageSize = 0.5f;
+                $float radius = 16.f;
+                $float zOrigin = 0.f;
+                ReadCascadeBounds(params, blendNext, pageSize, invPageSize, radius, zOrigin);
+                $float nextNormDist = 0.f;
+                $float visNext = EvaluateCascadePcss(
+                    params, blendNext, originX, originY, pageSize, invPageSize, zOrigin,
+                    anchorRelPos, nGeom, oct8QuantMargin, oct8Bounds, lightDir, phi, enablePcss,
+                    pageTable, staticAtlas, dynamicAtlas, nextNormDist);
+                $if(visNext >= 0.f) {
+                    result = lerp(result, visNext, blendFactor);
                 };
             };
-        };
-    }
 
-    $if(wantBlend) {
-        $int originX = 0;
-        $int originY = 0;
-        $int zSnap = 0;
-        ReadCascadeOriginAndSnap(params, blendNext, originX, originY, zSnap);
-        $float pageSize = 2.f;
-        $float invPageSize = 0.5f;
-        $float radius = 16.f;
-        $float zOrigin = 0.f;
-        ReadCascadeBounds(params, blendNext, pageSize, invPageSize, radius, zOrigin);
-        $float nextNormDist = 0.f;
-        $float visNext = EvaluateCascadePcss(
-            params, blendNext, originX, originY, pageSize, invPageSize, zOrigin,
-            anchorRelPos, nGeom, lightDir, phi, enablePcss,
-            pageTable, staticAtlas, dynamicAtlas, nextNormDist);
-        $if(visNext >= 0.f) {
-            result = lerp(result, visNext, blendFactor);
+            $if(result >= 0.f) {
+                outVsmCovered = true;
+                result = lerp(result, 1.f, outerFade);
+            };
+        }
+        $else {
+            // Keep VSM -> Horizon handoff coverage strictly tied to true resident VSM page coverage
+            // independent of the outer 10% fade weight, while skipping PCSS taps where outerFade == 1.
+            $float cosNL = saturate(dot(nGeom, lightDir));
+            $float sinNL2 = saturate(1.f - cosNL * cosNL);
+            $uint maxCascades = luisa::compute::min(params.CascadeCount, kTitanVsmMaxCascades);
+            for (const auto& c : dynamic_range(maxCascades)) {
+                $if(!outVsmCovered) {
+                    $int originX = 0;
+                    $int originY = 0;
+                    $int zSnap = 0;
+                    ReadCascadeOriginAndSnap(params, c, originX, originY, zSnap);
+                    $float pageSize = 2.f;
+                    $float invPageSize = 0.5f;
+                    $float radius = 16.f;
+                    $float zOrigin = 0.f;
+                    ReadCascadeBounds(params, c, pageSize, invPageSize, radius, zOrigin);
+                    $float texelSize = pageSize * (1.f / float(kTitanVsmPageTexels));
+                    $float3 pBiased = anchorRelPos + nGeom * (texelSize * (0.82f * sinNL2));
+                    $float fx = dot(pBiased, right) * invPageSize;
+                    $float fy = dot(pBiased, up) * invPageSize;
+                    $float lz = dot(pBiased, fwd);
+                    $int wx = SafePageFloor(fx, originX);
+                    $int wy = SafePageFloor(fy, originY);
+                    $bool inside = (wx >= originX) & (wx < originX + 16) &
+                                   (wy >= originY) & (wy < originY + 16) &
+                                   (abs(lz - zOrigin) <= params.ZHalfExtent);
+                    $if(inside) {
+                        $uint tx = as<uint32_t>(wx) & 15u;
+                        $uint ty = as<uint32_t>(wy) & 15u;
+                        $uint vPage = c * kTitanVsmPagesPerCascade + ty * kTitanVsmGridDim + tx;
+                        $if((pageTable.read(vPage) & kTitanVsmPageResidentClean) != 0u) {
+                            outVsmCovered = true;
+                            result = 1.f;
+                        };
+                    };
+                };
+            }
         };
     };
     return result;
@@ -1881,8 +2603,8 @@ Float EvaluateHorizonShadows(const Var<TitanVsmParams>& vsmParams,
     constexpr float kLinearMarchSpan = 5.0f;
     constexpr float kCellCrossEps = 0.04f;
     constexpr float kAxisCrossEps = 2.5e-4f;
-    // Physical 0.53 deg solar/lunar disk half-angle (0.265 deg = 0.0046251225 rad).
-    constexpr float kSunHalfAngleTan = 0.0046251555f;
+    // Physical 0.53 deg solar/lunar disk half-angle sin(0.265 deg) = 0.0046251060;
+    // kSunHalfAngleTan (0.0046251555) is defined at anonymous-namespace scope above.
     constexpr float kSunHalfAngleSin = 0.0046251060f;
     constexpr float kInvStandaloneSteps = 1.0f / static_cast<float>(kSteps);
     constexpr float kInvHandoffMarchSteps = 1.0f / static_cast<float>(kSteps - 2u);
@@ -2194,7 +2916,9 @@ bool CompileTitanShadowResolve(const compiler::LuisaTargetConfig& target, compil
                         $float3 viewPos = viewH.xyz() / viewH.w;
                         $float3 camRelPos = (invRot * make_float4(viewPos, 0.f)).xyz();
                         $float3 anchorRelPos = camRelPos + make_float3(vsmParams.CameraRel[0], vsmParams.CameraRel[1], vsmParams.CameraRel[2]);
-                        $float3 nGeom = DecodeOct8Packed(gbufferB.read(px).z);
+                        $uint packedGeomOct = gbufferB.read(px).z;
+                        $float oct8QuantMargin = kOct8CellHalfDiag;
+                        $float3 nGeom = DecodeOct8Packed(packedGeomOct, oct8QuantMargin);
                         $float3 lightDir = -make_float3(vsmParams.LightForward[0], vsmParams.LightForward[1], vsmParams.LightForward[2]);
                         $float ign = InterleavedGradientNoise(px);
                         $float phi = ign * (2.f * kPi);
@@ -2203,10 +2927,17 @@ bool CompileTitanShadowResolve(const compiler::LuisaTargetConfig& target, compil
                         $bool hasStatic360 = (resolveParams.HmapAnchorBlock[3] & 1) != 0;
                         $bool vsmCovered = false;
                         $if(resolveParams.EnableVsm != 0u) {
+                            // Double-sided transmissive foliage flips geometric normals toward the camera in GBufferB;
+                            // orient toward lightDir for VSM bias/plane slope so backlit plants never self-shadow.
+                            $bool isFoliage = (flags & kTitanSurfaceFoliage) != 0u;
+                            $float normalSign = select(1.f, -1.f, isFoliage & (dot(nGeom, lightDir) < 0.f));
+                            $float3 vsmGeomN = nGeom * normalSign;
+                            $bool rawVsmCovered = false;
                             $float sampled = SampleVsmShadowPcss(
-                                vsmParams, anchorRelPos, nGeom, lightDir, phi, resolveParams.EnablePcss,
-                                pageTable, staticAtlas, dynamicAtlas);
-                            vsmCovered = hasStatic360 & (sampled >= 0.f);
+                                vsmParams, anchorRelPos, packedGeomOct, normalSign, vsmGeomN, oct8QuantMargin,
+                                lightDir, phi, resolveParams.EnablePcss,
+                                pageTable, staticAtlas, dynamicAtlas, rawVsmCovered);
+                            vsmCovered = hasStatic360 & rawVsmCovered;
                             vsmVis = select(sampled, 1.f, sampled < 0.f);
                         };
 
@@ -2230,7 +2961,8 @@ bool CompileTitanShadowResolve(const compiler::LuisaTargetConfig& target, compil
                         $float horizonVis = 1.f;
                         $if(resolveParams.EnableHorizonShadows != 0u) {
                             horizonVis = EvaluateHorizonShadows(
-                                vsmParams, resolveParams, camRelPos, anchorRelPos, lightDir, ign, vsmCovered, heightClipmap);
+                                vsmParams, resolveParams, camRelPos, anchorRelPos, lightDir, ign,
+                                vsmCovered, heightClipmap);
                         };
 
                         $float combinedVis = luisa::compute::min(luisa::compute::min(vsmVis, contactVis), horizonVis);
