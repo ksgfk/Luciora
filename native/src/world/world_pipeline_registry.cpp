@@ -37,6 +37,7 @@ constexpr std::array<WorldPipelineDescriptor, 3> kBuiltInWorldPipelines{
          0u,
          0u},
         &CreatePassthrough,
+        false,
         false},
     WorldPipelineDescriptor{
         "luciora:vanilla",
@@ -49,6 +50,7 @@ constexpr std::array<WorldPipelineDescriptor, 3> kBuiltInWorldPipelines{
          0u,
          0u},
         &CreateVanilla,
+        false,
         false},
     WorldPipelineDescriptor{
         "luciora:titan",
@@ -61,6 +63,7 @@ constexpr std::array<WorldPipelineDescriptor, 3> kBuiltInWorldPipelines{
          0u,
          0u},
         &CreateTitan,
+        true,
         true},
 };
 }  // namespace

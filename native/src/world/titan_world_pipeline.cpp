@@ -231,7 +231,8 @@ bool AddVisBufferPass(
     uint32_t cutoutClusterCount,
     radray::RDGTextureHandle visBuffer,
     radray::RDGTextureHandle mainDepth,
-    radray::Rect area) {
+    radray::Rect area,
+    radray::gpu::LoadAction colorLoad = radray::gpu::LoadAction::Load) {
     if (!solidClusterCount && !cutoutClusterCount) return true;
     const auto depthDesc = *graph.Graph.GetTextureDescriptor(mainDepth);
     const auto& view = scene.View();
@@ -441,7 +442,7 @@ bool AddVisBufferPass(
             }
         });
     pass.SetRenderArea(area);
-    pass.WriteColor(0, visBuffer, radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store);
+    pass.WriteColor(0, visBuffer, colorLoad, radray::gpu::StoreAction::Store);
     const auto depthAspects = radray::gpu::GetTextureFormatAspects(depthDesc.Format);
     pass.SetDepthStencil(
         mainDepth,
@@ -758,6 +759,13 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         safeDeferredOrder = false;
     }
 
+    const auto& devCaps = graph.Luisa.Caps();
+    if (!devCaps.DescriptorIndexing || !devCaps.IndirectDraw || !devCaps.IndirectFirstInstance ||
+        devCaps.MaxDrawIndirectCount == 0u) {
+        RADRAY_ERR_LOG("luciora:titan requires DescriptorIndexing, IndirectDraw, and IndirectFirstInstance");
+        return false;
+    }
+
     std::pmr::vector<bool> visHandled(split, false, &scratch);
     ManagedTerrain* solidTerrain = nullptr;
     ManagedTerrain* cutoutTerrain = nullptr;
@@ -1046,14 +1054,25 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                 cutoutProgram = graph.Luisa.Acquire(shaders::TitanVisBufferCutoutShaderDesc(cutoutFilter));
                 if (!cutoutProgram) return false;
             }
-            if (!AddVisBufferPass(
-                    "Titan.VisBuffer",
-                    graph, *frame.Scene, _visSolidProgram, cutoutProgram,
-                    solidTerrain, cutoutTerrain, cullOut,
-                    solidClusterCount, cutoutClusterCount, visBuffer, mainDepth, area)) {
-                return false;
-            }
-            if (cullOut.HasPhase2) {
+            if (!cullOut.HasPhase2) {
+                if (!AddVisBufferPass(
+                        "Titan.VisBuffer",
+                        graph, *frame.Scene, _visSolidProgram, cutoutProgram,
+                        solidTerrain, cutoutTerrain, cullOut,
+                        solidClusterCount, cutoutClusterCount, visBuffer, mainDepth, area)) {
+                    return false;
+                }
+            } else {
+                const auto visP1 = makeTarget(canvas.Width, canvas.Height, TextureFormat::R32_UINT, TextureUse::RenderTarget | TextureUse::Resource);
+                const auto visP2 = makeTarget(canvas.Width, canvas.Height, TextureFormat::R32_UINT, TextureUse::RenderTarget | TextureUse::Resource);
+                if (!AddVisBufferPass(
+                        "Titan.VisBuffer",
+                        graph, *frame.Scene, _visSolidProgram, cutoutProgram,
+                        solidTerrain, cutoutTerrain, cullOut,
+                        solidClusterCount, cutoutClusterCount, visP1, mainDepth, area,
+                        radray::gpu::LoadAction::Clear)) {
+                    return false;
+                }
                 radray::RDGTextureHandle earlyHiZ{};
                 if (!_cull.BuildHiZ(graph, mainDepth, canvas.Width, canvas.Height, earlyHiZ)) {
                     return false;
@@ -1070,7 +1089,13 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                         "Titan.VisBufferP2",
                         graph, *frame.Scene, _visSolidProgram, cutoutProgram,
                         solidTerrain, cutoutTerrain, p2Out,
-                        solidClusterCount, cutoutClusterCount, visBuffer, mainDepth, area)) {
+                        solidClusterCount, cutoutClusterCount, visP2, mainDepth, area,
+                        radray::gpu::LoadAction::Clear)) {
+                    return false;
+                }
+                if (!_cull.MergePhase2VisBuffer(
+                        graph, visP1, visP2, earlyHiZ, mainDepth, visBuffer,
+                        canvas.Width, canvas.Height)) {
                     return false;
                 }
             }
@@ -1227,10 +1252,14 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     TitanHeightmapOutputs hmapOut{};
     TitanVsmOutputs vsmOut{};
     if (!ranOrderedForward && frame.Scene) {
-        if (!_cull.BuildFinalHiZ(graph, mainDepth, canvas.Width, canvas.Height, finalHiZ)) {
-            return false;
+        if (frame.Scene->WireframeEnabled()) {
+            _cull.InvalidateHistory();
+        } else {
+            if (!_cull.BuildFinalHiZ(graph, mainDepth, canvas.Width, canvas.Height, finalHiZ)) {
+                return false;
+            }
+            builtFinalHiZ = true;
         }
-        builtFinalHiZ = true;
         if (frame.Scene->HasResident360() && frame.Scene->BindlessEnabled() &&
             ((_shadows && _horizonShadows) || _debugView == DebugView::HeightClipmap)) {
             if (!_heightmap.Build(graph, frame, TitanHeightmapSettings{}, hmapOut)) {

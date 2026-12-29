@@ -366,6 +366,11 @@ bool Renderer::LockWorldRenderer(std::string_view id, luciora_gpu_extraction_pro
         RADRAY_WARN_LOG("World renderer '{}' requires DescriptorIndexing, which is unavailable on this device", id);
         return false;
     }
+    if (desc->RequiresIndirectFirstInstance &&
+        (!_caps.IndirectDraw || !_caps.IndirectFirstInstance || _caps.MaxDrawIndirectCount == 0u)) {
+        RADRAY_WARN_LOG("World renderer '{}' requires IndirectDraw and IndirectFirstInstance, which are unavailable on this device", id);
+        return false;
+    }
     auto created = desc->Create();
     if (!created) {
         RADRAY_ERR_LOG("Failed creating world renderer '{}'", id);

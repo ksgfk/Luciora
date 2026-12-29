@@ -1262,6 +1262,56 @@ int luciora::TestVisibleScene() {
         CHECK(resScene.Apply(202u, rv, rem2, {}, vis1, &l3Validator));
         const luciora_resource_id exp1[]{1u};
         CHECK(std::ranges::equal(resScene.TitanResidentClusterHeaps(), exp1));
+
+        // (f) View-bobbing projection translation shifts effective optical center for VisibleScene::Mask,
+        // and non-perspective projections conservatively retain 0x7Fu on TITAN_CLUSTER_SOA layers.
+        luciora_world_view_desc perspBob{};
+        perspBob.struct_size = sizeof(perspBob);
+        perspBob.projection[0] = 1.0f;
+        perspBob.projection[5] = 1.0f;
+        perspBob.projection[11] = -1.0f;
+        perspBob.projection[14] = 0.1f;
+        perspBob.projection[13] = -0.40f;  // Effective eye shifted to y = +0.40 above raw camera y = 0.0.
+        for (int i = 0; i < 16; i += 5) {
+            perspBob.view_rotation[i] = perspBob.inv_view_rotation[i] = 1.0f;
+        }
+        float bobEye[3]{};
+        CHECK(ComputeBackfaceEyeOffset(perspBob, bobEye));
+        CHECK(std::abs(bobEye[0]) < 1.0e-6f && std::abs(bobEye[1] - 0.40f) < 1.0e-6f && std::abs(bobEye[2]) < 1.0e-6f);
+
+        auto bobFrontSec = wrapSec(10u, 0, {makeTitanLayer(LUCIORA_SOLID, 1u)});
+        bobFrontSec.origin[2] = -2;
+        bobFrontSec.min_xyz[1] = 0.125f;
+        bobFrontSec.max_xyz[1] = 0.125f;
+
+        auto bobBackSec = bobFrontSec;
+        bobBackSec.section_id = 11u;
+        bobBackSec.min_xyz[1] = 0.625f;
+        bobBackSec.max_xyz[1] = 0.625f;
+
+        // Without bobbing (projection[13] == 0), +Y plane at y = 0.125 is above raw eye y = 0 and excluded;
+        // with bobbing (projection[13] == -0.40 -> eye.y = +0.40), y = 0.125 is kept while y = 0.625 is excluded.
+        auto perspNoBob = perspBob;
+        perspNoBob.projection[13] = 0.0f;
+        CHECK((VisibleScene::Mask(bobFrontSec, perspNoBob) & (1u << 2u)) == 0u);
+        CHECK((VisibleScene::Mask(bobFrontSec, perspBob) & (1u << 2u)) != 0u);
+        CHECK((VisibleScene::Mask(bobBackSec, perspBob) & (1u << 2u)) == 0u);
+
+        const luciora_terrain_section_desc bobPair[]{bobFrontSec, bobBackSec};
+        const uint32_t bobVisIds[]{10u, 11u};
+        VisibleScene bobSceneTest;
+        CHECK(bobSceneTest.Apply(300u, perspBob, {}, bobPair, bobVisIds));
+        CHECK(bobSceneTest.Layers().size() == 2u);
+        CHECK((bobSceneTest.Layers()[0].Mask & (1u << 2u)) != 0u);
+        CHECK((bobSceneTest.Layers()[1].Mask & (1u << 2u)) == 0u);
+
+        // Orthographic / non-perspective view (rv has identity projection -> ComputeBackfaceEyeOffset == false)
+        // conservatively preserves all direction buckets (0x7Fu) on TITAN_CLUSTER_SOA layers.
+        float orthoEye[3]{};
+        CHECK(!ComputeBackfaceEyeOffset(rv, orthoEye));
+        CHECK(bobSceneTest.Apply(300u, rv, {}, {}, bobVisIds));
+        CHECK(bobSceneTest.Layers()[0].Mask == 0x7Fu);
+        CHECK(bobSceneTest.Layers()[1].Mask == 0x7Fu);
     }
     return 0;
 }

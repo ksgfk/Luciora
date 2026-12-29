@@ -63,6 +63,11 @@ struct BlockRect2D {
 // Terrain and rigid geometry share the same camera at each additional depth target.
 luciora_world_view_desc DepthView(luciora_world_view_desc view, uint32_t quarterTurns) noexcept;
 
+// Recovers the effective projective optical center in camera-relative world space from P * V
+// (including view-bobbing or screen-effect translations baked into projection). Returns false
+// for orthographic, reflected, or degenerate projections where point-eye backface culling is invalid.
+bool ComputeBackfaceEyeOffset(const luciora_world_view_desc& view, float (&outEye)[3]) noexcept;
+
 // Store adjacent bounds together so each plane can test a block with unit-stride loads.
 struct FrustumBlock {
     static constexpr size_t kWidth = 16;

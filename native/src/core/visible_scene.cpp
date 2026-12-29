@@ -80,6 +80,25 @@ constexpr bool IsTitanClusterLayer(const luciora_terrain_layer_desc& layer) noex
     return layer.layer != LUCIORA_TRANSLUCENT && layer.format == LUCIORA_TERRAIN_TITAN_CLUSTER_SOA;
 }
 
+// Matches TitanCull's quantized AABB pad (1/1024) + optical-center float tolerance (1e-4)
+// so CPU section bucket pre-filtering is strictly conservative relative to GPU cluster culling.
+constexpr double kBackfaceMaskTolerance = 1.0 / 1024.0 + 1.0e-4;
+
+uint32_t MaskWithEyeOffset(
+    const luciora_terrain_section_desc& section,
+    const luciora_world_view_desc& view,
+    const float (&eyeOffset)[3],
+    double eps) noexcept {
+    uint32_t mask = 64;
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        const double position =
+            double(view.camera_block[axis]) - section.origin[axis] + view.camera_fraction[axis] + double(eyeOffset[axis]);
+        mask |= uint32_t(position + eps >= section.min_xyz[axis]) << (axis * 2);
+        mask |= uint32_t(position - eps <= section.max_xyz[axis]) << (axis * 2 + 1);
+    }
+    return mask;
+}
+
 template <class RefEntry>
 void AddResourceRef(std::vector<RefEntry>& table, luciora_resource_id id) {
     if (table.empty() || table.back().Id < id) {
@@ -209,14 +228,60 @@ bool Frustum::Intersects(const luciora_terrain_section_desc& section, const luci
     return true;
 }
 
-uint32_t VisibleScene::Mask(const luciora_terrain_section_desc& section, const luciora_world_view_desc& view) noexcept {
-    uint32_t mask = 64;
-    for (unsigned axis = 0; axis < 3; ++axis) {
-        const double position = double(view.camera_block[axis]) - section.origin[axis] + view.camera_fraction[axis];
-        mask |= uint32_t(position >= section.min_xyz[axis]) << (axis * 2);
-        mask |= uint32_t(position <= section.max_xyz[axis]) << (axis * 2 + 1);
+bool ComputeBackfaceEyeOffset(const luciora_world_view_desc& view, float (&outEye)[3]) noexcept {
+    outEye[0] = 0.0f;
+    outEye[1] = 0.0f;
+    outEye[2] = 0.0f;
+    double m[4][4]{};
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            double sum = 0.0;
+            for (int k = 0; k < 4; ++k) {
+                sum += double(view.projection[k * 4 + r]) * double(view.view_rotation[c * 4 + k]);
+            }
+            if (!std::isfinite(sum)) return false;
+            m[r][c] = sum;
+        }
     }
-    return mask;
+    // Extract [A | b] from rows (0, 1, 3) corresponding to (clip.x, clip.y, clip.w).
+    // Standard right-handed view + Reverse-Z perspective (FrontFace::CW, clip.w = -z_view) has det(A) < 0;
+    // orthographic projections have row 3 = (0, 0, 0, 1) so det(A) == 0 and disable optical-center backface culling.
+    const double a00 = m[0][0], a01 = m[0][1], a02 = m[0][2], b0 = m[0][3];
+    const double a10 = m[1][0], a11 = m[1][1], a12 = m[1][2], b1 = m[1][3];
+    const double a20 = m[3][0], a21 = m[3][1], a22 = m[3][2], b2 = m[3][3];
+
+    const double c00 = a11 * a22 - a12 * a21;
+    const double c01 = a12 * a20 - a10 * a22;
+    const double c02 = a10 * a21 - a11 * a20;
+    const double det = a00 * c00 + a01 * c01 + a02 * c02;
+    if (!std::isfinite(det) || det >= -1.0e-8) {
+        return false;
+    }
+    const double c10 = a21 * a02 - a22 * a01;
+    const double c11 = a22 * a00 - a20 * a02;
+    const double c12 = a20 * a01 - a21 * a00;
+    const double c20 = a01 * a12 - a02 * a11;
+    const double c21 = a02 * a10 - a00 * a12;
+    const double c22 = a00 * a11 - a01 * a10;
+
+    const double invDet = -1.0 / det;
+    const double ex = (c00 * b0 + c10 * b1 + c20 * b2) * invDet;
+    const double ey = (c01 * b0 + c11 * b1 + c21 * b2) * invDet;
+    const double ez = (c02 * b0 + c12 * b1 + c22 * b2) * invDet;
+    if (!std::isfinite(ex) || !std::isfinite(ey) || !std::isfinite(ez) ||
+        std::abs(ex) > 1.0e6 || std::abs(ey) > 1.0e6 || std::abs(ez) > 1.0e6) {
+        return false;
+    }
+    outEye[0] = static_cast<float>(ex);
+    outEye[1] = static_cast<float>(ey);
+    outEye[2] = static_cast<float>(ez);
+    return true;
+}
+
+uint32_t VisibleScene::Mask(const luciora_terrain_section_desc& section, const luciora_world_view_desc& view) noexcept {
+    float eyeOffset[3]{};
+    const bool validEye = ComputeBackfaceEyeOffset(view, eyeOffset);
+    return MaskWithEyeOffset(section, view, eyeOffset, validEye ? kBackfaceMaskTolerance : 0.0);
 }
 
 bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, std::span<const uint32_t> removed,
@@ -373,14 +438,17 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
     if (sameEpoch && !_dirtySections.empty()) {
         ++_dirtyGeneration;
     }
+    float eyeOffset[3]{};
+    const bool validEye = ComputeBackfaceEyeOffset(view, eyeOffset);
+    const double maskEps = validEye ? kBackfaceMaskTolerance : 0.0;
     _visible.clear();
     _visible.reserve(visible.size() * LUCIORA_LAYER_COUNT);
     for (const auto id : visible) {
         const auto& section = _sections[id].Desc;
-        const uint32_t mask = Mask(section, view);
+        const uint32_t mask = MaskWithEyeOffset(section, view, eyeOffset, maskEps);
         for (uint32_t i = 0; i < section.layer_count; ++i) {
             const auto& layer = section.layers[i];
-            const bool directional = layer.layer != LUCIORA_TRANSLUCENT;
+            const bool directional = layer.layer != LUCIORA_TRANSLUCENT && (validEye || !IsTitanClusterLayer(layer));
             _visible.push_back({&section, &layer, directional ? mask : 127u, _sections[id].Orders[i]});
         }
     }
@@ -400,15 +468,18 @@ std::span<const DirtySectionBox> VisibleScene::DirtySections() const noexcept { 
 void VisibleScene::CollectResident(const luciora_world_view_desc& view, luciora_terrain_layer layer,
                                    std::pmr::vector<VisibleLayer>& output) const {
     output.clear();
+    float eyeOffset[3]{};
+    const bool validEye = ComputeBackfaceEyeOffset(view, eyeOffset);
+    const double maskEps = validEye ? kBackfaceMaskTolerance : 0.0;
     const auto frustum = Frustum::From(view);
     for (size_t id = 1; id < _sections.size(); ++id) {
         const auto& resident = _sections[id];
         if (!resident.Desc.layer_count || !frustum.Intersects(resident.Desc, view)) continue;
-        const uint32_t mask = Mask(resident.Desc, view);
+        const uint32_t mask = MaskWithEyeOffset(resident.Desc, view, eyeOffset, maskEps);
         for (uint32_t i = 0; i < resident.Desc.layer_count; ++i) {
             const auto& desc = resident.Desc.layers[i];
             if (desc.layer != layer) continue;
-            const bool directional = desc.layer != LUCIORA_TRANSLUCENT;
+            const bool directional = desc.layer != LUCIORA_TRANSLUCENT && (validEye || !IsTitanClusterLayer(desc));
             output.push_back({&resident.Desc, &desc, directional ? mask : 127u, resident.Orders[i]});
             break;
         }
