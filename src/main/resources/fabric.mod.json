@@ -4,22 +4,13 @@
   "version": "${version}",
   "name": "Luciora",
   "icon": "assets/luciora/icon.png",
-  "description": "Extracts terrain scene data alongside vanilla rendering with optional native validation.",
+  "description": "Minecraft 26.4.1 Fabric client mod.",
   "environment": "client",
-  "accessWidener": "luciora.accesswidener",
-  "mixins": [
-    {
-      "config": "luciora.client.mixins.json",
-      "environment": "client"
-    }
-  ],
   "depends": {
     "fabricloader": ">=${loader_version}",
     "minecraft": "${minecraft_version}",
     "java": ">=25",
-    "fabric-command-api-v2": ">=4.0.5",
-    "fabric-lifecycle-events-v1": ">=4.1.15",
-    "fabric-resource-loader-v1": ">=3.1.8"
+    "fabric-api": ">=${fabric_api_min_version}"
   },
   "entrypoints": {
     "client": ["dev.luciora.client.LucioraClientMod"]

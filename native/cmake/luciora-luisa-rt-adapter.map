@@ -1,9 +1,0 @@
-{
-    global:
-        _ZN7luciora8compiler*;
-        _ZNK7luciora8compiler*;
-        _ZTIN7luciora8compiler*;
-        _ZTSN7luciora8compiler*;
-        _ZTVN7luciora8compiler*;
-    local: *;
-};

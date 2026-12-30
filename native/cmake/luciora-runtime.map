@@ -1,4 +1,0 @@
-{
-    global: luciora_gpu_*;
-    local: *;
-};

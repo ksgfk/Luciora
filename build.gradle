@@ -7,41 +7,15 @@ base {
     archivesName = 'luciora'
 }
 
-def sceneProbe = providers.systemProperty('luciora.harness.scene').orNull == 'true'
-def gameRunDir = sceneProbe ? 'runs/scene' : localConfig('gameRunDir', 'run')
-def hostOs = System.getProperty('os.name').toLowerCase(Locale.ROOT)
-ext.nativeWindows = hostOs.startsWith('windows')
-def hostToolchains = nativeWindows ? ['clang-cl', 'msvc'] : ['gcc', 'clang']
-def hostArch = System.getProperty('os.arch').toLowerCase(Locale.ROOT)
-def nativeHost = nativeWindows ? 'windows' : (hostOs.startsWith('linux') ? 'linux' : null)
-ext.nativePlatformId = (nativeHost != null && hostArch in ['amd64', 'x86_64']) ? nativeHost + '-x86_64' : 'unsupported'
-def nativeToolchain = localConfig('lucioraNativeToolchain', hostToolchains.first())
-if (!(nativeToolchain in hostToolchains)) {
-    throw new GradleException("Unsupported native toolchain $nativeToolchain. Expected one of $hostToolchains")
-}
-def buildProfiler = providers.gradleProperty('luciora.build.profiler').getOrElse('false').toBoolean()
-ext.lucioraNativeToolchain = nativeToolchain
-ext.lucioraNativeStageDir = { String configuration ->
-    def variant = configuration + (buildProfiler ? '-profiler' : '')
-    layout.buildDirectory.dir("native/stage/$nativePlatformId/${nativeToolchain}/${variant}").get().asFile.absolutePath
-}
-def lucioraSystemProps = providers.systemPropertiesPrefixedBy('luciora.').get()
-
-sourceSets {
-    harness
-}
+def gameRunDir = localConfig('gameRunDir', 'run')
 
 loom {
     splitEnvironmentSourceSets()
-    accessWidenerPath = file('src/client/resources/luciora.accesswidener')
 
     mods {
         luciora {
             sourceSet sourceSets.main
             sourceSet sourceSets.client
-        }
-        'luciora-harness' {
-            sourceSet sourceSets.harness
         }
     }
 
@@ -54,72 +28,15 @@ loom {
             programArg '--gameDir'
             programArg file(gameRunDir).absolutePath
             vmArg '--enable-native-access=ALL-UNNAMED'
-            properties(lucioraSystemProps)
-        }
-        clientNative {
-            inherit client
-            getJvmArguments().set(client.getJvmArguments())
-            configName = 'Minecraft Client (Luciora Native)'
-            ideConfigGenerated = true
-            runDir = gameRunDir
-            property 'luciora.native.dir', lucioraNativeStageDir('Debug')
-        }
-        clientNativeRelease {
-            inherit client
-            getJvmArguments().set(client.getJvmArguments())
-            configName = 'Minecraft Client (Luciora Native Release)'
-            ideConfigGenerated = false
-            runDir = gameRunDir
-            property 'luciora.native.dir', lucioraNativeStageDir('Release')
-        }
-        clientReference {
-            client()
-            source(sourceSets.harness)
-            configName = 'Minecraft Client (Vanilla Reference)'
-            ideConfigGenerated = false
-            runDir = gameRunDir
-            programArg '--gameDir'
-            programArg file(gameRunDir).absolutePath
-            programArg '--graphicsBackend'
-            programArg 'VULKAN'
-            vmArg '--enable-native-access=ALL-UNNAMED'
-            properties(lucioraSystemProps)
-            property 'fabric.classPathGroups', sourceSets.harness.output.files.collect { it.absolutePath }.join(File.pathSeparator)
         }
         remove server
     }
-}
-
-if (sceneProbe) {
-    tasks.matching { it.name in ['runClient', 'runClientNative', 'runClientNativeRelease', 'runClientReference'] }.configureEach {
-        systemProperty 'luciora.verify', 'true'
-    }
-    tasks.matching { it.name in ['runClient', 'runClientNative', 'runClientNativeRelease'] }.configureEach {
-        dependsOn tasks.named('harnessClasses')
-        classpath += sourceSets.harness.output
-    }
-}
-
-tasks.matching { it.name == 'runClientReference' }.configureEach {
-    def excluded = (sourceSets.main.output.files + sourceSets.client.output.files).collect { it.toPath().toAbsolutePath().normalize() } as Set
-    classpath = classpath.filter { file -> !excluded.contains(file.toPath().toAbsolutePath().normalize()) }
-}
-
-configurations {
-    harnessCompileClasspath.extendsFrom(clientCompileClasspath)
-    harnessRuntimeClasspath.extendsFrom(clientRuntimeClasspath)
 }
 
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
-    harnessCompileOnly sourceSets.main.output
-    harnessCompileOnly sourceSets.client.output
-    testImplementation sourceSets.harness.output
-    testImplementation platform("org.junit:junit-bom:${project.junit_version}")
-    testImplementation 'org.junit.jupiter:junit-jupiter'
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
 tasks.withType(ProcessResources).configureEach {
@@ -158,24 +75,4 @@ tasks.withType(JavaCompile).configureEach {
         '-Xlint:-try',
         '-Werror'
     ])
-}
-
-tasks.named('test', Test) {
-    useJUnitPlatform { excludeTags 'native' }
-    systemProperty 'luciora.verify', 'true'
-    systemProperty 'joml.nounsafe', 'true'
-    jvmArgs '--enable-native-access=ALL-UNNAMED'
-}
-
-apply from: 'gradle/native.gradle'
-
-tasks.register('verifySceneScreenshots', JavaExec) {
-    group = 'verification'
-    description = 'Compare existing native probe screenshots against the vanilla terrain reference'
-    dependsOn tasks.named('harnessClasses')
-    classpath = sourceSets.harness.output
-    mainClass = 'dev.luciora.harness.SceneVisualCheck'
-    lucioraSystemProps.each { key, value -> systemProperty key, value }
-    systemProperty 'luciora.harness.pbr', lucioraSystemProps.getOrDefault('luciora.harness.pbr', 'false')
-    args file('runs/scene/screenshots').absolutePath
 }

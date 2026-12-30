@@ -1,4 +1,0 @@
-{
-    global: luciora_*;
-    local: *;
-};
