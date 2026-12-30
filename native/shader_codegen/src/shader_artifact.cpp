@@ -2,8 +2,8 @@
 
 namespace luciora::shader_codegen {
 
-std::string CompileResult::FormatDiagnostics() const {
-    std::string text;
+luisa::string CompileResult::FormatDiagnostics() const {
+    luisa::string text;
     for (const auto& diagnostic : Diagnostics) {
         if (!text.empty()) text += '\n';
         text += diagnostic.Stage;

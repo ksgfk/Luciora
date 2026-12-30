@@ -1,4 +1,4 @@
-"""Host and toolchain support for the Luciora SDK build."""
+"""Host and toolchain support for the Luciora SDK and native builds."""
 
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -10,6 +10,8 @@ import subprocess
 import sys
 
 
+ROOT = Path(__file__).resolve().parents[1]
+SDK = ROOT / 'build/luciora_sdk'
 COMPILERS = {'clang-cl': ('clang-cl', 'clang-cl'), 'msvc': ('cl', 'cl'),
              'gcc': ('gcc', 'g++'), 'clang': ('clang', 'clang++')}
 
@@ -51,6 +53,32 @@ def current_host():
 
 
 HOST = current_host()
+
+
+def add_build_arguments(parser):
+    parser.add_argument('--config', choices=('Debug', 'Release'), required=True)
+    parser.add_argument('--toolchain', choices=HOST.toolchains)
+    parser.add_argument('--parallel', type=int)
+    parser.add_argument('--clean', action='store_true', help='Rebuild from a clean build directory')
+    parser.add_argument('--profiler', action='store_true', help='Use the RadRay profiler variant')
+    lto = parser.add_mutually_exclusive_group()
+    lto.add_argument('--lto', action='store_true', default=None, help='Enable LTO in Release (default)')
+    lto.add_argument('--no-lto', dest='lto', action='store_false', help='Disable LTO and append -nolto')
+
+
+def resolve_build_arguments(parser, args, props):
+    args.toolchain = args.toolchain or props.get('lucioraNativeToolchain', HOST.toolchains[0])
+    if args.toolchain not in HOST.toolchains:
+        parser.error(f'Unsupported toolchain in local.properties: {args.toolchain}')
+    if args.parallel is None:
+        args.parallel = int(props.get('parallel', '8'))
+    if args.parallel < 1:
+        parser.error('--parallel must be positive')
+
+
+def build_subdir(args):
+    variant = args.config + ('-profiler' if args.profiler else '') + ('-nolto' if args.lto is False else '')
+    return Path(HOST.triplet(args.toolchain)) / variant
 
 
 def read_local_properties(root):

@@ -9,11 +9,10 @@ import subprocess
 import sys
 import tempfile
 
-from host_platform import HOST, file_lock, native_environment, read_local_properties, run
+from host_platform import (HOST, ROOT, SDK, add_build_arguments, build_subdir, file_lock, native_environment,
+                           read_local_properties, resolve_build_arguments, run)
 
 
-ROOT = Path(__file__).resolve().parents[1]
-SDK = ROOT / 'build/luciora_sdk'
 SOURCES = {'radray': 'RadRay', 'luisa': 'LuisaCompute'}
 
 
@@ -205,13 +204,8 @@ endif()
     config.write_text(text, encoding='utf-8')
 
 
-def sdk_dir(args):
-    variant = args.config + ('-profiler' if args.profiler else '') + ('-nolto' if args.lto is False else '')
-    return SDK / HOST.triplet(args.toolchain) / variant
-
-
 def install(name, source, revision, args, env):
-    base = sdk_dir(args)
+    base = SDK / build_subdir(args)
     binary = base / (name + '-build')
     prefix = base / name
     lto = 'ON' if args.config == 'Release' and args.lto is not False else 'OFF'
@@ -240,27 +234,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     steps = parser.add_subparsers(dest='step', required=True)
     fetch = steps.add_parser('restore', help='Restore locked sources and RadRay third parties')
+    fetch.add_argument('--profiler', action='store_true', help='Enable the RadRay profiler')
     build = steps.add_parser('install', help='Build and install the restored SDKs offline')
+    add_build_arguments(build)
     for step in (fetch, build):
         step.add_argument('--only', choices=SOURCES)
-        step.add_argument('--profiler', action='store_true', help='Enable the RadRay profiler')
-    build.add_argument('--config', choices=('Debug', 'Release'), required=True)
-    build.add_argument('--toolchain', choices=HOST.toolchains)
-    build.add_argument('--parallel', type=int)
-    build.add_argument('--clean', action='store_true', help='Rebuild the selected SDKs and their dependencies')
-    lto = build.add_mutually_exclusive_group()
-    lto.add_argument('--lto', action='store_true', default=None, help='Enable LTO in Release (default)')
-    lto.add_argument('--no-lto', dest='lto', action='store_false', help='Disable LTO and append -nolto')
     args = parser.parse_args(argv)
     props = read_local_properties(ROOT)
     if args.step == 'install':
-        args.toolchain = args.toolchain or props.get('lucioraNativeToolchain', HOST.toolchains[0])
-        if args.toolchain not in HOST.toolchains:
-            parser.error(f'Unsupported toolchain in local.properties: {args.toolchain}')
-        if args.parallel is None:
-            args.parallel = int(props.get('parallel', '8'))
-        if args.parallel < 1:
-            parser.error('--parallel must be positive')
+        resolve_build_arguments(parser, args, props)
 
     entries = load_lock(ROOT)
     names = (args.only,) if args.only else SOURCES

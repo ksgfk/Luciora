@@ -16,16 +16,20 @@ Luciora 是基于 Fabric 的 Minecraft 客户端模组工程骨架（重写起�
 
 Linux 使用 `./gradlew`。
 
-## 外部依赖拉取与离线安装
+## SDK 安装与原生工程构建
 
 根目录的 [dependencies.lock.json](dependencies.lock.json) 固定 `RadRay` 与 `LuisaCompute` 的仓库和提交；若在 `local.properties` 中配置了 `radraySourceDir` / `luisaSourceDir`，脚本会直接原地校验本地干净检出，否则回退至 `external/RadRay` 和 `external/LuisaCompute`。
 
 ```powershell
-python -B -m unittest discover -s tools/tests -v
 python -B tools/dependencies.py restore
 python -B tools/dependencies.py install --config Release
+python -B tools/native.py --config Release
 ```
 
-`restore` 校验或拉取锁定源码、递归子模块与 RadRay 第三方源码；`install` 离线构建并安装 RadRay 与 LuisaCompiler SDK 到 `build/rhi/<triplet>/<variant>/`（LuisaCompiler 的 CMake 构建入口保留在 `native/cmake/luisa/` 与 `native/cmake/lto.cmake`）。
+`restore` 校验或拉取锁定源码、递归子模块与 RadRay 第三方源码。`install` 离线构建并安装 RadRay 与 LuisaCompute SDK 到 `build/luciora_sdk/<triplet>/<variant>/`。
+
+`tools/native.py` 使用同一工具链和变体的已安装 SDK，通过 Ninja 构建根目录 CMake 工程。构建目录为 `build/luciora_native/<triplet>/<variant>/`，模块产物保留在其下的 `native/<模块名>/`。例如，Windows 默认工具链的 Release 产物位于 `build/luciora_native/windows-x64-clangcl/Release/native/shader_codegen/`。
+
+切换配置时，`install` 与 `tools/native.py` 使用相同的 `--config`、`--toolchain`、`--profiler` 和 `--no-lto` 选项。Release 默认启用 LTO。
 
 历史设计记录与归档见 `doc/history/` 及分支 `archive/titan-tier2-vanilla-pre-rewrite-215eb6d`。

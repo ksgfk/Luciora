@@ -1,117 +1,97 @@
 #pragma once
 
-#include <luciora/platform.h>
+#include <luisa/ast/usage.h>
+#include <luisa/backends/common/dxil/dxil_codegen/target.h>
+#include <luisa/backends/common/shader_abi/shader_property.h>
+#include <luisa/backends/common/spirv/spirv_codegen/kernel_argument_role.h>
+#include <luisa/backends/common/spirv/spirv_codegen/target_feature_mask.h>
+#include <luisa/core/basic_types.h>
+#include <luisa/core/stl/memory.h>
+#include <luisa/core/stl/optional.h>
+#include <luisa/core/stl/string.h>
+#include <luisa/core/stl/variant.h>
+#include <luisa/core/stl/vector.h>
+#include <dxil_builder/dxil_types.h>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
-#include <string>
-#include <variant>
 #include <vector>
 
+#if defined(_WIN32)
 #if defined(LUCIORA_SHADER_CODEGEN_EXPORTS)
-#define LUCIORA_SHADER_CODEGEN_API LUCIORA_EXPORT
+#define LUCIORA_SHADER_CODEGEN_API __declspec(dllexport)
 #else
-#define LUCIORA_SHADER_CODEGEN_API LUCIORA_IMPORT
+#define LUCIORA_SHADER_CODEGEN_API __declspec(dllimport)
+#endif
+#elif defined(__linux__)
+#if defined(LUCIORA_SHADER_CODEGEN_EXPORTS)
+#define LUCIORA_SHADER_CODEGEN_API __attribute__((visibility("default")))
+#else
+#define LUCIORA_SHADER_CODEGEN_API
+#endif
+#else
+#error Unsupported Luciora platform
 #endif
 
 namespace luciora::shader_codegen {
 
-enum class BindingType : std::uint8_t {
-    ConstantBuffer,
-    SrvTextureHeap,
-    UavTextureHeap,
-    SrvBufferHeap,
-    UavBufferHeap,
-    CbvBufferHeap,
-    SamplerHeap,
-    StructuredBuffer,
-    WritableStructuredBuffer,
-    ConstantValue,
-    SpirvAccel,
-    SpirvAccelInstance,
-    SpirvWritableAccelInstance,
-    SpirvBindlessBufferMetadata,
-    SpirvIndirectDispatch
-};
-
-struct ShaderBinding {
-    BindingType Type;
-    std::uint32_t Space;     // Descriptor set on Vulkan.
-    std::uint32_t Register;  // Binding number on Vulkan.
-    std::uint32_t ArraySize;
-};
-
-enum class ArgumentAccess : std::uint8_t {
-    None,
-    Read,
-    Write,
-    ReadWrite
-};
-
 struct ShaderArgument {
     std::uint32_t Uid;
-    ArgumentAccess Access;
-    std::string TypeDescription;
+    luisa::compute::Usage Access;
+    luisa::string TypeDescription;
 };
 
 struct PrintFormat {
-    std::string Format;
-    std::string TypeDescription;
-};
-
-struct WaveSize {
-    std::uint32_t LaneCount{};
-    std::uint32_t MinLanes{};
-    std::uint32_t MaxLanes{};
-    std::uint32_t PreferredLanes{};
+    luisa::string Format;
+    luisa::string TypeDescription;
 };
 
 struct DxilBinary {
-    std::vector<std::byte> Bytes;
+    luisa::vector<std::byte> Bytes;
     std::array<std::uint8_t, 16> ShaderHash{};
     std::array<std::uint64_t, 2> ArgumentTypeHash{};
-    std::uint32_t ShaderModelMajor{};
-    std::uint32_t ShaderModelMinor{};
-    std::optional<WaveSize> Wave;
+    luisa::dxil::ShaderModel ShaderModel{};
+    luisa::optional<luisa::dxil::WaveSize> Wave;
     std::uint32_t ValidationWordCount{};
     std::uint32_t CodegenAbiVersion{};
-    std::uint64_t RequiredFeatures{};
+    lc::dxil::DxilTargetFeatureMask RequiredFeatures{lc::dxil::DxilTargetFeatureMask::None};
 };
 
 struct SpirvBinary {
+    // Match SpirvResult::spv_bin so the compiled module can be moved here.
     std::vector<std::uint32_t> Words;
-    std::vector<std::byte> ConstantUboData;
+    luisa::vector<std::byte> ConstantUboData;
     std::uint32_t PushConstantSize{};
     // LC's persistent feature masks and one role mask per AST argument.
-    std::uint64_t RequiredFeatures{};
-    std::uint64_t RequiredFeatures2{};
-    std::vector<std::uint32_t> ArgumentRoles;
+    lc::spirv::SpirvTargetFeatureMask RequiredFeatures{};
+    lc::spirv::SpirvTargetFeatureMask2 RequiredFeatures2{};
+    luisa::vector<lc::spirv::SpirvKernelArgumentRoleMask> ArgumentRoles;
 };
 
 struct ShaderArtifact {
-    std::variant<DxilBinary, SpirvBinary> Binary;
-    std::string EntryPoint;
-    std::array<std::uint32_t, 3> BlockSize{};
+    luisa::variant<DxilBinary, SpirvBinary> Binary;
+    luisa::string EntryPoint;
+    luisa::uint3 BlockSize{};
     // Binding order is the backend layout. Argument order is the kernel signature.
-    std::vector<ShaderBinding> Bindings;
-    std::vector<ShaderArgument> Arguments;
-    std::vector<PrintFormat> Printers;
+    luisa::vector<lc::shader_abi::Property> Bindings;
+    luisa::vector<ShaderArgument> Arguments;
+    luisa::vector<PrintFormat> Printers;
     bool UsesBindlessBuffers{};
     bool UsesBindlessTextures2D{};
     bool UsesBindlessTextures3D{};
 
     // The view borrows the binary and keeps SPIR-V in its native word-aligned storage.
-    [[nodiscard]] constexpr std::span<const std::byte> Bytecode() const& {
-        if (const auto* dxil = std::get_if<DxilBinary>(&Binary)) {
+    [[nodiscard]] constexpr luisa::span<const std::byte> Bytecode() const& {
+        if (const auto* dxil = luisa::get_if<DxilBinary>(&Binary)) {
             return dxil->Bytes;
         }
-        return std::as_bytes(std::span{std::get<SpirvBinary>(Binary).Words});
+        const auto bytes = std::as_bytes(std::span{luisa::get<SpirvBinary>(Binary).Words});
+        return {bytes.data(), bytes.size()};
     }
 
-    std::span<const std::byte> Bytecode() const&& = delete;
+    luisa::span<const std::byte> Bytecode() const&& = delete;
 };
 
 enum class DiagnosticSeverity : std::uint8_t {
@@ -122,16 +102,16 @@ enum class DiagnosticSeverity : std::uint8_t {
 
 struct Diagnostic {
     DiagnosticSeverity Severity;
-    std::string Stage;
-    std::string Message;
+    luisa::string Stage;
+    luisa::string Message;
 };
 
 struct CompileResult {
     // Only successful compilations have an artifact. Warnings may accompany it.
-    std::optional<ShaderArtifact> Artifact;
-    std::vector<Diagnostic> Diagnostics;
+    luisa::optional<ShaderArtifact> Artifact;
+    luisa::vector<Diagnostic> Diagnostics;
 
-    [[nodiscard]] LUCIORA_SHADER_CODEGEN_API std::string FormatDiagnostics() const;
+    [[nodiscard]] LUCIORA_SHADER_CODEGEN_API luisa::string FormatDiagnostics() const;
 };
 
 }  // namespace luciora::shader_codegen

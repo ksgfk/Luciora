@@ -17,8 +17,8 @@ parallel=8
 # Default game directory for interactive loom runClient* tasks.
 gameRunDir=run
 
-# Optional local Git checkouts used directly in-place by tools/dependencies.py, tools/native.py
-# and CMake (reusing RadRay/SDKs without copying into external/). Both checkouts must be clean at
+# Optional local Git checkouts used directly by tools/dependencies.py without copying into external/.
+# tools/native.py uses the installed SDKs. Both checkouts must be clean at
 # the commits and recursive submodules pinned in dependencies.lock.json. When omitted, tools fall
 # back to managed checkouts under external/LuisaCompute and external/RadRay. Use forward slashes.
 # luisaSourceDir=F:/cpp/LuisaCompute
