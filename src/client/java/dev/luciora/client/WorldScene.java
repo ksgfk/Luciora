@@ -33,6 +33,7 @@ import java.nio.ByteOrder;
 import java.util.Arrays;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.TextureFilteringMethod;
+import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.state.OptionsRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.SkyRenderState;
@@ -90,7 +91,7 @@ public final class WorldScene {
     }
 
     static final SceneFrameWriter WRITER = new SceneFrameWriter();
-    private static final TerrainSource TERRAIN = TerrainSource.current();
+    private static TerrainSource activeTerrain = TerrainSource.current();
     private static final Matrix4f INVERSE = new Matrix4f();
     private static final float[] MATRICES = new float[48];
     private static final float[] FOG = new float[8];
@@ -108,20 +109,8 @@ public final class WorldScene {
     private static int capabilities;
     private static boolean report = true;
 
-    public static boolean usesPackedTerrain() {
-        return !TerrainGate.external();
-    }
-
-    public static boolean externalTerrainSource() {
-        return TerrainGate.external();
-    }
-
-    public static String terrainVetoEvidence() {
-        return TerrainGate.evidence();
-    }
-
     public static boolean supportsZeroBaseTerrain(RenderPipeline pipeline, ShaderSource source) {
-        return usesPackedTerrain() && Pipelines.supportsZeroBaseTerrain(pipeline, source);
+        return Pipelines.supportsZeroBaseTerrain(pipeline, source);
     }
 
     public static boolean trusted(RenderPipeline pipeline, ShaderSource source) {
@@ -166,10 +155,6 @@ public final class WorldScene {
 
     public static int terrainPassGeneration() {
         return DrawCapture.terrainPassGeneration();
-    }
-
-    public static boolean externalTerrain(int kind) {
-        return active && TerrainGate.external() && kind == 3 && DrawCapture.terrain();
     }
 
     public static void reload() {
@@ -428,8 +413,9 @@ public final class WorldScene {
     }
 
     public static String status() {
-        int level = GpuWorldScene.current() != null ? 3 : MANAGED && TerrainGate.allowElision() && previousLayers != 0 ? 2 : 1;
-        return "backend=" + LucioraConfig.current().backend() + " pipeline=" + pipeline() + " layout=" + ExtractionProfile.current().terrainLayoutName() + " terrain=" + TERRAIN.getClass().getSimpleName() + " L" + level + " capabilities=0x" + Integer.toHexString(capabilities) + " lit=" + domain(DrawPolicy.LIT) + " vfx=" + domain(DrawPolicy.VFX) + " ui=" + domain(DrawPolicy.UI) + " hand=" + domain(DrawPolicy.VIEW_MODEL) + " " + LucioraGpuDevice.registrationStats() + " canvas=" + canvasStatus() + " " + ModelCapture.bakeStats() + " veto=" + TerrainGate.evidence();
+        var source = TerrainSource.current();
+        int level = source.available() && GpuWorldScene.current() != null ? 3 : source.available() && MANAGED && TerrainGate.allowElision() && previousLayers != 0 ? 2 : 1;
+        return "backend=" + LucioraConfig.current().backend() + " pipeline=" + pipeline() + " layout=" + ExtractionProfile.current().terrainLayoutName() + " terrain=" + source.getClass().getSimpleName() + " L" + level + " capabilities=0x" + Integer.toHexString(capabilities) + " lit=" + domain(DrawPolicy.LIT) + " vfx=" + domain(DrawPolicy.VFX) + " ui=" + domain(DrawPolicy.UI) + " hand=" + domain(DrawPolicy.VIEW_MODEL) + " " + LucioraGpuDevice.registrationStats() + " canvas=" + canvasStatus() + " " + ModelCapture.bakeStats() + " veto=" + TerrainGate.evidence();
     }
 
     public static void terrainLayer(int layer) {
@@ -518,7 +504,8 @@ public final class WorldScene {
         }
         ready = true;
         pending = camera;
-        SceneResources.GUARD.begin(TERRAIN.uploadPhase());
+        activeTerrain = TerrainSource.current();
+        SceneResources.GUARD.begin(activeTerrain.uploadPhase());
         // Vanilla prepares and uploads model groups before extractSectionDrawGroups.
         ModelCapture.begin();
         return true;
@@ -654,6 +641,43 @@ public final class WorldScene {
         hasPrevTemporal = true;
     }
 
+    static void beginTerrainExtraction(TerrainSource source, LevelRenderer renderer, SceneFrameWriter.Atlases atlases, long lightmapId) {
+        TerrainResidency.WORLD.begin(WRITER, ++frame, source.capacity(renderer), atlases, lightmapId);
+        if (source.uploadPhase() == TerrainUploadPhase.PRE_WORLD) {
+            SceneResources.terrainUpload(TerrainUploadPhase.PRE_WORLD);
+        }
+    }
+
+    static void applyTerrainCapabilities(boolean available, ExtractionProfile profile, boolean terrainVertex, boolean terrainShader, boolean canTakeover, int prevLayers, boolean resident) {
+        int flags;
+        int takeover;
+        if (!available) {
+            flags = Capabilities.DRAW_PASSTHROUGH;
+            takeover = Capabilities.L1_PER_DRAW;
+        } else {
+            flags = (profile.materials() ? Capabilities.EXACT_PRIMITIVE_MATERIAL : 0)
+                | (profile.pureVoxelAo() ? Capabilities.PURE_VOXEL_AO : 0)
+                | (terrainVertex ? Capabilities.VERTEX_POSITION_KNOWN : 0)
+                | (terrainShader && canTakeover && prevLayers != 0 ? Capabilities.SHADER_REPLACEABLE : 0);
+            if (resident) {
+                flags |= Capabilities.RESIDENT_360_SCENE;
+            }
+            takeover = resident ? Capabilities.L3_EXCLUSIVE_RESIDENT : canTakeover && prevLayers != 0 ? Capabilities.L2_PREP_ELISION : Capabilities.L1_PER_DRAW;
+        }
+        capabilities = flags | WRITER.atlases().capabilities();
+        WRITER.terrainCapabilities(flags, takeover);
+    }
+
+    static void enterWorld(CameraRenderState camera) {
+        terrainLayers = 0;
+        active = true;
+        var terrainObserver = SceneTelemetry.terrainObserver();
+        if (terrainObserver != null) {
+            terrainObserver.managedMask(elidedTerrainLayers(), RenderSystem.tryGetDevice() instanceof LucioraGpuDevice);
+        }
+        DrawCapture.begin(WRITER, camera.viewRotationMatrix, INVERSE, worldProjection);
+    }
+
     public static void extract(OptionsRenderState options, boolean wireframeTerrain, SkyRenderState sky) {
         if (pending == null) {
             return;
@@ -667,17 +691,15 @@ public final class WorldScene {
         var client = Minecraft.getInstance();
         var renderer = client.levelRenderer;
         var game = client.gameRenderer;
+        var source = activeTerrain;
         SceneResources.beginTerrain();
-        TerrainResidency.WORLD.begin(WRITER, ++frame, TERRAIN.capacity(renderer), PbrAtlases.descriptor(), SceneResources.id(game.lightmap().texture()));
-        if (TERRAIN.uploadPhase() == TerrainUploadPhase.PRE_WORLD) {
-            SceneResources.terrainUpload(TerrainUploadPhase.PRE_WORLD);
-        }
+        beginTerrainExtraction(source, renderer, PbrAtlases.descriptor(), SceneResources.id(game.lightmap().texture()));
         boolean improved = game.useImprovedTransparency();
         wireframe = wireframeTerrain;
         boolean mdi = renderer != null && renderer.isChunkRenderingUsingMultiDrawIndirect();
         boolean customLayout = customTerrainLayout();
         indirectTerrain = mdi;
-        boolean canTakeover = MANAGED && (mdi || customLayout) && (!wireframe || nativeWireframe()) && TerrainGate.allowWholeLayerTakeover();
+        boolean canTakeover = source.available() && MANAGED && (mdi || customLayout) && (!wireframe || nativeWireframe()) && TerrainGate.allowWholeLayerTakeover();
         managedTerrainFrame = canTakeover;
         boolean observeFirst = !previousIndirect && !customLayout;
         ordered = canTakeover
@@ -688,23 +710,14 @@ public final class WorldScene {
             && backend.nativeRenderer().worldTransparencyModel() == TransparencyModel.VANILLA_ORDERED
             && Pipelines.orderedTerrain(mdi, options.improvedFog, wireframe);
         view(camera, improved);
-        TERRAIN.extract(renderer, WRITER);
+        source.extract(renderer, WRITER);
         SceneResources.GUARD.extracted();
         previousLayers = canTakeover && (previousIndirect || customLayout) ? terrainLayers : 0;
         previousIndirect = mdi;
         frameElidedLayers = canTakeover && (mdi || customLayout) ? (previousLayers | (ordered ? 4 : 0)) : 0;
         var profile = ExtractionProfile.current();
-        int flags = TerrainGate.external()
-            ? Capabilities.DRAW_PASSTHROUGH
-            : (profile.materials() ? Capabilities.EXACT_PRIMITIVE_MATERIAL : 0)
-                | (profile.pureVoxelAo() ? Capabilities.PURE_VOXEL_AO : 0)
-                | (Pipelines.terrainVertex() ? Capabilities.VERTEX_POSITION_KNOWN : 0)
-                | (Pipelines.terrainShader() && canTakeover && previousLayers != 0 ? Capabilities.SHADER_REPLACEABLE : 0);
-        if (GpuWorldScene.current() != null) {
-            flags |= Capabilities.RESIDENT_360_SCENE;
-        }
-        capabilities = flags | WRITER.atlases().capabilities();
-        WRITER.terrainCapabilities(flags, GpuWorldScene.current() != null ? Capabilities.L3_EXCLUSIVE_RESIDENT : canTakeover && previousLayers != 0 ? Capabilities.L2_PREP_ELISION : Capabilities.L1_PER_DRAW);
+        boolean resident = source.available() && GpuWorldScene.current() != null;
+        applyTerrainCapabilities(source.available(), profile, Pipelines.terrainVertex(), Pipelines.terrainShader(), canTakeover, previousLayers, resident);
         if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
             device.phase(LucioraGpuDevice.Phase.WORLD);
             var main = game.mainRenderTarget();
@@ -733,13 +746,7 @@ public final class WorldScene {
             report = false;
             LucioraDiagnostics.info(status());
         }
-        terrainLayers = 0;
-        active = true;
-        var terrainObserver = SceneTelemetry.terrainObserver();
-        if (terrainObserver != null) {
-            terrainObserver.managedMask(elidedTerrainLayers(), RenderSystem.tryGetDevice() instanceof LucioraGpuDevice);
-        }
-        DrawCapture.begin(WRITER, camera.viewRotationMatrix, INVERSE, worldProjection);
+        enterWorld(camera);
         if (observer != null) {
             observer.extracted(WRITER.sections(), WRITER.faces(), SceneResources.heaps());
         }

@@ -10,7 +10,6 @@ public final class Capabilities {
     public static final int SHADER_REPLACEABLE = 1 << 3;
     public static final int VERTEX_POSITION_KNOWN = 1 << 4;
     public static final int RESIDENT_360_SCENE = 1 << 5;
-    public static final int ATLAS_MATERIAL_LUT = 1 << 6;
     public static final int COMPANION_NORMAL = 1 << 7;
     public static final int COMPANION_SPECULAR = 1 << 8;
     public static final int EXACT_PRIMITIVE_MATERIAL = 1 << 9;

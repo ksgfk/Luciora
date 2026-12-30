@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import net.fabricmc.loader.api.FabricLoader;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.spongepowered.asm.mixin.Mixins;
@@ -19,8 +18,6 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 import org.spongepowered.asm.service.MixinService;
 
 public final class TerrainPlugin implements IMixinConfigPlugin {
-    private final boolean sodium = FabricLoader.getInstance().isModLoaded("sodium");
-
     private static final Set<String> DISPATCH = Set.of(
         "CompiledSectionMesh",
         "SectionRenderDispatcher",
@@ -35,7 +32,6 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
     private final TerrainContract contract = new TerrainContract();
     private boolean vanillaReady;
     private boolean occlusionReady;
-    private boolean indirectReady;
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
@@ -49,9 +45,6 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
         if (name.startsWith("SectionOcclusion")) {
             return occlusionReady;
         }
-        if (name.startsWith("Sodium") || targetClassName.startsWith("net.caffeinemc.")) {
-            return indirectReady;
-        }
         return vanillaReady || !mixinClassName.contains(".mixin.terrain.") || name.equals("TextureAtlasMixin") || name.equals("SpriteLoaderMixin");
     }
 
@@ -59,12 +52,6 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
     public void onLoad(String mixinPackage) {
         Map<String, ClassNode> nodes = new HashMap<>();
         try {
-            if (sodium) {
-                TerrainGate.external("external terrain owner");
-                check(nodes, "net.caffeinemc.mods.sodium.client.gpu.device.backend.DrawBackend", "chooseBackend", "()Lnet/caffeinemc/mods/sodium/client/gpu/device/backend/DrawBackend;");
-                indirectReady = true;
-                return;
-            }
             check(nodes, "net.minecraft.client.renderer.LevelRenderer", "extractSectionDrawGroups", "(ZLjava/util/List;Ljava/util/Map;)I", "iterator", "values", "vertexBufferFaceSize");
             check(nodes, "net.minecraft.client.renderer.LevelRenderer", "clearVisibleSections", "()V", "clear");
             check(nodes, "net.minecraft.client.renderer.chunk.SectionCompiler", "compile", "(Lnet/minecraft/core/SectionPos;Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;Lcom/mojang/blaze3d/vertex/VertexSorting;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;)Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;", "getBlockState", "tesselate");

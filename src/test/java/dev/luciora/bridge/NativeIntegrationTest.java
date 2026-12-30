@@ -189,9 +189,12 @@ final class NativeIntegrationTest {
     }
 
     @Test
-    void rejectsMissingLutUnknownFlagsAndInvalidTakeover() {
+    void rejectsReservedLutFlagUnknownFlagsAndInvalidTakeover() {
         frame(1, 0, 0, 0);
-        writer.terrainCapabilities(Capabilities.ATLAS_MATERIAL_LUT, 1);
+        assertEquals(0L, writer.packet().get(JAVA_LONG, TERRAIN + 112));
+        assertEquals(0, writer.packet().get(JAVA_INT, TERRAIN + 120));
+        assertEquals(0, writer.packet().get(JAVA_INT, TERRAIN + 124));
+        writer.terrainCapabilities(1 << 6, 1);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
         writer.terrainCapabilities(1 << 12, 1);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
@@ -792,6 +795,32 @@ final class NativeIntegrationTest {
         slice.set(JAVA_INT, 8, 1);
         sink.submit(writer);
         assertEquals(1, sink.stats().quads().fallback());
+    }
+
+    @Test
+    void acceptsConsecutiveUnavailableTerrainPreWorldFramesWithoutEpochReset() {
+        sink.registerTexture(6);
+        sink.registerTexture(7);
+        var atlases = new SceneFrameWriter.Atlases(1, 6, 7, 1024, 512, 5);
+        for (long frameIndex = 1; frameIndex <= 2; frameIndex++) {
+            writer.begin(frameIndex, 1, 0, atlases, 2);
+            writer.terrainUpload(TerrainUploadPhase.PRE_WORLD);
+            writer.view(new float[48], 0, 0, 0, 0, 0, 0, new float[8], 0, false);
+            writer.terrainCapabilities(Capabilities.DRAW_PASSTHROUGH, Capabilities.L1_PER_DRAW);
+            writer.worldExtracted();
+            assertEquals(
+                Capabilities.DRAW_PASSTHROUGH | Capabilities.COMPANION_NORMAL | Capabilities.COMPANION_SPECULAR,
+                writer.terrainFlags());
+            assertEquals(Capabilities.L1_PER_DRAW, writer.takeoverLevel());
+            sink.submit(writer);
+        }
+        var stats = sink.stats();
+        assertEquals(2, stats.accepted());
+        assertEquals(0, stats.errors());
+        assertEquals(1, stats.epoch());
+        assertEquals(0, stats.sections());
+        assertEquals(0, stats.residentSections());
+        assertEquals(3, stats.pbrAtlasFlags());
     }
 
     @Test

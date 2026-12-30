@@ -51,8 +51,6 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
 
     @Unique
     private String luciora$oldPbrFormat;
-    @Unique
-    private String luciora$oldMaterialLut;
 
     protected VideoSettingsMixin(Screen parent, Options options, Component title) {
         super(parent, options, title);
@@ -76,7 +74,6 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
         }
         if (luciora$oldPbrFormat == null) {
             luciora$oldPbrFormat = LucioraConfig.livePbrFormat();
-            luciora$oldMaterialLut = LucioraConfig.liveMaterialLut();
         }
         list.addHeader(Component.translatable("luciora.options.header"));
 
@@ -90,7 +87,7 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
             titanButton.setTooltip(Tooltip.create(Component.translatable("luciora.titan.requiresTitan")));
         }
         list.addSmall(pipelineOption.createButton(options), titanButton);
-        list.addSmall(luciora$pbrFormat(device), luciora$materialLut(device));
+        list.addSmall(luciora$pbrFormat(device));
     }
 
     @Inject(method = "removed", at = @At("HEAD"))
@@ -99,13 +96,9 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
             return;
         }
         String currentPbr = LucioraConfig.livePbrFormat();
-        String currentLut = LucioraConfig.liveMaterialLut();
-        var profile = device.extractionProfile();
-        boolean pbrChanged = profile.pbrAtlases() && !currentPbr.equals(luciora$oldPbrFormat);
-        boolean lutChanged = profile.materialLut() && !currentLut.equals(luciora$oldMaterialLut);
+        boolean pbrChanged = device.extractionProfile().pbrAtlases() && !currentPbr.equals(luciora$oldPbrFormat);
         luciora$oldPbrFormat = currentPbr;
-        luciora$oldMaterialLut = currentLut;
-        if (!pbrChanged && !lutChanged) {
+        if (!pbrChanged) {
             return;
         }
         boolean vanillaWillReload = options.mipmapLevels().get() != oldMipmaps
@@ -239,27 +232,6 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
                 } catch (IOException | JsonParseException | IllegalArgumentException failure) {
                     LoggerFactory.getLogger("luciora").warn("Cannot save PBR format {}", format, failure);
                     luciora$showSaveAlert("luciora.pbrFormat.title", "luciora.options.saveFailed");
-                }
-            });
-    }
-
-    @Unique
-    private static OptionInstance<String> luciora$materialLut(LucioraGpuDevice device) {
-        boolean forced = System.getProperty(LucioraConfig.PROPERTY_MATERIAL_LUT) != null;
-        String initial = LucioraConfig.liveMaterialLut();
-        var choices = forced ? List.of(initial) : List.of("full", "gcd");
-        return new OptionInstance<>(
-            "luciora.materialLut.title",
-            OptionInstance.cachedConstantTooltip(Component.translatable(forced ? "luciora.options.forced" : "luciora.materialLut.tooltip")),
-            (caption, mode) -> Component.translatable("luciora.materialLut." + mode),
-            new OptionInstance.Enum<>(choices, Codec.STRING),
-            initial,
-            mode -> {
-                try {
-                    device.saveMaterialLut(mode);
-                } catch (IOException | JsonParseException | IllegalArgumentException failure) {
-                    LoggerFactory.getLogger("luciora").warn("Cannot save material LUT mode {}", mode, failure);
-                    luciora$showSaveAlert("luciora.materialLut.title", "luciora.options.saveFailed");
                 }
             });
     }

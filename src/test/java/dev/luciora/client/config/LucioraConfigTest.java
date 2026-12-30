@@ -36,11 +36,11 @@ class LucioraConfigTest {
         assertFalse(defaults.managedWorld());
         assertEquals("luciora:vanilla", defaults.worldPipeline());
         Files.writeString(path, """
-            {"backend":"vulkan","worldPipeline":"luciora:titan","materialLut":"gcd","pbrFormat":"oldpbr",
+            {"backend":"vulkan","worldPipeline":"luciora:titan","pbrFormat":"oldpbr",
              "presentationLatency":"low","singleThread":true,"rhiValidation":true,"backBufferCount":3}
             """);
         var config = LucioraConfig.load(path, props, warnings::add);
-        assertEquals(new LucioraConfig("vulkan", "luciora:titan", true, "gcd", "oldpbr", LucioraConfig.PresentationLatency.LOW, true, true, 3), config);
+        assertEquals(new LucioraConfig("vulkan", "luciora:titan", true, "oldpbr", LucioraConfig.PresentationLatency.LOW, true, true, 3), config);
         props.setProperty("luciora.rhi", "d3d12");
         props.setProperty("luciora.world.managed", "false");
         props.setProperty("luciora.presentation.latency", "reflex_boost");
@@ -106,7 +106,6 @@ class LucioraConfigTest {
         LucioraConfig.savePresentationLatency(root, LucioraConfig.PresentationLatency.REFLEX_BOOST);
         LucioraConfig.saveBackBufferCount(root, 2);
         LucioraConfig.savePbrFormat(root, "oldpbr");
-        LucioraConfig.saveMaterialLut(root, "gcd");
 
         var reloaded = LucioraConfig.load(configPath, props, GraphicsApiSelection.Selection.UNSPECIFIED, warnings::add);
         assertEquals("vulkan", reloaded.backend());
@@ -114,7 +113,6 @@ class LucioraConfigTest {
         assertEquals(LucioraConfig.PresentationLatency.REFLEX_BOOST, reloaded.presentationLatency());
         assertEquals(2, reloaded.backBufferCount());
         assertEquals("oldpbr", reloaded.pbrFormat());
-        assertEquals("gcd", reloaded.materialLut());
         assertTrue(reloaded.rhiValidation());
         assertTrue(reloaded.singleThread());
         assertFalse(reloaded.managedWorld());
@@ -126,6 +124,46 @@ class LucioraConfigTest {
         assertEquals("luciora:titan", savedJson.get("worldPipeline").getAsString());
         assertTrue(savedJson.get("rhiValidation").getAsBoolean());
         assertEquals("mojang", LucioraConfig.load(configPath, props, GraphicsApiSelection.Selection.OPTIONS_VANILLA, warnings::add).backend());
+        assertTrue(warnings.isEmpty());
+    }
+
+    @Test
+    void ignoresLegacyMaterialLutFieldGracefully() throws IOException {
+        Path path = root.resolve("luciora.json");
+        var props = new Properties();
+        var warnings = new ArrayList<String>();
+        Files.writeString(path, """
+            {"backend":"vulkan","worldPipeline":"luciora:titan","materialLut":"gcd","pbrFormat":"oldpbr",
+             "presentationLatency":"low","singleThread":false,"rhiValidation":false,"backBufferCount":2}
+            """);
+        var config = LucioraConfig.load(path, props, warnings::add);
+        assertEquals(new LucioraConfig("vulkan", "luciora:titan", true, "oldpbr", LucioraConfig.PresentationLatency.LOW, false, false, 2), config);
+        assertTrue(warnings.isEmpty(), () -> "Expected no warnings for legacy materialLut key, got: " + warnings);
+
+        Files.writeString(path, """
+            {"worldPipeline":"luciora:vanilla","materialLut":12345,"pbrFormat":"labpbr"}
+            """);
+        var configNonString = LucioraConfig.load(path, props, warnings::add);
+        assertEquals("luciora:vanilla", configNonString.worldPipeline());
+        assertEquals("labpbr", configNonString.pbrFormat());
+        assertTrue(warnings.isEmpty());
+
+        Path freshRoot = root.resolve("fresh");
+        LucioraConfig.savePbrFormat(freshRoot, "oldpbr");
+        var saved = JsonParser.parseString(Files.readString(LucioraConfig.configPath(freshRoot))).getAsJsonObject();
+        assertFalse(saved.has("materialLut"));
+        assertEquals("oldpbr", saved.get("pbrFormat").getAsString());
+
+        Path legacyRoot = root.resolve("legacy");
+        Path legacyPath = LucioraConfig.configPath(legacyRoot);
+        Files.createDirectories(legacyPath.getParent());
+        Files.writeString(legacyPath, """
+            {"worldPipeline":"luciora:titan","materialLut":"gcd","pbrFormat":"labpbr"}
+            """);
+        LucioraConfig.savePbrFormat(legacyRoot, "oldpbr");
+        var updatedLegacy = LucioraConfig.load(legacyPath, props, warnings::add);
+        assertEquals("luciora:titan", updatedLegacy.worldPipeline());
+        assertEquals("oldpbr", updatedLegacy.pbrFormat());
         assertTrue(warnings.isEmpty());
     }
 }

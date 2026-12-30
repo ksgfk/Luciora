@@ -292,7 +292,7 @@ final class LucioraPrograms {
                 throw new IllegalArgumentException("Unbound color target slot");
             var blend = color.blendFunction().orElse(null);
             words[offset++] = NativeTexture.Format.from(subpass.renderPassLayout().attachmentFormats().get(subpass.colorAttachments().getByte(slot))).ordinal();
-            // Sodium uses -1 for all channels. The RHI wire mask contains exactly RGBA.
+            // The RHI wire mask contains exactly RGBA.
             words[offset++] = color.writeMask() & 0xF;
             words[offset++] = blend == null ? 0 : 1;
             if (blend == null)

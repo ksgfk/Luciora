@@ -27,7 +27,6 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder;
 import com.mojang.renderpearl.frontend.FrontendGpuDevice;
 import com.mojang.renderpearl.util.ShaderCompileException;
-import dev.luciora.bridge.Capabilities;
 import dev.luciora.client.WorldScene;
 import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.config.PipelineConfigs;
@@ -1065,10 +1064,6 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         LucioraConfig.savePbrFormat(gameDirectory, format);
     }
 
-    public void saveMaterialLut(String mode) throws IOException {
-        LucioraConfig.saveMaterialLut(gameDirectory, mode);
-    }
-
     public NativeRenderer nativeRenderer() {
         return backend.renderer;
     }
@@ -1095,19 +1090,6 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         this.pipelineConfigs = PipelineConfigs.loadOrEmpty(gameDirectory);
         this.registeredPipelines = renderer.listWorldRenderers();
         String requested = config.worldPipeline();
-        if (WorldScene.externalTerrainSource()) {
-            int exclusiveOnly = Capabilities.RESIDENT_360_SCENE | Capabilities.EXACT_PRIMITIVE_MATERIAL | Capabilities.PURE_VOXEL_AO;
-            for (var entry : registeredPipelines) {
-                if (entry.id().equals(requested)) {
-                    int missing = entry.profile().requiredCapabilities() & exclusiveOnly;
-                    if (missing != 0) {
-                        LoggerFactory.getLogger("luciora").warn("World pipeline '{}' requires exclusive terrain capabilities (0x{}) unavailable under external terrain ({}); falling back to {}", requested, Integer.toHexString(missing), WorldScene.terrainVetoEvidence(), LucioraConfig.DEFAULT_WORLD_PIPELINE);
-                        requested = LucioraConfig.DEFAULT_WORLD_PIPELINE;
-                    }
-                    break;
-                }
-            }
-        }
         ExtractionProfile locked = renderer.tryLockWorldRenderer(requested);
         if (locked == null) {
             LoggerFactory.getLogger("luciora").warn("World pipeline '{}' is unknown or unsupported on this device; falling back to {}", requested, LucioraConfig.DEFAULT_WORLD_PIPELINE);
@@ -1219,7 +1201,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
 
     public GpuBuffer createFenceRotatedBuffer(int usage, long size, NativeBuffer.WriteSource source) {
         // Validate D3D12 indirect arguments in the CPU shadow without reading a write-combined upload heap.
-        if (source == NativeBuffer.WriteSource.MAPPABLE_RING && usage == (GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_INDIRECT_PARAMETERS) && backend() == NativeEnvironment.Backend.D3D12 && WorldScene.usesPackedTerrain()) {
+        if (source == NativeBuffer.WriteSource.MAPPABLE_RING && usage == (GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_INDIRECT_PARAMETERS) && backend() == NativeEnvironment.Backend.D3D12) {
             return backend.renderer.createBuffer(usage, size, null, backend.encoder::writeStaging);
         }
         return backend.renderer.createFenceRotatedBuffer(usage, size, backend.encoder::writeStaging, source);

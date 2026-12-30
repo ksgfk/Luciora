@@ -687,7 +687,7 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_LONG, offset + 272, worldTexture(lightmap));
         entry.set(JAVA_LONG, offset + 280, worldTexture(PbrAtlases.normalTexture()));
         entry.set(JAVA_LONG, offset + 288, worldTexture(PbrAtlases.specularTexture()));
-        entry.set(JAVA_LONG, offset + 296, worldTexture(PbrAtlases.lutTexture()));
+        entry.set(JAVA_LONG, offset + 296, 0L);
         entry.set(JAVA_LONG, offset + 304, worldTexture(mainDepth));
         if (materials != null) {
             retain(materials);
@@ -697,8 +697,8 @@ public final class CommandTape implements AutoCloseable {
             entry.set(JAVA_LONG, offset + 312, 0L);
             entry.set(JAVA_INT, offset + 328, 0);
         }
-        entry.set(JAVA_INT, offset + 320, source.atlases().lutWidth());
-        entry.set(JAVA_INT, offset + 324, source.atlases().lutHeight());
+        entry.set(JAVA_INT, offset + 320, 0);
+        entry.set(JAVA_INT, offset + 324, 0);
         entry.set(JAVA_INT, offset + 332, source.terrainFlags());
         entry.set(JAVA_INT, offset + 336, source.takeoverLevel());
         entry.set(JAVA_INT, offset + 340, atlasSamplerFormat & 63);
@@ -1261,7 +1261,7 @@ public final class CommandTape implements AutoCloseable {
         if (managedWorldMode || canvas != null) {
             long markStart = storage.commands.position();
             int layer = managedLayer;
-            int semanticKind = layer != 0 ? 4 : pipeline.crumblingOverlay ? 5 : instanced ? ("entity".equals(pipeline.instancedMode) ? 1 : 2) : WorldScene.externalTerrain(kind) ? 3 : 0;
+            int semanticKind = layer != 0 ? 4 : pipeline.crumblingOverlay ? 5 : instanced ? ("entity".equals(pipeline.instancedMode) ? 1 : 2) : 0;
             var mark = storage.commands.append(64);
             mark.set(JAVA_INT, 0, 27);
             mark.set(JAVA_INT, 4, 64);

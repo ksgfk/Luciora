@@ -1,6 +1,7 @@
 package dev.luciora.client.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -98,9 +99,11 @@ final class TitanConfigTest {
             "luciora.presentation.backBufferCount",
             "luciora.pipeline.title",
             "luciora.pbrFormat.title",
-            "luciora.materialLut.title",
             "luciora.titan.settings")) {
             assertTrue(en.has(required), "Missing required key: " + required);
+        }
+        for (String key : en.keySet()) {
+            assertFalse(key.startsWith("luciora.materialLut."), "Unexpected legacy materialLut key: " + key);
         }
     }
 

@@ -9,7 +9,11 @@ import net.minecraft.client.renderer.LevelRenderer;
  */
 public interface TerrainSource {
     static TerrainSource current() {
-        return TerrainGate.external() ? new ExternalRhiProvider() : new VanillaTerrainAdapter();
+        return TerrainGate.external() ? UnavailableTerrainSource.INSTANCE : UnavailableTerrainSource.VANILLA;
+    }
+
+    default boolean available() {
+        return true;
     }
 
     TerrainUploadPhase uploadPhase();
@@ -17,4 +21,34 @@ public interface TerrainSource {
     int capacity(LevelRenderer renderer);
 
     void extract(LevelRenderer renderer, SceneFrameWriter writer);
+
+    /**
+     * Renderer-independent fallback when vanilla terrain ASM admission fails before terrain mixins apply.
+     */
+    final class UnavailableTerrainSource implements TerrainSource {
+        private static final TerrainSource VANILLA = new VanillaTerrainAdapter();
+        private static final TerrainSource INSTANCE = new UnavailableTerrainSource();
+
+        private UnavailableTerrainSource() {
+        }
+
+        @Override
+        public boolean available() {
+            return false;
+        }
+
+        @Override
+        public TerrainUploadPhase uploadPhase() {
+            return TerrainUploadPhase.PRE_WORLD;
+        }
+
+        @Override
+        public int capacity(LevelRenderer renderer) {
+            return 0;
+        }
+
+        @Override
+        public void extract(LevelRenderer renderer, SceneFrameWriter writer) {
+        }
+    }
 }

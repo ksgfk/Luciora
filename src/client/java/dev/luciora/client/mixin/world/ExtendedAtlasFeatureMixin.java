@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Pseudo
-@Mixin(targets = {"net.fabricmc.fabric.impl.client.indigo.renderer.render.ExtendedBlockModelFeatureRenderer", "net.fabricmc.fabric.impl.client.indigo.renderer.render.ExtendedItemFeatureRenderer", "net.caffeinemc.mods.sodium.client.render.frapi.render.ExtendedBlockModelFeatureRenderer", "net.caffeinemc.mods.sodium.client.render.frapi.render.ExtendedItemFeatureRenderer"})
+@Mixin(targets = {"net.fabricmc.fabric.impl.client.indigo.renderer.render.ExtendedBlockModelFeatureRenderer", "net.fabricmc.fabric.impl.client.indigo.renderer.render.ExtendedItemFeatureRenderer"})
 abstract class ExtendedAtlasFeatureMixin {
     // The first iterator visits submits in their final sorted order, before any builder is acquired.
     @ModifyExpressionValue(method = "buildGroup", at = @At(value = "INVOKE", target = "Ljava/util/Iterator;next()Ljava/lang/Object;", ordinal = 0))

@@ -94,7 +94,7 @@ public final class MaterialTable implements SceneTelemetry.Materials {
 
     public static void reload(Minecraft client) {
         var profile = ExtractionProfile.current();
-        if (!profile.materials() && !profile.materialLut()) {
+        if (!profile.materials()) {
             MaterialTable fallback = new MaterialTable();
             SceneResources.setMaterialTable(fallback.entries);
             current = fallback;
@@ -103,7 +103,6 @@ public final class MaterialTable implements SceneTelemetry.Materials {
             return;
         }
         MaterialTable table = new MaterialTable(MaterialRules.load(client.getResourceManager(), client.gameDirectory.toPath()));
-        PbrAtlases.reload(client, table);
         if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
             device.replaceMaterials(table.entries);
         }

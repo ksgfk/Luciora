@@ -30,13 +30,12 @@ import org.slf4j.LoggerFactory;
 /**
  * Immutable startup snapshot shared by Mixin admission and device creation, plus atomic config persistence.
  */
-public record LucioraConfig(String backend, String worldPipeline, boolean managedWorld, String materialLut,
+public record LucioraConfig(String backend, String worldPipeline, boolean managedWorld,
                             String pbrFormat, PresentationLatency presentationLatency, boolean rhiValidation,
                             boolean singleThread, int backBufferCount) {
     public static final String PROPERTY_BACKEND = "luciora.rhi";
     public static final String PROPERTY_WORLD_PIPELINE = "luciora.world.pipeline";
     public static final String PROPERTY_MANAGED_WORLD = "luciora.world.managed";
-    public static final String PROPERTY_MATERIAL_LUT = "luciora.materialLut";
     public static final String PROPERTY_PBR_FORMAT = "luciora.pbr.format";
     public static final String PROPERTY_PRESENTATION_LATENCY = "luciora.presentation.latency";
     public static final String PROPERTY_BACK_BUFFER_COUNT = "luciora.presentation.backBufferCount";
@@ -91,7 +90,6 @@ public record LucioraConfig(String backend, String worldPipeline, boolean manage
 
     private static volatile String savedWorldPipeline;
     private static volatile String livePbrFormat;
-    private static volatile String liveMaterialLut;
 
     public static Availability runtimeAvailability() {
         return Startup.AVAILABILITY;
@@ -128,15 +126,9 @@ public record LucioraConfig(String backend, String worldPipeline, boolean manage
         return current != null ? current : current().pbrFormat();
     }
 
-    public static String liveMaterialLut() {
-        String current = liveMaterialLut;
-        return current != null ? current : current().materialLut();
-    }
-
     static void resetLiveForTests() {
         savedWorldPipeline = null;
         livePbrFormat = null;
-        liveMaterialLut = null;
     }
 
     public static void saveWorldPipeline(Path gameDirectory, String pipelineId) throws IOException {
@@ -167,14 +159,6 @@ public record LucioraConfig(String backend, String worldPipeline, boolean manage
         livePbrFormat = format;
     }
 
-    public static void saveMaterialLut(Path gameDirectory, String mode) throws IOException {
-        if (!"full".equals(mode) && !"gcd".equals(mode)) {
-            throw new IllegalArgumentException("Invalid materialLut '" + mode + "' (expected full or gcd)");
-        }
-        updateFile(gameDirectory, root -> root.addProperty("materialLut", mode));
-        liveMaterialLut = mode;
-    }
-
     /**
      * Removes the legacy backend key when the player explicitly chooses a graphics backend in Minecraft settings.
      */
@@ -200,7 +184,6 @@ public record LucioraConfig(String backend, String worldPipeline, boolean manage
         var root = new JsonObject();
         root.addProperty("worldPipeline", DEFAULT_WORLD_PIPELINE);
         root.addProperty("managedWorld", true);
-        root.addProperty("materialLut", "full");
         root.addProperty("pbrFormat", "labpbr");
         root.addProperty("presentationLatency", PresentationLatency.AUTO.id());
         root.addProperty("rhiValidation", false);
@@ -262,7 +245,6 @@ public record LucioraConfig(String backend, String worldPipeline, boolean manage
             backend,
             options.pipelineId("worldPipeline", PROPERTY_WORLD_PIPELINE, DEFAULT_WORLD_PIPELINE),
             managed && !"mojang".equals(backend),
-            options.choice("materialLut", PROPERTY_MATERIAL_LUT, "full", "gcd"),
             options.choice("pbrFormat", PROPERTY_PBR_FORMAT, "labpbr", "oldpbr"),
             PresentationLatency.parse(options.choice("presentationLatency", PROPERTY_PRESENTATION_LATENCY, "auto", "low", "off", "reflex", "reflex_boost")),
             options.flag("rhiValidation", PROPERTY_RHI_VALIDATION, false),

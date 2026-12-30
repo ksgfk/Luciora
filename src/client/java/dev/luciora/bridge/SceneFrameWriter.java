@@ -52,14 +52,9 @@ public final class SceneFrameWriter implements AutoCloseable {
     private int layers;
     private Atlases atlases;
 
-    public record Atlases(long block, long normal, long specular, int width, int height, int mipLevels, long lut,
-                          int lutWidth, int lutHeight) {
-        public Atlases(long block, long normal, long specular, int width, int height, int mipLevels) {
-            this(block, normal, specular, width, height, mipLevels, 0, 0, 0);
-        }
-
+    public record Atlases(long block, long normal, long specular, int width, int height, int mipLevels) {
         public int capabilities() {
-            return (normal == 0 ? 0 : Capabilities.COMPANION_NORMAL) | (specular == 0 ? 0 : Capabilities.COMPANION_SPECULAR) | (lut == 0 ? 0 : Capabilities.ATLAS_MATERIAL_LUT);
+            return (normal == 0 ? 0 : Capabilities.COMPANION_NORMAL) | (specular == 0 ? 0 : Capabilities.COMPANION_SPECULAR);
         }
     }
 
@@ -129,9 +124,9 @@ public final class SceneFrameWriter implements AutoCloseable {
         data.set(JAVA_INT, TERRAIN + 60, atlas.height());
         data.set(JAVA_INT, TERRAIN + 64, atlas.mipLevels());
         data.set(ADDRESS, TERRAIN + 72, data.asSlice(SECTIONS));
-        data.set(JAVA_LONG, TERRAIN + 112, atlas.lut());
-        data.set(JAVA_INT, TERRAIN + 120, atlas.lutWidth());
-        data.set(JAVA_INT, TERRAIN + 124, atlas.lutHeight());
+        data.set(JAVA_LONG, TERRAIN + 112, 0L);
+        data.set(JAVA_INT, TERRAIN + 120, 0);
+        data.set(JAVA_INT, TERRAIN + 124, 0);
         terrainCapabilities(0, Capabilities.L1_PER_DRAW);
         if (removedCount > 0) {
             MemorySegment.copy(removed, 0, data, JAVA_INT, removals, removedCount);

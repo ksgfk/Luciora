@@ -13,7 +13,6 @@ import java.util.IdentityHashMap;
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.QuadView;
 import net.fabricmc.fabric.api.client.renderer.v1.sprite.SpriteFinder;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -30,8 +29,7 @@ public final class PbrAtlases {
     private static volatile PbrAtlases current;
     private final IdentityHashMap<TextureAtlasSprite, Integer> flags = new IdentityHashMap<>();
     private final GpuTexture block;
-    private final AtlasMaterialLut materials;
-    private volatile Atlases descriptor;
+    private final Atlases descriptor;
     private final Object finder;
     private PbrTexture normal;
     private PbrTexture specular;
@@ -39,7 +37,6 @@ public final class PbrAtlases {
     private PbrAtlases(GpuTexture block, SpriteLoader.Preparations layout, ResourceManager resources) {
         this.block = block;
         var profile = ExtractionProfile.current();
-        materials = profile.materialLut() ? new AtlasMaterialLut(layout.regions().values(), block.getWidth(0), block.getHeight(0)) : null;
         try {
             if (profile.pbrAtlases()) {
                 boolean oldPbr = "oldpbr".equalsIgnoreCase(LucioraConfig.livePbrFormat());
@@ -103,13 +100,6 @@ public final class PbrAtlases {
         current = new PbrAtlases(block, layout, resources);
     }
 
-    static void reload(Minecraft client, MaterialTable table) {
-        var atlas = current;
-        if (atlas != null && atlas.materials != null) {
-            atlas.descriptor = atlas.materials.bake(client, table, atlas.descriptor);
-        }
-    }
-
     public static GpuTexture blockTexture() {
         return current.block;
     }
@@ -120,10 +110,6 @@ public final class PbrAtlases {
 
     public static GpuTexture specularTexture() {
         return current.specular == null ? null : current.specular.texture();
-    }
-
-    public static GpuTexture lutTexture() {
-        return current == null || current.materials == null ? null : current.materials.texture();
     }
 
     public static Atlases descriptor() {
@@ -191,9 +177,6 @@ public final class PbrAtlases {
     }
 
     private void close() {
-        if (materials != null) {
-            materials.close();
-        }
         if (normal != null) {
             normal.close();
         }

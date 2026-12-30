@@ -30,7 +30,6 @@ public record ExtractionProfile(
     public static final int EXTRACT_MATERIALS = 1 << 0;
     public static final int EXTRACT_PURE_VOXEL_AO = 1 << 1;
     public static final int EXTRACT_PBR_ATLASES = 1 << 2;
-    public static final int EXTRACT_MATERIAL_LUT = 1 << 3;
     public static final int EXTRACT_ENVIRONMENT = 1 << 4;
     public static final int EXTRACT_TEMPORAL_HISTORY = 1 << 5;
     public static final int EXTRACT_RESIDENT_360 = 1 << 6;
@@ -38,7 +37,6 @@ public record ExtractionProfile(
         EXTRACT_MATERIALS
             | EXTRACT_PURE_VOXEL_AO
             | EXTRACT_PBR_ATLASES
-            | EXTRACT_MATERIAL_LUT
             | EXTRACT_ENVIRONMENT
             | EXTRACT_TEMPORAL_HISTORY
             | EXTRACT_RESIDENT_360;
@@ -84,10 +82,6 @@ public record ExtractionProfile(
         return (preferredStreams & EXTRACT_PBR_ATLASES) != 0;
     }
 
-    public boolean materialLut() {
-        return (preferredStreams & EXTRACT_MATERIAL_LUT) != 0;
-    }
-
     public boolean environment() {
         return (preferredStreams & EXTRACT_ENVIRONMENT) != 0;
     }
@@ -113,7 +107,7 @@ public record ExtractionProfile(
         if (preferredStreams == EXTRACT_NONE) {
             return "none";
         }
-        List<String> names = new ArrayList<>(7);
+        List<String> names = new ArrayList<>(6);
         if (materials()) {
             names.add("materials");
         }
@@ -122,9 +116,6 @@ public record ExtractionProfile(
         }
         if (pbrAtlases()) {
             names.add("pbrAtlases");
-        }
-        if (materialLut()) {
-            names.add("materialLut");
         }
         if (environment()) {
             names.add("environment");
@@ -135,6 +126,6 @@ public record ExtractionProfile(
         if (resident360()) {
             names.add("resident360");
         }
-        return String.join(",", names);
+        return names.isEmpty() ? "none" : String.join(",", names);
     }
 }
