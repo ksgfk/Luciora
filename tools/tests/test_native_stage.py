@@ -173,19 +173,41 @@ class NativeStageTest(unittest.TestCase):
             input_jar = Path(directory) / 'input.jar'
             output_jar = Path(directory) / 'output.jar'
             with zipfile.ZipFile(input_jar, 'w') as archive:
+                archive.writestr('META-INF/MANIFEST.MF', b'Manifest-Version: 1.0\n')
                 archive.writestr(client.replace('.', '/') + '.class', b'fixture')
                 archive.writestr('fabric.mod.json', json.dumps(mod))
+                archive.writestr('luciora.accesswidener', b'accessWidener\tv2\tnamed\n')
+                archive.writestr('luciora.client.mixins.json', b'{}')
+                archive.writestr('client-luciora-refmap.json', b'{}')
+                archive.writestr('assets/luciora/lang/en_us.json', b'{}')
             package_mod(root, HOST.toolchains[0], input_jar, output_jar, [stage])
             with zipfile.ZipFile(output_jar) as archive:
                 files = {name: archive.read(name) for name in archive.namelist()}
-            for extra in ('net/caffeinemc/mods/sodium/Stub.class', 'assets/sodium/shaders/test', 'META-INF/jars/sodium.jar'):
+            rejected_entries = (
+                ('org/thirdparty/mod/Stub.class', 'third-party or foreign'),
+                ('net/caffeinemc/mods/sodium/Stub.class', 'third-party or foreign'),
+                ('assets/thirdparty/shaders/test', 'third-party or foreign'),
+                ('data/thirdparty/tags/test.json', 'third-party or foreign'),
+                ('thirdparty.mixins.json', 'third-party or foreign'),
+                ('harness-luciora-refmap.json', 'third-party or foreign'),
+                ('META-INF/jars/thirdparty.jar', 'nested JAR'),
+                ('embedded.JAR', 'nested JAR'),
+                ('dev/luciora/harness/SceneProbe.class', 'harness'),
+                ('dev/luciora/HARNESS/SceneProbe.class', 'harness'),
+                ('luciora-harness.mixins.json', 'harness'),
+                ('luciora-harness-refmap.json', 'harness'),
+                ('client-luciora-harness.mixins.json', 'harness'),
+                ('dev/luciora/../evil/Leak.class', 'Invalid mod JAR entry path'),
+                ('dev/luciora//Dup.class', 'Invalid mod JAR entry path'),
+            )
+            for extra, pattern in rejected_entries:
                 bundled = Path(directory) / 'bundled.jar'
                 with self.subTest(extra=extra):
                     with zipfile.ZipFile(bundled, 'w') as archive:
                         for path, contents in files.items():
                             archive.writestr(path, contents)
                         archive.writestr(extra, b'fixture')
-                    with self.assertRaisesRegex(RuntimeError, 'bundled'):
+                    with self.assertRaisesRegex(RuntimeError, pattern):
                         verify_package(bundled)
             prefix = f'natives/{HOST.id}/'
             for name in ('fabric.mod.json', prefix + 'native-manifest.json', prefix + HOST.scene_library_name,

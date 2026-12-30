@@ -18,7 +18,7 @@ from native import check_distribution, current_snapshot, read_json, verify_snaps
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'benchmarks'
-SOURCES = ('vanilla', 'sodium')
+SOURCES = ('vanilla',)
 MODES = ('reference', 'luciora-java', 'luciora-native')
 BENCHMARK_KINDS = ('bypass', 'audit', 'trace', 'abba')
 CANONICAL_RUN_NAME_RE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}-(?:' + '|'.join(BENCHMARK_KINDS) + r')-[a-z0-9]+(?:-[a-z0-9]+)*$')
@@ -92,24 +92,64 @@ def vanilla_modules(spec):
             spec['commonSystemProperties'][key] = str(vanilla)
 
 
-def launch(spec, config, game, config_path):
+JAVA_ENV_STRIP = ('JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'CLASSPATH')
+RETIRED_JVM_PROPERTIES = ('luciora.materialLut', 'luciora.harness.sodium')
+
+
+def java_env():
+    env = os.environ.copy()
+    for key in JAVA_ENV_STRIP:
+        env.pop(key, None)
+    return env
+
+
+def validate_launch_spec(spec):
+    properties = spec.get('commonSystemProperties', {})
+    if not isinstance(properties, dict) or any(not isinstance(key, str) or key.startswith('luciora.') for key in properties):
+        raise ValueError('Unexpected launch properties')
+    jvm_args = spec.get('commonJvmArgs', ())
+    if (not isinstance(jvm_args, (list, tuple))
+            or any(not isinstance(arg, str) or arg.startswith(('-Dluciora.', '@')) for arg in jvm_args)):
+        raise ValueError('Unexpected Luciora or option-file JVM arguments in launch spec')
+    main_class = spec.get('mainClass')
+    if main_class is not None and (not isinstance(main_class, str) or main_class.startswith('@')):
+        raise ValueError('Unexpected mainClass in launch spec')
+    base_cp = spec.get('baseClasspath', ())
+    if (not isinstance(base_cp, (list, tuple))
+            or any(not isinstance(entry, str) or entry.startswith('@') for entry in base_cp)):
+        raise ValueError('Unexpected baseClasspath entry in launch spec')
+    mods = spec.get('mods', {})
+    if (not isinstance(mods, dict)
+            or any(not isinstance(paths, (list, tuple))
+                   or any(not isinstance(path, str) or path.startswith('@') for path in paths)
+                   for paths in mods.values())):
+        raise ValueError('Unexpected mods entry in launch spec')
+    return spec
+
+
+def launch(spec, config, game, config_path, *, extra_jvm_args=()):
     mods = spec['mods']
     base = spec['baseClasspath']
     if any(set(base).intersection(paths) for paths in mods.values()):
         raise ValueError('Mod leaked onto base classpath')
+    validate_launch_spec(spec)
+    if any(not isinstance(arg, str) or arg.startswith('@')
+           or any(arg == f'-D{prop}' or arg.startswith(f'-D{prop}=') for prop in RETIRED_JVM_PROPERTIES)
+           for arg in extra_jvm_args):
+        raise ValueError('Unsupported or retired JVM argument')
+    source = config.get('source', 'vanilla')
+    if source not in SOURCES:
+        raise ValueError(f'Unsupported terrain source: {source}')
     groups = [mods['lucioraHarness']]
     if config['mode'] != 'reference':
         groups.append(mods['luciora'])
-    optional = mods['sodium'] if config['source'] == 'sodium' else []
-    classpath = base + [path for group in groups for path in group] + optional
+    classpath = base + [path for group in groups for path in group]
     properties = dict(spec['commonSystemProperties'])
-    if any(key.startswith('luciora.') for key in properties):
-        raise ValueError('Unexpected launch properties')
     properties['fabric.classPathGroups'] = (os.pathsep * 2).join(os.pathsep.join(paths) for paths in groups)
     properties['luciora.harness.benchmark'] = str(config_path)
     if config['mode'] == 'luciora-native':
         properties['luciora.native.dir'] = spec['nativeStageDirs']['Release']
-    return [spec['javaExecutable'], *spec['commonJvmArgs'], '-Xms4G', '-Xmx10G', '-XX:+UseG1GC',
+    return [spec['javaExecutable'], *spec['commonJvmArgs'], *extra_jvm_args, '-Xms4G', '-Xmx10G', '-XX:+UseG1GC',
             *[f'-D{k}={v}' for k, v in properties.items()], '-cp', os.pathsep.join(classpath),
             spec['mainClass'], *spec['commonProgramArgs'], '--gameDir', str(game), '--graphicsBackend', 'VULKAN',
             '--username', 'LucioraBench', '--width', str(config['width']), '--height', str(config['height'])]
@@ -125,9 +165,7 @@ def options(config):
 
 def sample(command, game, log, timeout, trace=None):
     peak = {}
-    env = os.environ.copy()
-    for key in ('JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'CLASSPATH'):
-        env.pop(key, None)
+    env = java_env()
     with log.open('wb') as output:
         process = subprocess.Popen(command, cwd=game, stdout=output, stderr=subprocess.STDOUT, env=env, **process_options())
         start = time.monotonic()
@@ -218,17 +256,19 @@ def cleanup_game_sandbox(directory):
     remove_tree_safe(game)
 
 
-def run_one(spec, preset, directory, timeout, trace=False, *, cleanup_sandbox=True):
+def run_one(spec, preset, directory, timeout, trace=False, *, cleanup_sandbox=True, extra_jvm_args=()):
+    config = dict(preset, source=preset.get('source', 'vanilla'))
     game = directory / 'game'
-    game.mkdir(parents=True)
     path = directory / 'config.json'
-    write_json(path, preset)
-    (game / 'options.txt').write_text(options(preset), encoding='utf-8')
-    with mounted(Path(preset['save']), game):
-        peak = sample(launch(spec, preset, game, path), game, directory / 'client.log', timeout,
+    command = launch(spec, config, game, path, extra_jvm_args=extra_jvm_args)
+    game.mkdir(parents=True)
+    write_json(path, config)
+    (game / 'options.txt').write_text(options(config), encoding='utf-8')
+    with mounted(Path(config['save']), game):
+        peak = sample(command, game, directory / 'client.log', timeout,
                       directory / 'memory.csv' if trace else None)
     write_json(directory / 'memory.json', peak)
-    result = summarize(directory, preset['mode'], peak, preset.get('rebuildOnly', False))
+    result = summarize(directory, config['mode'], peak, config.get('rebuildOnly', False))
     if trace and (directory / 'windows.csv').is_file():
         with (directory / 'memory.csv').open(encoding='utf-8', newline='') as stream:
             samples = list(csv.DictReader(stream))
@@ -320,7 +360,7 @@ def main():
     parser.add_argument('--spec', type=Path, default=ROOT / 'build/native/launch-spec.json')
     parser.add_argument('--preset', type=Path, default=ROOT / 'tools/benchmarks/tideworn.json')
     parser.add_argument('--rounds', type=int, default=2)
-    parser.add_argument('--source', choices=SOURCES)
+    parser.add_argument('--source', choices=SOURCES, default='vanilla')
     parser.add_argument('--mode', choices=MODES)
     parser.add_argument('--timeout', type=int, default=360)
     parser.add_argument('--name', default=None,
@@ -335,7 +375,7 @@ def main():
     directory = (OUTPUT / run_name).resolve()
     if args.rounds < 1 or directory.parent != OUTPUT.resolve() or directory.name != run_name:
         parser.error('Expected a positive round count and a valid run name under benchmarks')
-    spec = read_json(args.spec)
+    spec = validate_launch_spec(read_json(args.spec))
     stage = current_snapshot(Path(spec['nativeStageDirs']['Release']))
     manifest = verify_snapshot(stage)
     check_distribution(manifest)
@@ -348,7 +388,7 @@ def main():
     preset['nativeBuildId'] = manifest['components']['scene']['buildId']
     directory.mkdir(parents=True, exist_ok=True)
     runs = []
-    for number, source, mode in matrix(args.rounds, [args.source] if args.source else SOURCES, [args.mode] if args.mode else MODES):
+    for number, source, mode in matrix(args.rounds, [args.source], [args.mode] if args.mode else MODES):
         config = dict(preset, source=source, mode=mode)
         folder = directory / f'{number}-{source}-{mode}'
         print(folder, flush=True)

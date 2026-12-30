@@ -12,8 +12,8 @@ from statistics import fmean, median
 import subprocess
 import time
 
-from benchmark import (ROOT, OUTPUT, SOURCES, aggregate, cleanup_game_sandbox, matrix,
-                       normalize_run_name, run_one, vanilla_modules)
+from benchmark import (ROOT, OUTPUT, SOURCES, aggregate, cleanup_game_sandbox, java_env, matrix,
+                       normalize_run_name, run_one, validate_launch_spec, vanilla_modules)
 from host_platform import HOST, process_options, terminate_process_tree
 from native import check_distribution, current_snapshot, read_json, verify_snapshot, write_json
 
@@ -108,6 +108,9 @@ def capture(tool, folder):
 
 
 def measure(args, spec, preset, run, source, mode):
+    if source not in SOURCES:
+        raise ValueError(f'Unsupported terrain source: {source}')
+    validate_launch_spec(spec)
     renderer, _, backend = mode.partition('-')
     pipeline = renderer if renderer in ('vanilla', 'titan') else None
     managed = renderer == 'm2' or pipeline is not None
@@ -135,7 +138,7 @@ def measure(args, spec, preset, run, source, mode):
         flags.extend(['-Dluciora.rhi=' + backend, '-Dluciora.world.managed=' + str(managed).lower()])
     if pipeline:
         flags.append('-Dluciora.world.pipeline=luciora:' + pipeline)
-    if args.exclusive or (pipeline and source == 'vanilla'):
+    if args.exclusive or pipeline:
         identity['exclusive'] = args.exclusive
         flags.append('-Dluciora.harness.exclusive=true')
     if args.jfr:
@@ -153,28 +156,26 @@ def measure(args, spec, preset, run, source, mode):
     session.mkdir()
     write_json(session / 'identity.json', identity)
     print(session, flush=True)
-    local = dict(local_spec, commonJvmArgs=[*local_spec['commonJvmArgs'], *flags])
     with capture(args.capture if backend else None, session):
-        result = run_one(local, config, session, args.timeout, trace=True, cleanup_sandbox=False)
+        result = run_one(local_spec, config, session, args.timeout, trace=True, cleanup_sandbox=False,
+                         extra_jvm_args=flags)
     log = (session / 'client.log').read_text(encoding='utf-8', errors='replace')
     if backend and (f'backend={backend} driver validation=false' not in log or '[error]' in log
                     or 'Cannot register pipeline' in log or 'Cannot prepare pipeline' in log):
         raise RuntimeError(f'Incorrect backend or pipeline error in {session}')
-    if backend and source == 'sodium' and 'Sodium draw backend VK_INDIRECT' not in log:
-        raise RuntimeError(f'Unexpected Sodium backend in {session}')
-    if managed and source == 'vanilla' and 'Luciora WorldRenderer active' not in log:
+    if managed and 'Luciora WorldRenderer active' not in log:
         raise RuntimeError(f'Missing managed scene in {session}')
     if pipeline:
         evidence = pipeline_evidence(log, pipeline, config['improvedTransparency'])
         write_json(session / 'pipeline.json', evidence)
         print(f"{evidence['pipelines']} pipelines registered in {evidence['registerNs']/1e6:.3f} ms", flush=True)
-    if managed and (args.exclusive or (pipeline and source == 'vanilla')) and 'Terrain epoch L3=true veto=none' not in log:
+    if managed and (args.exclusive or pipeline) and 'Terrain epoch L3=true veto=none' not in log:
         raise RuntimeError(f'Missing L3 epoch in {session}')
     if args.jfr and not (session / 'frame.jfr').stat().st_size:
         raise RuntimeError(f'Missing JFR profile in {session}')
     if args.rebuild_only:
         burst = result['burst']
-        if managed and source == 'vanilla' and (args.exclusive or pipeline):
+        if managed and (args.exclusive or pipeline):
             if not burst['stageCount'] or not burst['stageBytes'] or burst['stageLiveBytes']:
                 raise RuntimeError(f'Incomplete L3 staging counters in {session}')
         print(f"rebuild {burst['rebuildWallMs']:.1f} ms  upload {burst['uploadMs']:.2f} ms  "
@@ -184,28 +185,22 @@ def measure(args, spec, preset, run, source, mode):
         sample = result[window]
         if backend and not sample['gpuBatchesMean']:
             raise RuntimeError(f'Missing {window} GPU timings in {session}')
-        if pipeline and source == 'vanilla' and not config['improvedTransparency']:
+        if pipeline and not config['improvedTransparency']:
             check_terrain(sample, True, layered=pipeline == 'vanilla')
             if not 0 < sample['translucentMdiMean'] <= sample['translucentRecordsMean'] or not sample['translucentIndicesMean']:
                 raise RuntimeError(f'Incomplete {window} translucent terrain coverage in {session}')
-        if backend and source == 'sodium':
-            check_terrain(sample, False, layered=True)
-            print(f"{window}  " + "  ".join(
-                f"{layer} {sample[layer + 'GpuNsMean']/1000:.1f} us "
-                f"{sample[layer + 'IndicesMean']:.0f} indices / {sample[layer + 'RecordsMean']:.1f} subdraws"
-                for layer in ('solid', 'cutout')), flush=True)
         if args.depth and not sample['depthGpuNsMean']:
             raise RuntimeError(f'Missing {window} depth timings in {session}')
         print(f"{window}  {sample['fps']:.1f} FPS  1% {sample['low1Fps']:.1f}  "
               f"CPU {sample['mainCpuNsMean']/1e6:.3f} ms  GPU {sample['gpuNsMean']/1e6:.3f} ms", flush=True)
-    if pipeline and source == 'vanilla' and not args.rebuild_only:
+    if pipeline and not args.rebuild_only:
         flight = terrain_flight(session / 'flight.csv')
         if flight:
             write_json(session / 'terrain-flight.json', flight)
     if args.jfr:
         with (session / 'jfr-samples.txt').open('wb') as samples:
             subprocess.run([spec['javaExecutable'], str(ROOT / 'tools/AuditSamples.java'), str(session / 'frame.jfr')],
-                           stdout=samples, check=True)
+                           env=java_env(), stdout=samples, check=True)
     if args.capture and backend:
         exporter = args.capture.with_name(args.capture.name.replace('capture', 'csvexport'))
         if exporter.is_file():
@@ -226,7 +221,7 @@ def main():
     parser.add_argument('--name', default=None,
                         help='Run slug or canonical YYYY-MM-DD-<audit|trace|abba>-<slug> under benchmarks/')
     parser.add_argument('--rounds', type=int, default=2)
-    parser.add_argument('--source', choices=SOURCES)
+    parser.add_argument('--source', choices=SOURCES, default='vanilla')
     parser.add_argument('--modes', nargs='+', choices=['reference', *[f'{m}-{b}' for m in ('m1', 'm2', 'vanilla', 'titan') for b in BACKENDS]],
                         default=['reference', *[f'm1-{b}' for b in BACKENDS]])
     parser.add_argument('--timeout', type=int, default=420)
@@ -251,14 +246,12 @@ def main():
         parser.error('Specify a valid run name under benchmarks and positive rounds')
     if args.depth and any(not m.startswith(('m2-', 'titan-')) for m in args.modes):
         parser.error('Depth runs require M2 or titan')
+    spec = validate_launch_spec(read_json(args.spec))
     root.mkdir(parents=True, exist_ok=True)
-    spec = read_json(args.spec)
     if args.exclusive:
-        if args.source != 'vanilla':
-            parser.error('Pure vanilla runs require --source vanilla')
         vanilla_modules(spec)
     digest = hashlib.sha256()
-    for role in ('luciora', 'lucioraHarness', 'sodium'):
+    for role in ('luciora', 'lucioraHarness'):
         for entry in spec['mods'][role]:
             path = Path(entry)
             for file in [path] if path.is_file() else sorted(path.rglob('*')):
@@ -283,7 +276,7 @@ def main():
         preset['rebuildOnly'] = True
     preset['nativeBuildId'] = manifest['components']['scene']['buildId']
     runs = []
-    for run, source, mode in matrix(args.rounds, [args.source] if args.source else SOURCES, args.modes):
+    for run, source, mode in matrix(args.rounds, [args.source], args.modes):
         if current_snapshot(stage_root) != stage:
             raise RuntimeError('Native stage changed during the benchmark')
         runs.append((source, mode, measure(args, spec, preset, run, source, mode)))

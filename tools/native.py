@@ -522,13 +522,38 @@ def package_mod(root, toolchain, input_jar, output_jar=None, stages=None):
     print(f'Native mod: {output_jar}')
 
 
+def _has_invalid_package_path(name):
+    if not name or '\\' in name or name.startswith('/'):
+        return True
+    parts = name.split('/')
+    return any(part in ('', '.', '..') for part in (parts[:-1] if name.endswith('/') else parts))
+
+
+def _is_harness_package_entry(name):
+    lower = name.lower()
+    return lower.startswith(('dev/luciora/harness/', 'luciora-harness.', 'luciora-harness-',
+                             'client-luciora-harness.', 'client-luciora-harness-'))
+
+
+def _is_allowed_package_entry(name, payload_paths):
+    if name in payload_paths or name in ('fabric.mod.json', 'LICENSE', 'META-INF/MANIFEST.MF', PACKAGE_HASHES):
+        return True
+    if name == 'luciora.accesswidener':
+        return True
+    if name.startswith(('dev/luciora/', 'assets/luciora/', 'data/luciora/')):
+        return True
+    return bool(re.fullmatch(r'(?:client-)?luciora[.-][^/]+\.json', name))
+
+
 def verify_package(path):
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         if len(names) != len(set(names)) or 'fabric.mod.json' not in names or PACKAGE_HASHES not in names:
             raise RuntimeError('Missing or duplicate mod JAR entries.')
-        if any(name.startswith(('net/caffeinemc/', 'assets/sodium/', 'sodium.')) or name.endswith('.jar') for name in names):
-            raise RuntimeError('Unexpected bundled optional mod or nested JAR.')
+        if any(_has_invalid_package_path(name) for name in names):
+            raise RuntimeError('Invalid mod JAR entry path.')
+        if any(name.lower().endswith('.jar') or name.lower().startswith('meta-inf/jars/') for name in names):
+            raise RuntimeError('Unexpected nested JAR in packaged mod.')
         fabric = archive.read('fabric.mod.json')
         mod = json.loads(fabric)
         client = 'dev.luciora.client.LucioraClientMod'
@@ -536,7 +561,7 @@ def verify_package(path):
                 or mod.get('environment') != 'client' or not isinstance(mod.get('version'), str) or not mod['version'].strip()
                 or not isinstance(mod.get('entrypoints'), dict) or mod['entrypoints'].get('client') != [client]
                 or client.replace('.', '/') + '.class' not in names
-                or any(name.startswith(('dev/luciora/harness/', 'luciora-harness.')) for name in names)):
+                or any(_is_harness_package_entry(name) for name in names)):
             raise RuntimeError('Expected the Luciora client mod without its development harness.')
         hashes = {'fabric.mod.json': hashlib.sha256(fabric).hexdigest()}
         platforms = {name.split('/')[1] for name in names if name.startswith('natives/') and name != 'natives/'}
@@ -576,6 +601,12 @@ def verify_package(path):
         } - payload_paths
         if unexpected:
             raise RuntimeError(f'Unlisted native payload: {sorted(unexpected)}')
+        foreign = sorted(
+            name for name in names
+            if not name.endswith('/') and not _is_allowed_package_entry(name, payload_paths)
+        )
+        if foreign:
+            raise RuntimeError(f'Unexpected third-party or foreign mod JAR entries: {foreign}')
     print(f'Package structure and hashes OK: {path.name}')
 
 

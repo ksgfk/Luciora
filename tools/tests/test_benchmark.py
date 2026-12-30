@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import csv
 from datetime import datetime
 import json
@@ -6,10 +7,13 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from benchmark import (MODES, OUTPUT, ROOT, SOURCES, aggregate, cleanup_game_sandbox, launch,
-                       matrix, mounted, normalize_run_name, options, report, summarize, window)
+import benchmark
+from benchmark import (JAVA_ENV_STRIP, MODES, OUTPUT, ROOT, SOURCES, aggregate, cleanup_game_sandbox,
+                       java_env, launch, matrix, mounted, normalize_run_name, options, report,
+                       run_one, summarize, window)
 from native import read_json
 from rhi_audit import check_terrain, pipeline_evidence, terrain_flight
 
@@ -61,24 +65,106 @@ class BenchmarkTest(unittest.TestCase):
         self.assertFalse(pipeline_evidence(titan.replace('0B observation', '0B LDR Tiled OIT'), 'titan', True)['linear'])
 
     def test_paired_order_and_classpath(self):
+        self.assertEqual(SOURCES, ('vanilla',))
         order = list(matrix(2))
-        self.assertEqual(len(order), 12)
-        self.assertEqual([pair[1:] for pair in order[:6]], [pair[1:] for pair in reversed(order[6:])])
-        spec = dict(javaExecutable='java', mainClass='Knot', baseClasspath=['mc'], commonJvmArgs=[],
+        self.assertEqual(len(order), 6)
+        self.assertEqual([pair[1:] for pair in order[:3]], [pair[1:] for pair in reversed(order[3:])])
+        spec = dict(javaExecutable='java', mainClass='Knot', baseClasspath=['mc'],
+                    commonJvmArgs=['--enable-native-access=ALL-UNNAMED', '-XX:StackShadowPages=32'],
                     commonSystemProperties={}, commonProgramArgs=[], nativeStageDirs={'Release': 'release'},
-                    mods={'luciora': ['production', 'resources'], 'lucioraHarness': ['harness'], 'sodium': ['sodium.jar']})
+                    mods={'luciora': ['production', 'resources'], 'lucioraHarness': ['harness']})
         for source in SOURCES:
             for mode in MODES:
                 args = launch(spec, dict(source=source, mode=mode, width=1920, height=1080), 'game', 'config')
                 paths = args[args.index('-cp') + 1].split(os.pathsep)
-                self.assertEqual('sodium.jar' in paths, source == 'sodium')
                 self.assertEqual('production' in paths, mode != 'reference')
                 self.assertIn('harness', paths)
+                self.assertIn('--enable-native-access=ALL-UNNAMED', args)
                 self.assertEqual('-Dluciora.native.dir=release' in args, mode == 'luciora-native')
                 self.assertIn('-Dluciora.harness.benchmark=config', args)
+        with_extra = launch(spec, dict(mode='luciora-native', width=1920, height=1080), 'game', 'config',
+                            extra_jvm_args=['-Dluciora.harness.timings=true'])
+        self.assertIn('-Dluciora.harness.timings=true', with_extra)
+        legacy_spec = dict(spec, mods={**spec['mods'], 'sodium': ['sodium.jar']})
+        args = launch(legacy_spec, dict(source='vanilla', mode='luciora-native', width=1920, height=1080), 'game', 'config')
+        self.assertNotIn('sodium.jar', args[args.index('-cp') + 1].split(os.pathsep))
+        for bad_source in ('sodium', None):
+            with self.subTest(bad_source=bad_source), self.assertRaises(ValueError):
+                launch(legacy_spec, dict(source=bad_source, mode='reference', width=1920, height=1080), 'game', 'config')
+        for bad_arg in ('-Dluciora.materialLut=gcd', '-Dluciora.materialLut',
+                        '-Dluciora.harness.sodium=true', '-Dluciora.rhi=d3d12',
+                        '@jvm-options.txt', '@@escaped-options.txt', '@'):
+            poisoned = dict(spec, commonJvmArgs=[*spec['commonJvmArgs'], bad_arg])
+            with self.subTest(bad_jvm_arg=bad_arg), self.assertRaises(ValueError):
+                launch(poisoned, dict(source='vanilla', mode='luciora-native', width=1920, height=1080), 'game', 'config')
+        with self.assertRaises(ValueError):
+            launch(dict(spec, mainClass='@evil.txt'),
+                   dict(source='vanilla', mode='luciora-native', width=1920, height=1080), 'game', 'config')
+        with self.assertRaises(ValueError):
+            launch(dict(spec, baseClasspath=['@evil.txt']),
+                   dict(source='vanilla', mode='luciora-native', width=1920, height=1080), 'game', 'config')
+        for bad_prop in ('luciora.materialLut', 'luciora.harness.sodium'):
+            poisoned = dict(spec, commonSystemProperties={bad_prop: 'true'})
+            with self.subTest(bad_prop=bad_prop), self.assertRaises(ValueError):
+                launch(poisoned, dict(source='vanilla', mode='luciora-native', width=1920, height=1080), 'game', 'config')
+        for retired_extra in ('-Dluciora.materialLut=gcd', '-Dluciora.harness.sodium=true',
+                              '-Dluciora.harness.sodium', '@extra-options.txt'):
+            with self.subTest(retired_extra=retired_extra), self.assertRaises(ValueError):
+                launch(spec, dict(source='vanilla', mode='luciora-native', width=1920, height=1080), 'game', 'config',
+                       extra_jvm_args=[retired_extra])
         spec['baseClasspath'].append('production')
         with self.assertRaises(ValueError):
             launch(spec, {}, 'game', 'config')
+
+    def test_java_env_strips_inherited_jvm_options(self):
+        poison = {key: f'poison-{key}' for key in JAVA_ENV_STRIP}
+        poison['LUCIORA_KEEP_ENV'] = 'preserved'
+        with patch.dict(os.environ, poison, clear=False):
+            cleaned = java_env()
+        for key in JAVA_ENV_STRIP:
+            self.assertNotIn(key, cleaned)
+        self.assertEqual(cleaned['LUCIORA_KEEP_ENV'], 'preserved')
+
+    def test_run_one_persists_normalized_vanilla_source_and_fails_fast(self):
+        spec = dict(javaExecutable='java', mainClass='Knot', baseClasspath=['mc'],
+                    commonJvmArgs=['--enable-native-access=ALL-UNNAMED'],
+                    commonSystemProperties={}, commonProgramArgs=[], nativeStageDirs={'Release': 'release'},
+                    mods={'luciora': ['production'], 'lucioraHarness': ['harness']})
+        preset = dict(save='world', mode='reference', width=1920, height=1080,
+                      distance=16, simulation=8, improvedTransparency=False)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run_dir = root / 'run-default-source'
+            launched = {}
+
+            def fake_sample(command, *_args, **_kwargs):
+                launched['command'] = command
+                return {'peakWorkingSetBytes': 1}
+
+            with (patch.object(benchmark, 'mounted', return_value=nullcontext()),
+                  patch.object(benchmark, 'sample', side_effect=fake_sample),
+                  patch.object(benchmark, 'summarize', return_value={'burst': {}, 'memory': {}})):
+                run_one(spec, preset, run_dir, 60, cleanup_sandbox=False)
+            self.assertNotIn('source', preset)
+            persisted = read_json(run_dir / 'config.json')
+            self.assertEqual(persisted['source'], 'vanilla')
+            self.assertEqual(persisted['mode'], 'reference')
+            self.assertIn(f'-Dluciora.harness.benchmark={run_dir / "config.json"}', launched['command'])
+
+            bad_source_dir = root / 'run-bad-source'
+            with self.assertRaises(ValueError):
+                run_one(spec, dict(preset, source='sodium'), bad_source_dir, 60)
+            self.assertFalse(bad_source_dir.exists())
+
+            for label, bad_jvm_args in (
+                ('retired-prop', ['--enable-native-access=ALL-UNNAMED', '-Dluciora.materialLut=gcd']),
+                ('arg-file', ['--enable-native-access=ALL-UNNAMED', '@jvm.args']),
+            ):
+                bad_spec = dict(spec, commonJvmArgs=bad_jvm_args)
+                bad_spec_dir = root / f'run-bad-spec-{label}'
+                with self.subTest(bad_spec=label), self.assertRaises(ValueError):
+                    run_one(bad_spec, preset, bad_spec_dir, 60)
+                self.assertFalse(bad_spec_dir.exists())
 
     def test_retired_timings_belong_to_window(self):
         names = ('frameNs,allocatedBytes,extractNs,submitNs,heaps,sections,faces,builds,'
@@ -186,15 +272,15 @@ class BenchmarkTest(unittest.TestCase):
             self.assertFalse(link.exists())
             self.assertEqual(data.read_bytes(), b'fixture')
 
-    def test_report_uses_same_source_baseline_and_keeps_missing_measurements_empty(self):
+    def test_report_uses_reference_baseline_and_keeps_missing_measurements_empty(self):
         def sample(source, mode, ms):
             return source, mode, {'burst': {'rebuildWallMs': ms}, 'memory': {},
                                   'steady': {'meanMs': ms, 'bytesFrame': 100 * ms}, 'flight': {}}
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            report(root, [sample('vanilla', 'reference', 1), sample('sodium', 'reference', 2),
-                          sample('sodium', 'luciora-java', 3), sample('sodium', 'luciora-java', 5)])
+            report(root, [sample('vanilla', 'reference', 2),
+                          sample('vanilla', 'luciora-java', 3), sample('vanilla', 'luciora-java', 5)])
             rows = read_json(root / 'summary.json')
             row = next(r for r in rows if r['phase'] == 'steady' and r['mode'] == 'luciora-java')
             self.assertEqual(row['meanMsDelta'], 2)
@@ -203,7 +289,7 @@ class BenchmarkTest(unittest.TestCase):
             self.assertNotIn('visibleHeaps', row)
             self.assertIn('—', (root / 'report.md').read_text(encoding='utf-8'))
             with (root / 'summary.csv').open(encoding='utf-8') as stream:
-                self.assertEqual(len(list(csv.DictReader(stream))), 12)
+                self.assertEqual(len(list(csv.DictReader(stream))), 8)
 
     def test_per_frame_tails_and_run_median(self):
         with tempfile.TemporaryDirectory() as directory:

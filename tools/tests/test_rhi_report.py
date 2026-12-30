@@ -14,8 +14,9 @@ class AuditTest(unittest.TestCase):
 
     def test_depth_gate_is_strict_and_requires_every_view_count(self):
         points = {k: [dict(depthCpuUs=75*k, depthGpuUs=220*k)] for k in (1, 2, 4)}
-        key = ('sodium', 'm2-vulkan', 'flight', False, 'abc')
+        key = ('vanilla', 'm2-vulkan', 'flight', False, 'abc')
         row, = slopes({key: points})
+        self.assertEqual(row['source'], 'vanilla')
         self.assertIs(row['profiled'], False)
         self.assertEqual(row['buildId'], 'abc')
         self.assertFalse(row['cpuUnder300us'])
