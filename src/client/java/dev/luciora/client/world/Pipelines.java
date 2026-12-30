@@ -13,23 +13,204 @@ import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.bridge.DrawWriter;
 import dev.luciora.client.terrain.TerrainGate;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
 import net.minecraft.client.renderer.pipeline.variant.TerrainRenderPipelineVariant;
+import net.minecraft.server.packs.resources.PreparableReloadListener;
 
 public final class Pipelines {
+    private static final int MAX_ABANDONED_SOURCES = 64;
     private static final Map<ShaderSource, ShaderOrigins> SOURCES = new IdentityHashMap<>();
+    private static final Map<ShaderSource, ReloadAttempt> PENDING_ATTEMPTS = new IdentityHashMap<>();
+    private static final List<WeakReference<ShaderSource>> ABANDONED_SOURCES = new ArrayList<>(4);
+    private static final Map<PreparableReloadListener.SharedState, CompletableFuture<Void>> RELOAD_SIGNALS = new WeakHashMap<>();
     private static final Map<RenderPipeline, Candidate> FACTORIES = new IdentityHashMap<>();
     private static final Set<RenderPipeline> REGISTERED = Collections.newSetFromMap(new WeakHashMap<>());
+
+    public static final class ReloadAttempt {
+        private static final int PENDING = 0;
+        private static final int APPLIED = 1;
+        private static final int ABANDONED = 2;
+
+        private final Consumer<ShaderSource> onAbandon;
+        // Guarded by Pipelines.class so state transitions and PENDING_ATTEMPTS updates are atomic;
+        // onAbandon is always invoked outside the monitor.
+        private int state = PENDING;
+        private ShaderSource source;
+        private boolean abandonNotified;
+        private Set<String> deferredTerrainVetoes;
+
+        ReloadAttempt(Consumer<ShaderSource> onAbandon) {
+            this.onAbandon = Objects.requireNonNull(onAbandon, "onAbandon");
+        }
+
+        public void bindSource(ShaderSource configs) {
+            if (configs == null) {
+                return;
+            }
+            boolean shouldAbandon = false;
+            synchronized (Pipelines.class) {
+                if (state == PENDING) {
+                    if (source != null && source != configs) {
+                        unregisterPendingAttemptLocked(source, this);
+                        deferredTerrainVetoes = null;
+                    }
+                    source = configs;
+                    PENDING_ATTEMPTS.put(configs, this);
+                } else if (state == ABANDONED) {
+                    unregisterPendingAttemptLocked(configs, this);
+                    deferredTerrainVetoes = null;
+                    if (activeSource != configs) {
+                        markAbandonedSource(configs);
+                    }
+                    if (!abandonNotified) {
+                        abandonNotified = true;
+                        shouldAbandon = true;
+                    }
+                } else {
+                    unregisterPendingAttemptLocked(configs, this);
+                }
+            }
+            if (shouldAbandon) {
+                onAbandon.accept(configs);
+            }
+        }
+
+        public void watchListenerFuture(CompletableFuture<?> future) {
+            if (future == null) {
+                return;
+            }
+            future.whenComplete((ignored, error) -> {
+                if (error != null) {
+                    fail();
+                }
+            });
+        }
+
+        void deferTerrainVetoLocked(String reason) {
+            if (state == PENDING && reason != null) {
+                if (deferredTerrainVetoes == null) {
+                    deferredTerrainVetoes = new LinkedHashSet<>();
+                }
+                deferredTerrainVetoes.add(reason);
+            }
+        }
+
+        void clearDeferredTerrainVetoesLocked() {
+            deferredTerrainVetoes = null;
+        }
+
+        List<String> markAppliedAndTakeVetoesLocked() {
+            if (state == PENDING) {
+                state = APPLIED;
+                if (source != null) {
+                    unregisterPendingAttemptLocked(source, this);
+                    source = null;
+                }
+                List<String> vetoes = deferredTerrainVetoes == null ? null : new ArrayList<>(deferredTerrainVetoes);
+                deferredTerrainVetoes = null;
+                return vetoes;
+            }
+            return null;
+        }
+
+        public void fail() {
+            ShaderSource abandoned = null;
+            synchronized (Pipelines.class) {
+                if (state == PENDING) {
+                    state = ABANDONED;
+                    ShaderSource bound = source;
+                    source = null;
+                    deferredTerrainVetoes = null;
+                    if (bound != null) {
+                        unregisterPendingAttemptLocked(bound, this);
+                        if (activeSource != bound) {
+                            markAbandonedSource(bound);
+                        }
+                        if (!abandonNotified) {
+                            abandonNotified = true;
+                            abandoned = bound;
+                        }
+                    }
+                }
+            }
+            if (abandoned != null) {
+                onAbandon.accept(abandoned);
+            }
+        }
+    }
+
+    public static synchronized CompletableFuture<Void> beginReload(PreparableReloadListener.SharedState sharedState) {
+        var signal = new CompletableFuture<Void>();
+        if (sharedState != null) {
+            RELOAD_SIGNALS.put(sharedState, signal);
+        }
+        return signal;
+    }
+
+    public static synchronized void endReload(PreparableReloadListener.SharedState sharedState) {
+        if (sharedState != null) {
+            RELOAD_SIGNALS.remove(sharedState);
+        }
+    }
+
+    public static ReloadAttempt startShaderReload(PreparableReloadListener.SharedState sharedState, Consumer<ShaderSource> onAbandon) {
+        var attempt = new ReloadAttempt(onAbandon);
+        CompletableFuture<Void> signal;
+        synchronized (Pipelines.class) {
+            signal = sharedState == null ? null : RELOAD_SIGNALS.get(sharedState);
+        }
+        if (signal != null) {
+            signal.whenComplete((ignored, error) -> {
+                if (error != null) {
+                    attempt.fail();
+                }
+            });
+        }
+        return attempt;
+    }
+
+    private static void unregisterPendingAttemptLocked(ShaderSource configs, ReloadAttempt attempt) {
+        if (PENDING_ATTEMPTS.get(configs) == attempt) {
+            PENDING_ATTEMPTS.remove(configs);
+        }
+    }
+
+    private static boolean isAbandonedSource(ShaderSource source) {
+        if (source == null) {
+            return false;
+        }
+        ABANDONED_SOURCES.removeIf(ref -> ref.get() == null);
+        for (int i = ABANDONED_SOURCES.size() - 1; i >= 0; --i) {
+            if (ABANDONED_SOURCES.get(i).get() == source) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void markAbandonedSource(ShaderSource source) {
+        if (source == null || isAbandonedSource(source)) {
+            return;
+        }
+        if (ABANDONED_SOURCES.size() >= MAX_ABANDONED_SOURCES) {
+            ABANDONED_SOURCES.removeFirst();
+        }
+        ABANDONED_SOURCES.add(new WeakReference<>(source));
+    }
 
     public static synchronized void register(RenderPipeline pipeline) {
         if (pipeline != null) {
@@ -109,6 +290,9 @@ public final class Pipelines {
     }
 
     public static synchronized boolean trusted(RenderPipeline pipeline, ShaderSource source) {
+        if (isAbandonedSource(source)) {
+            return false;
+        }
         String expected = TERRAIN.get(pipeline);
         boolean consumer = expected != null || pipeline.getVertexFormatBindings().stream().anyMatch(format -> format == DefaultVertexFormat.BLOCK || format == DefaultVertexFormat.CHUNK_DATA_INSTANCED) || BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()).stream().anyMatch(u -> u.name().equals("TerrainVertexBuffer") || u.name().equals("ChunkSection"));
         if (expected == null) {
@@ -120,7 +304,13 @@ public final class Pipelines {
             reason = "unknown factory, layout or raster state";
         }
         if (reason != null && consumer) {
-            TerrainGate.veto(pipeline.getLocation() + " " + reason);
+            String vetoReason = pipeline.getLocation() + " " + reason;
+            ReloadAttempt pending = source == null || source == activeSource ? null : PENDING_ATTEMPTS.get(source);
+            if (pending != null) {
+                pending.deferTerrainVetoLocked(vetoReason);
+            } else {
+                TerrainGate.veto(vetoReason);
+            }
         }
         return reason == null;
     }
@@ -184,19 +374,71 @@ public final class Pipelines {
         return true;
     }
 
-    public static synchronized void sources(ShaderSource config, ShaderOrigins origins) {
+    public static synchronized void registerSource(ShaderSource config, ShaderOrigins origins) {
+        if (config == null) {
+            return;
+        }
         if (origins == null) {
-            SOURCES.remove(config);
-            if (activeSource == config) {
-                activeSource = null;
+            removeSource(config);
+            return;
+        }
+        SOURCES.put(config, origins);
+    }
+
+    public static synchronized void activateSource(ShaderSource config) {
+        if (config == null) {
+            return;
+        }
+        ReloadAttempt attempt = PENDING_ATTEMPTS.remove(config);
+        List<String> deferredVetoes = attempt == null ? null : attempt.markAppliedAndTakeVetoesLocked();
+        ShaderOrigins origins = SOURCES.get(config);
+        if (origins == null) {
+            return;
+        }
+        if (deferredVetoes != null) {
+            for (String reason : deferredVetoes) {
+                TerrainGate.veto(reason);
             }
-        } else {
+        }
+        RIGID.clear();
+        latest = origins;
+        activeSource = config;
+        terrainVertex = origins.terrainEvidence("minecraft:shaders/core/terrain.vsh", true) == null;
+        terrainShader = terrainVertex && origins.terrainEvidence("minecraft:shaders/core/terrain.fsh", false) == null;
+    }
+
+    public static synchronized void abandonSource(ShaderSource config) {
+        if (config == null) {
+            return;
+        }
+        ReloadAttempt pending = PENDING_ATTEMPTS.remove(config);
+        if (pending != null) {
+            pending.clearDeferredTerrainVetoesLocked();
+        }
+        if (activeSource == config) {
+            return;
+        }
+        SOURCES.remove(config);
+        markAbandonedSource(config);
+    }
+
+    public static synchronized void removeSource(ShaderSource config) {
+        if (config == null) {
+            return;
+        }
+        ReloadAttempt pending = PENDING_ATTEMPTS.remove(config);
+        if (pending != null) {
+            pending.clearDeferredTerrainVetoesLocked();
+        }
+        SOURCES.remove(config);
+        if (activeSource == config) {
+            activeSource = null;
+            latest = null;
+            terrainVertex = false;
+            terrainShader = false;
             RIGID.clear();
-            latest = origins;
-            activeSource = config;
-            terrainVertex = origins.terrainEvidence("minecraft:shaders/core/terrain.vsh", true) == null;
-            terrainShader = terrainVertex && origins.terrainEvidence("minecraft:shaders/core/terrain.fsh", false) == null;
-            SOURCES.put(config, origins);
+        } else if (pending != null) {
+            markAbandonedSource(config);
         }
     }
 

@@ -1,5 +1,7 @@
 package dev.luciora.client.renderpearl;
 
+import com.google.common.util.concurrent.ExecutionError;
+import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
@@ -13,6 +15,9 @@ import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.client.SceneResources;
 import dev.luciora.client.WorldScene;
 import dev.luciora.client.renderpearl.CanvasPolicy.CanvasVetoReason;
+import dev.luciora.client.renderpearl.LucioraGpuDevice.CanvasPrewarmer;
+import dev.luciora.client.renderpearl.LucioraGpuDevice.CanvasPrewarmer.PrewarmScope;
+import dev.luciora.client.rhi.NativeProgram;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeTexture;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -21,13 +26,23 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
+import java.util.Objects;
+import java.util.concurrent.ExecutionException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import org.slf4j.LoggerFactory;
 
 final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.PipelineHandle {
+    interface LinearPipelineOps {
+        long registerMaterialPipeline(NativeProgram pack, String shader, String mode, String program, long mask, int[] words);
+
+        void destroyPipeline(long handle);
+    }
+
+    record CanvasDerivation(PrewarmScope scope, ShaderProgramCache.Artifact artifact, Throwable failure) {}
+
     final NativeRenderer owner;
+    private final LinearPipelineOps linearOps;
     final long handle;
     final long instancedHandle;
     final String instancedMode;
@@ -55,16 +70,23 @@ final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.Pipel
     private final CanvasVetoReason canvasVeto;
     private final LucioraPrograms.Preparation prepared;
     private final LucioraPipeline zeroBase;
-    private CompletableFuture<ShaderProgramCache.Artifact> derived;
+    private CanvasPrewarmer prewarmer;
+    private PrewarmScope prewarmScope;
+    private boolean prewarmDispatched;
+    private volatile boolean prewarmCancelled;
+    private volatile CanvasDerivation pendingCanvasDerivation;
     private final long[] linear = new long[2];
     private String canvasFailure;
+    private String instancedCanvasFailure;
+    private boolean lastLookupInstanced;
     private int recording;
     long lastRetainedTapeId;
-    private boolean closed;
+    private volatile boolean closed;
 
-    private LucioraPipeline(NativeRenderer owner, RenderPipeline pipeline, Layout layout, Consumer<LucioraPipeline> onClose) {
+    private LucioraPipeline(NativeRenderer owner, RenderPipeline pipeline, Layout layout, Consumer<LucioraPipeline> onClose, CanvasPrewarmer prewarmer, PrewarmScope prewarmScope) {
         var baseIndices = layout.indices;
         this.owner = owner;
+        this.linearOps = null;
         this.location = pipeline.getLocation().toString();
         this.canvasVeto = CanvasPolicy.evaluate(pipeline);
         this.prepared = layout.prepared;
@@ -130,7 +152,7 @@ final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.Pipel
             LucioraPipeline variant = null;
             if (layout.zeroBase != null) {
                 try {
-                    variant = new LucioraPipeline(owner, pipeline, layout.zeroBase, null);
+                    variant = new LucioraPipeline(owner, pipeline, layout.zeroBase, null, prewarmer, prewarmScope);
                 } catch (RuntimeException failure) {
                     LoggerFactory.getLogger("luciora").warn("Cannot register zero-base variant for {}", location, failure);
                 }
@@ -143,6 +165,63 @@ final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.Pipel
                 owner.destroyPipeline(primary);
             throw failure;
         }
+        attachCanvasPrewarmer(prewarmer, prewarmScope);
+    }
+
+    private LucioraPipeline(
+        RenderPipeline pipeline,
+        LucioraPrograms.Preparation prepared,
+        long handle,
+        long instancedHandle,
+        LucioraPipeline zeroBase,
+        LinearPipelineOps linearOps,
+        CanvasPrewarmer prewarmer,
+        PrewarmScope prewarmScope
+    ) {
+        this.owner = null;
+        this.linearOps = Objects.requireNonNull(linearOps, "linearOps");
+        this.handle = handle;
+        this.instancedHandle = instancedHandle;
+        var inst = prepared.instanced();
+        this.instancedMode = instancedHandle != 0L && inst != null ? inst.mode() : null;
+        this.instancedRoutes = instancedHandle != 0L && inst != null ? inst.routes() : List.of();
+        this.instancedUniformMap = new int[0];
+        this.pushBytes = pipeline.pushConstantSize();
+        this.vertexMask = 0;
+        this.routes = prepared.routes();
+        this.uniformCount = prepared.uniforms().size();
+        this.terrainLayer = 0;
+        this.skyRoute = -1;
+        this.cloudsRoute = -1;
+        this.cloudsDepthRoute = -1;
+        this.waterRoute = -1;
+        this.extendedColor = false;
+        this.atlasRoute = -1;
+        this.lightRoute = -1;
+        this.overlayRoute = -1;
+        this.alphaMode = 0;
+        this.alphaCutoff = 0.0F;
+        this.topology = pipeline.getPrimitiveTopology();
+        this.onClose = null;
+        this.location = pipeline.getLocation().toString();
+        this.uiBlend = false;
+        this.canvasVeto = CanvasPolicy.evaluate(pipeline);
+        this.prepared = Objects.requireNonNull(prepared, "prepared");
+        this.zeroBase = zeroBase;
+        attachCanvasPrewarmer(prewarmer, prewarmScope);
+    }
+
+    static LucioraPipeline createForTest(
+        RenderPipeline pipeline,
+        LucioraPrograms.Preparation prepared,
+        long handle,
+        long instancedHandle,
+        LucioraPipeline zeroBase,
+        LinearPipelineOps linearOps,
+        CanvasPrewarmer prewarmer,
+        PrewarmScope prewarmScope
+    ) {
+        return new LucioraPipeline(pipeline, prepared, handle, instancedHandle, zeroBase, linearOps, prewarmer, prewarmScope);
     }
 
     private static long registered;
@@ -191,9 +270,9 @@ final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.Pipel
         return new Layout(prepared, indices, slots, uniforms, remap, vertexMask, uiBlend, primary, resident, zeroBase);
     }
 
-    static FrontendRenderPipeline register(NativeRenderer owner, RenderPipeline pipeline, RenderPassLayout.Subpass subpass, Layout layout, BiConsumer<RenderPipeline, LucioraPipeline> onRegister, BiConsumer<RenderPipeline, LucioraPipeline> onRelease) {
+    static FrontendRenderPipeline register(NativeRenderer owner, RenderPipeline pipeline, RenderPassLayout.Subpass subpass, Layout layout, CanvasPrewarmer prewarmer, PrewarmScope prewarmScope, BiConsumer<RenderPipeline, LucioraPipeline> onRegister, BiConsumer<RenderPipeline, LucioraPipeline> onRelease) {
         long started = System.nanoTime();
-        var backend = new LucioraPipeline(owner, pipeline, layout, onRelease == null ? null : value -> onRelease.accept(pipeline, value));
+        var backend = new LucioraPipeline(owner, pipeline, layout, onRelease == null ? null : value -> onRelease.accept(pipeline, value), prewarmer, prewarmScope);
         if (onRegister != null)
             onRegister.accept(pipeline, backend);
         var compiled = new FrontendRenderPipeline(pipeline.getLocation().toString(), backend, layout.slots, layout.indices, layout.uniforms, pipeline.getColorTargetStates(), pipeline.getDepthStencilState() != null, pipeline.pushConstantSize(), subpass);
@@ -274,44 +353,184 @@ final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.Pipel
 
     @Override
     public String canvasFailure() {
-        return canvasFailure;
+        if (canvasFailure != null) {
+            return canvasFailure;
+        }
+        return (linear[0] != 0L || lastLookupInstanced) ? instancedCanvasFailure : null;
+    }
+
+    private void attachCanvasPrewarmer(CanvasPrewarmer scheduler, PrewarmScope scope) {
+        this.prewarmer = scheduler;
+        this.prewarmScope = scope;
+        if (scheduler == null || closed || prewarmCancelled || prepared.canvas() == null) {
+            return;
+        }
+        dispatchCanvasPrewarm(scheduler, scope);
+    }
+
+    private void dispatchCanvasPrewarm(CanvasPrewarmer scheduler, PrewarmScope scope) {
+        if (prewarmDispatched || closed || prewarmCancelled || prepared.canvas() == null) {
+            return;
+        }
+        prewarmDispatched = scheduler.submit(this, prepared.canvas(), scope);
+    }
+
+    void cancelCanvasPrewarm() {
+        prewarmCancelled = true;
+        pendingCanvasDerivation = null;
+        if (zeroBase != null) {
+            zeroBase.cancelCanvasPrewarm();
+        }
+    }
+
+    boolean isCanvasPrewarmCancelled() {
+        return closed || prewarmCancelled;
+    }
+
+    void publishCanvasDerivation(CanvasDerivation derivation) {
+        if (closed || prewarmCancelled) {
+            return;
+        }
+        pendingCanvasDerivation = derivation;
+    }
+
+    boolean installCanvasDerivation(CanvasDerivation derivation, CanvasPrewarmer source) {
+        if (derivation == null || closed || prewarmCancelled) {
+            return false;
+        }
+        if (source != null && source.isStale(derivation.scope())) {
+            clearPendingDerivation(derivation);
+            return false;
+        }
+        if (source != null && !source.canInstall(derivation.scope())) {
+            return false;
+        }
+        if (canvasFailure != null) {
+            return false;
+        }
+        if (derivation.failure() != null) {
+            canvasFailure = derivation.failure().toString();
+            clearPendingDerivation(derivation);
+            return false;
+        }
+        var artifact = derivation.artifact();
+        if (artifact == null) {
+            canvasFailure = "null canvas artifact";
+            clearPendingDerivation(derivation);
+            return false;
+        }
+        boolean registeredAny = false;
+        if (linear[0] == 0L) {
+            try {
+                linear[0] = registerLinearVariant(artifact, false);
+                registeredAny = linear[0] != 0L;
+            } catch (RuntimeException unsupported) {
+                canvasFailure = unwrapFailure(unsupported).toString();
+                clearPendingDerivation(derivation);
+                return false;
+            }
+        }
+        if (linear[1] == 0L && instancedHandle != 0L && prepared.instanced() != null && instancedCanvasFailure == null) {
+            if (artifact.companion() != null) {
+                try {
+                    linear[1] = registerLinearVariant(artifact, true);
+                    registeredAny |= linear[1] != 0L;
+                } catch (RuntimeException unsupported) {
+                    instancedCanvasFailure = unwrapFailure(unsupported).toString();
+                }
+            } else {
+                instancedCanvasFailure = "missing instanced canvas companion";
+            }
+        }
+        clearPendingDerivation(derivation);
+        return registeredAny;
+    }
+
+    private void clearPendingDerivation(CanvasDerivation derivation) {
+        if (pendingCanvasDerivation == derivation) {
+            pendingCanvasDerivation = null;
+        }
+    }
+
+    private long registerLinearVariant(ShaderProgramCache.Artifact artifact, boolean instanced) {
+        var program = instanced ? artifact.companion() : artifact.program();
+        if (program == null) {
+            throw new IllegalArgumentException(instanced ? "Missing instanced canvas companion program" : "Missing canvas program");
+        }
+        var instancedPrep = instanced ? prepared.instanced() : null;
+        if (instanced && instancedPrep == null) {
+            throw new IllegalArgumentException("Missing instanced pipeline preparation");
+        }
+        var pass = program.material();
+        var source = instanced ? instancedPrep.words() : prepared.words();
+        if (source.length < 18) {
+            throw new IllegalArgumentException("Invalid pipeline state words length " + source.length);
+        }
+        int[] words = Arrays.copyOf(source, source.length + 9);
+        words[8] = 2;
+        words[source.length - 9] = NativeTexture.Format.RGBA16F.ordinal();
+        words[source.length] = NativeTexture.Format.R8.ordinal();
+        words[source.length + 1] = 1;
+        if (linearOps != null) {
+            return linearOps.registerMaterialPipeline(artifact.pack(), pass.shader(), pass.mode(), program.program(), pass.mask(), words);
+        }
+        return owner.registerMaterialPipeline(artifact.pack(), pass.shader(), pass.mode(), program.program(), pass.mask(), words);
+    }
+
+    static Throwable unwrapFailure(Throwable unsupported) {
+        var cause = unsupported;
+        while (cause.getCause() != null && (cause instanceof ExecutionException
+            || cause instanceof UncheckedExecutionException
+            || cause instanceof ExecutionError
+            || cause instanceof RuntimeException)) {
+            cause = cause.getCause();
+        }
+        return cause;
     }
 
     @Override
     public long linear(boolean instanced) {
+        lastLookupInstanced = instanced;
         int slot = instanced ? 1 : 0;
-        if (linear[slot] != 0 || canvasFailure != null) {
+        if (linear[slot] != 0L) {
             return linear[slot];
+        }
+        if (canvasFailure != null || (instanced && instancedCanvasFailure != null)) {
+            return 0L;
+        }
+        if (closed || prewarmCancelled) {
+            return 0L;
+        }
+        if (instanced && (instancedHandle == 0L || prepared.instanced() == null)) {
+            instancedCanvasFailure = "missing instanced canvas companion";
+            return 0L;
         }
         if (prepared.canvas() == null) {
             canvasFailure = "unsupported blend or output layout";
-            return 0;
+            return 0L;
         }
-        if (derived == null) {
-            derived = CompletableFuture.supplyAsync(prepared.canvas());
-        }
-        if (!derived.isDone()) {
-            return 0;
-        }
-        try {
-            var artifact = derived.join();
-            var program = instanced ? artifact.companion() : artifact.program();
-            var pass = program.material();
-            var source = instanced ? prepared.instanced().words() : prepared.words();
-            int[] words = Arrays.copyOf(source, source.length + 9);
-            words[8] = 2;
-            words[source.length - 9] = NativeTexture.Format.RGBA16F.ordinal();
-            words[source.length] = NativeTexture.Format.R8.ordinal();
-            words[source.length + 1] = 1;
-            linear[slot] = owner.registerMaterialPipeline(artifact.pack(), pass.shader(), pass.mode(), program.program(), pass.mask(), words);
-            return linear[slot];
-        } catch (RuntimeException unsupported) {
-            var cause = unsupported;
-            while (cause.getCause() instanceof RuntimeException inner) {
-                cause = inner;
+        var ready = pendingCanvasDerivation;
+        if (ready != null) {
+            if (prewarmer != null && prewarmer.isStale(ready.scope())) {
+                pendingCanvasDerivation = null;
+            } else if (prewarmer == null || prewarmer.canInstall(ready.scope())) {
+                installCanvasDerivation(ready, prewarmer);
+                if (linear[slot] != 0L || canvasFailure != null || (instanced && instancedCanvasFailure != null)) {
+                    return linear[slot];
+                }
             }
-            canvasFailure = cause.toString();
-            return 0;
+        }
+        if (!prewarmDispatched && prewarmer != null && !prewarmer.isStale(prewarmScope)) {
+            dispatchCanvasPrewarm(prewarmer, prewarmScope);
+        }
+        return 0L;
+    }
+
+    private void destroyHandle(long id) {
+        if (linearOps != null) {
+            linearOps.destroyPipeline(id);
+        } else {
+            owner.destroyPipeline(id);
         }
     }
 
@@ -319,14 +538,19 @@ final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.Pipel
         if (zeroBase != null) {
             zeroBase.close();
         }
-        for (long variant : linear) {
-            if (variant != 0) {
-                owner.destroyPipeline(variant);
+        for (int i = 0; i < linear.length; ++i) {
+            long variant = linear[i];
+            if (variant != 0L) {
+                linear[i] = 0L;
+                destroyHandle(variant);
             }
         }
-        owner.destroyPipeline(handle);
-        if (instancedHandle != 0)
-            owner.destroyPipeline(instancedHandle);
+        if (handle != 0L) {
+            destroyHandle(handle);
+        }
+        if (instancedHandle != 0L) {
+            destroyHandle(instancedHandle);
+        }
     }
 
     @Override
@@ -338,6 +562,7 @@ final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.Pipel
         if (closed)
             return;
         closed = true;
+        cancelCanvasPrewarm();
         if (onClose != null)
             onClose.accept(this);
         if (recording == 0)

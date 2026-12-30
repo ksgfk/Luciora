@@ -31,6 +31,8 @@ import dev.luciora.bridge.Capabilities;
 import dev.luciora.client.WorldScene;
 import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.config.PipelineConfigs;
+import dev.luciora.client.renderpearl.CommandTape.MidWorldSubmitTrigger;
+import dev.luciora.client.renderpearl.LucioraPipeline.CanvasDerivation;
 import dev.luciora.client.rhi.NativeBuffer;
 import dev.luciora.client.rhi.NativeEnvironment;
 import dev.luciora.client.rhi.NativeRenderer;
@@ -39,20 +41,721 @@ import dev.luciora.diagnostics.ExtractionProfile;
 import dev.luciora.diagnostics.SurfaceMaterial;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalDouble;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
 import org.slf4j.LoggerFactory;
 
 public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
+    /**
+     * Device-owned bounded daemon executor for non-blocking 0A canvas SPIR-V prewarm.
+     * Isolated from Minecraft chunk workers; stale reload generations are discarded without join().
+     */
+    static final class CanvasPrewarmer implements AutoCloseable {
+        static final int DEFAULT_MAX_QUEUE_CAPACITY = 512;
+        static final String THREAD_NAME_PREFIX = "luciora-canvas-prewarm-";
+
+        static final class PrewarmScope {
+            private final long generation;
+            private final AtomicBoolean retired = new AtomicBoolean();
+            private final AtomicBoolean installReady;
+
+            PrewarmScope(long generation, boolean installReady) {
+                this.generation = generation;
+                this.installReady = new AtomicBoolean(installReady);
+            }
+
+            long generation() {
+                return generation;
+            }
+
+            boolean isRetired() {
+                return retired.get();
+            }
+
+            boolean isInstallReady() {
+                return installReady.get();
+            }
+
+            void markInstallReady() {
+                installReady.set(true);
+            }
+
+            boolean retire() {
+                return retired.compareAndSet(false, true);
+            }
+        }
+
+        private static final class CompletedDerivation {
+            final LucioraPipeline pipeline;
+            final CanvasDerivation derivation;
+            private final AtomicBoolean claimed = new AtomicBoolean();
+
+            CompletedDerivation(LucioraPipeline pipeline, CanvasDerivation derivation) {
+                this.pipeline = pipeline;
+                this.derivation = derivation;
+            }
+
+            boolean claim() {
+                return claimed.compareAndSet(false, true);
+            }
+        }
+
+        private static final class SourceEntry {
+            final WeakReference<ShaderSource> source;
+            final PrewarmScope scope;
+
+            SourceEntry(ShaderSource source, PrewarmScope scope) {
+                this.source = new WeakReference<>(source);
+                this.scope = scope;
+            }
+        }
+
+        private final class PrewarmTask implements Runnable {
+            final LucioraPipeline pipeline;
+            final Supplier<ShaderProgramCache.Artifact> supplier;
+            final PrewarmScope scope;
+
+            PrewarmTask(LucioraPipeline pipeline, Supplier<ShaderProgramCache.Artifact> supplier, PrewarmScope scope) {
+                this.pipeline = pipeline;
+                this.supplier = supplier;
+                this.scope = scope;
+            }
+
+            @Override
+            public void run() {
+                runPrewarmTask(this);
+            }
+        }
+
+        private final ThreadPoolExecutor executor;
+        private final int maxRetryCapacity;
+        private final AtomicLong generation = new AtomicLong(1L);
+        private volatile PrewarmScope globalScope = new PrewarmScope(1L, true);
+        private final ConcurrentLinkedQueue<CompletedDerivation> completed = new ConcurrentLinkedQueue<>();
+        private final ArrayList<SourceEntry> sourceScopes = new ArrayList<>(4);
+        private PrewarmScope activeReloadScope;
+        private final Object deferredLock = new Object();
+        private final ArrayDeque<CompletedDerivation> deferredInstall = new ArrayDeque<>();
+        private final Object retryLock = new Object();
+        private final ArrayDeque<PrewarmTask> retryQueue;
+        private final AtomicBoolean closed = new AtomicBoolean();
+        private final AtomicLong submittedCount = new AtomicLong();
+        private final AtomicLong completedCount = new AtomicLong();
+        private final AtomicLong discardedCount = new AtomicLong();
+        private final AtomicLong rejectedCount = new AtomicLong();
+        private long registeredCount;
+
+        CanvasPrewarmer() {
+            this(defaultThreadCount(), DEFAULT_MAX_QUEUE_CAPACITY);
+        }
+
+        CanvasPrewarmer(int maxThreads, int queueCapacity) {
+            if (maxThreads < 1 || queueCapacity < 1) {
+                throw new IllegalArgumentException("Invalid canvas prewarmer bounds");
+            }
+            this.maxRetryCapacity = queueCapacity;
+            this.retryQueue = new ArrayDeque<>(Math.min(queueCapacity, 64));
+            this.executor = createBoundedExecutor(maxThreads, queueCapacity);
+        }
+
+        private static int defaultThreadCount() {
+            return Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 1, 2);
+        }
+
+        private static ThreadPoolExecutor createBoundedExecutor(int maxThreads, int queueCapacity) {
+            var threadIds = new AtomicInteger();
+            var pool = new ThreadPoolExecutor(
+                maxThreads,
+                maxThreads,
+                30L,
+                TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(queueCapacity),
+                runnable -> {
+                    var thread = new Thread(runnable, THREAD_NAME_PREFIX + threadIds.incrementAndGet());
+                    thread.setDaemon(true);
+                    thread.setPriority(Math.max(Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 1));
+                    return thread;
+                },
+                new ThreadPoolExecutor.AbortPolicy()
+            );
+            pool.allowCoreThreadTimeOut(true);
+            return pool;
+        }
+
+        long currentGeneration() {
+            return generation.get();
+        }
+
+        PrewarmScope currentScope() {
+            return globalScope;
+        }
+
+        boolean isStale(PrewarmScope scope) {
+            return closed.get() || scope == null || scope.isRetired() || scope.generation() != generation.get();
+        }
+
+        boolean canInstall(PrewarmScope scope) {
+            return !isStale(scope) && scope.isInstallReady();
+        }
+
+        boolean isClosed() {
+            return closed.get();
+        }
+
+        boolean isShutdown() {
+            return executor.isShutdown();
+        }
+
+        private static PrewarmScope retiredScope(long generationValue) {
+            var scope = new PrewarmScope(generationValue, false);
+            scope.retire();
+            return scope;
+        }
+
+        private SourceEntry findOrCreateSourceEntry(ShaderSource source, boolean reloadManaged) {
+            sourceScopes.removeIf(entry -> entry.source.get() == null);
+            long activeGeneration = generation.get();
+            for (int i = sourceScopes.size() - 1; i >= 0; --i) {
+                var entry = sourceScopes.get(i);
+                if (entry.source.get() == source) {
+                    if (!entry.scope.isRetired() && entry.scope.generation() != activeGeneration) {
+                        var refreshed = new SourceEntry(
+                            source,
+                            new PrewarmScope(activeGeneration, entry.scope.isInstallReady()));
+                        if (activeReloadScope == entry.scope) {
+                            activeReloadScope = refreshed.scope;
+                        }
+                        sourceScopes.set(i, refreshed);
+                        return refreshed;
+                    }
+                    return entry;
+                }
+            }
+            var created = new SourceEntry(source, new PrewarmScope(activeGeneration, !reloadManaged));
+            sourceScopes.add(created);
+            trimRetiredSourceEntries();
+            return created;
+        }
+
+        private void trimRetiredSourceEntries() {
+            if (sourceScopes.size() <= 64) {
+                return;
+            }
+            sourceScopes.removeIf(entry -> entry.source.get() == null || entry.scope.isRetired());
+        }
+
+        synchronized PrewarmScope scopeFor(ShaderSource source) {
+            if (closed.get()) {
+                return retiredScope(generation.get());
+            }
+            if (source == null) {
+                return globalScope;
+            }
+            return findOrCreateSourceEntry(source, false).scope;
+        }
+
+        synchronized PrewarmScope registerReloadSource(ShaderSource source) {
+            if (closed.get()) {
+                return retiredScope(generation.get());
+            }
+            if (source == null) {
+                return globalScope;
+            }
+            return findOrCreateSourceEntry(source, true).scope;
+        }
+
+        synchronized void retireSource(ShaderSource source) {
+            if (source == null) {
+                return;
+            }
+            sourceScopes.removeIf(entry -> entry.source.get() == null);
+            boolean found = false;
+            for (int i = sourceScopes.size() - 1; i >= 0; --i) {
+                var entry = sourceScopes.get(i);
+                if (entry.source.get() == source) {
+                    entry.scope.retire();
+                    if (activeReloadScope == entry.scope) {
+                        activeReloadScope = null;
+                    }
+                    found = true;
+                    break;
+                }
+            }
+            if (!found && !closed.get()) {
+                sourceScopes.add(new SourceEntry(source, retiredScope(generation.get())));
+                trimRetiredSourceEntries();
+            }
+            purgeStaleWork();
+        }
+
+        synchronized void onReloadApplied(ShaderSource activeSource) {
+            if (closed.get()) {
+                return;
+            }
+            sourceScopes.removeIf(entry -> entry.source.get() == null);
+            PrewarmScope appliedScope = null;
+            if (activeSource != null) {
+                var entry = findOrCreateSourceEntry(activeSource, true);
+                if (!entry.scope.isRetired()) {
+                    appliedScope = entry.scope;
+                }
+            }
+            if (activeReloadScope != null && activeReloadScope != appliedScope) {
+                activeReloadScope.retire();
+            }
+            if (appliedScope != null) {
+                activeReloadScope = appliedScope;
+                synchronized (deferredLock) {
+                    appliedScope.markInstallReady();
+                    promoteDeferredInstallLocked(appliedScope);
+                }
+            } else {
+                activeReloadScope = null;
+            }
+            purgeStaleWork();
+        }
+
+        synchronized long bumpGeneration() {
+            if (closed.get()) {
+                return generation.get();
+            }
+            long next = generation.incrementAndGet();
+            globalScope = new PrewarmScope(next, true);
+            purgeStaleWork();
+            return next;
+        }
+
+        boolean submit(LucioraPipeline pipeline, Supplier<ShaderProgramCache.Artifact> supplier, PrewarmScope scope) {
+            if (pipeline == null || supplier == null || isStale(scope) || pipeline.isCanvasPrewarmCancelled()) {
+                discardedCount.incrementAndGet();
+                return false;
+            }
+            var task = new PrewarmTask(pipeline, supplier, scope);
+            try {
+                executor.execute(task);
+                submittedCount.incrementAndGet();
+                return true;
+            } catch (RejectedExecutionException rejected) {
+                if (closed.get() || isStale(scope) || pipeline.isCanvasPrewarmCancelled()) {
+                    discardedCount.incrementAndGet();
+                    return false;
+                }
+                rejectedCount.incrementAndGet();
+                return enqueueRetry(task);
+            }
+        }
+
+        private boolean enqueueRetry(PrewarmTask task) {
+            synchronized (retryLock) {
+                pruneRetryQueueLocked();
+                if (closed.get() || isStale(task.scope) || task.pipeline.isCanvasPrewarmCancelled()) {
+                    discardedCount.incrementAndGet();
+                    return false;
+                }
+                if (retryQueue.size() >= maxRetryCapacity) {
+                    return false;
+                }
+                retryQueue.addLast(task);
+                return true;
+            }
+        }
+
+        private void pruneRetryQueueLocked() {
+            retryQueue.removeIf(task -> {
+                if (isStale(task.scope) || task.pipeline.isCanvasPrewarmCancelled()) {
+                    discardedCount.incrementAndGet();
+                    return true;
+                }
+                return false;
+            });
+        }
+
+        private void flushRetryQueue() {
+            synchronized (retryLock) {
+                while (!retryQueue.isEmpty() && !closed.get()) {
+                    PrewarmTask task = retryQueue.peekFirst();
+                    if (isStale(task.scope) || task.pipeline.isCanvasPrewarmCancelled()) {
+                        retryQueue.removeFirst();
+                        discardedCount.incrementAndGet();
+                        continue;
+                    }
+                    try {
+                        executor.execute(task);
+                        retryQueue.removeFirst();
+                        submittedCount.incrementAndGet();
+                    } catch (RejectedExecutionException stillFull) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        private static boolean isFatalJvmError(Throwable error) {
+            return error instanceof VirtualMachineError
+                || error instanceof LinkageError;
+        }
+
+        private void runPrewarmTask(PrewarmTask task) {
+            var pipeline = task.pipeline;
+            var scope = task.scope;
+            if (isStale(scope) || pipeline.isCanvasPrewarmCancelled()) {
+                discardedCount.incrementAndGet();
+                return;
+            }
+            ShaderProgramCache.Artifact artifact = null;
+            Throwable failure = null;
+            Error fatalError = null;
+            try {
+                artifact = task.supplier.get();
+            } catch (RuntimeException ex) {
+                failure = LucioraPipeline.unwrapFailure(ex);
+            } catch (Error error) {
+                LoggerFactory.getLogger("luciora").error("Canvas prewarm worker failed for {}", pipeline.location, error);
+                Throwable unwrapped = LucioraPipeline.unwrapFailure(error);
+                failure = unwrapped;
+                if (isFatalJvmError(error) || isFatalJvmError(unwrapped)) {
+                    fatalError = error;
+                }
+            }
+            if (fatalError != null) {
+                try {
+                    publishPrewarmResult(pipeline, scope, null, failure);
+                } catch (Throwable suppressed) {
+                    fatalError.addSuppressed(suppressed);
+                }
+                throw fatalError;
+            }
+            publishPrewarmResult(pipeline, scope, artifact, failure);
+        }
+
+        private void publishPrewarmResult(LucioraPipeline pipeline, PrewarmScope scope, ShaderProgramCache.Artifact artifact, Throwable failure) {
+            if (isStale(scope) || pipeline.isCanvasPrewarmCancelled()) {
+                discardedCount.incrementAndGet();
+                return;
+            }
+            var derivation = new CanvasDerivation(scope, artifact, failure);
+            pipeline.publishCanvasDerivation(derivation);
+            completed.add(new CompletedDerivation(pipeline, derivation));
+            completedCount.incrementAndGet();
+            if (isStale(scope) || pipeline.isCanvasPrewarmCancelled()) {
+                purgeStaleCompleted();
+            }
+        }
+
+        int drainCompleted(BooleanSupplier rendererReady) {
+            if (closed.get() || (rendererReady != null && !rendererReady.getAsBoolean())) {
+                purgeAllCompleted();
+                purgeAllDeferredInstall();
+                purgeAllRetry();
+                return 0;
+            }
+            int registered = 0;
+            CompletedDerivation entry;
+            while ((entry = completed.poll()) != null) {
+                if (closed.get() || (rendererReady != null && !rendererReady.getAsBoolean())) {
+                    if (entry.claim()) {
+                        discardedCount.incrementAndGet();
+                    }
+                    purgeAllCompleted();
+                    purgeAllDeferredInstall();
+                    purgeAllRetry();
+                    break;
+                }
+                var scope = entry.derivation.scope();
+                if (isStale(scope) || entry.pipeline.isCanvasPrewarmCancelled()) {
+                    if (entry.claim()) {
+                        discardedCount.incrementAndGet();
+                    }
+                    continue;
+                }
+                if (!scope.isInstallReady()) {
+                    boolean parked = false;
+                    synchronized (deferredLock) {
+                        if (!closed.get() && !isStale(scope) && !entry.pipeline.isCanvasPrewarmCancelled() && !scope.isInstallReady()) {
+                            deferredInstall.addLast(entry);
+                            parked = true;
+                        }
+                    }
+                    if (parked) {
+                        continue;
+                    }
+                    if (closed.get() || isStale(scope) || entry.pipeline.isCanvasPrewarmCancelled()) {
+                        if (entry.claim()) {
+                            discardedCount.incrementAndGet();
+                        }
+                        continue;
+                    }
+                }
+                if (!entry.claim()) {
+                    continue;
+                }
+                if (entry.pipeline.installCanvasDerivation(entry.derivation, this)) {
+                    registered++;
+                }
+            }
+            registeredCount += registered;
+            flushRetryQueue();
+            return registered;
+        }
+
+        private void promoteDeferredInstallLocked(PrewarmScope targetScope) {
+            int count = deferredInstall.size();
+            for (int i = 0; i < count; ++i) {
+                CompletedDerivation entry = deferredInstall.removeFirst();
+                var scope = entry.derivation.scope();
+                if (isStale(scope) || entry.pipeline.isCanvasPrewarmCancelled()) {
+                    if (entry.claim()) {
+                        discardedCount.incrementAndGet();
+                    }
+                } else if (scope == targetScope) {
+                    completed.add(entry);
+                } else {
+                    deferredInstall.addLast(entry);
+                }
+            }
+        }
+
+        private void purgeStaleWork() {
+            executor.getQueue().removeIf(runnable -> {
+                if (runnable instanceof PrewarmTask task && (isStale(task.scope) || task.pipeline.isCanvasPrewarmCancelled())) {
+                    discardedCount.incrementAndGet();
+                    return true;
+                }
+                return false;
+            });
+            synchronized (retryLock) {
+                pruneRetryQueueLocked();
+            }
+            purgeStaleCompleted();
+            purgeStaleDeferredInstall();
+            flushRetryQueue();
+        }
+
+        private void purgeStaleCompleted() {
+            completed.removeIf(entry -> {
+                if (isStale(entry.derivation.scope()) || entry.pipeline.isCanvasPrewarmCancelled()) {
+                    if (entry.claim()) {
+                        discardedCount.incrementAndGet();
+                    }
+                    return true;
+                }
+                return false;
+            });
+        }
+
+        private void purgeStaleDeferredInstall() {
+            synchronized (deferredLock) {
+                deferredInstall.removeIf(entry -> {
+                    if (isStale(entry.derivation.scope()) || entry.pipeline.isCanvasPrewarmCancelled()) {
+                        if (entry.claim()) {
+                            discardedCount.incrementAndGet();
+                        }
+                        return true;
+                    }
+                    return false;
+                });
+            }
+        }
+
+        private void purgeAllCompleted() {
+            CompletedDerivation entry;
+            while ((entry = completed.poll()) != null) {
+                if (entry.claim()) {
+                    discardedCount.incrementAndGet();
+                }
+            }
+        }
+
+        private void purgeAllDeferredInstall() {
+            synchronized (deferredLock) {
+                while (!deferredInstall.isEmpty()) {
+                    if (deferredInstall.removeFirst().claim()) {
+                        discardedCount.incrementAndGet();
+                    }
+                }
+            }
+        }
+
+        private void purgeAllRetry() {
+            synchronized (retryLock) {
+                if (!retryQueue.isEmpty()) {
+                    discardedCount.addAndGet(retryQueue.size());
+                    retryQueue.clear();
+                }
+            }
+        }
+
+        long submittedCount() {
+            return submittedCount.get();
+        }
+
+        long completedCount() {
+            return completedCount.get();
+        }
+
+        long discardedCount() {
+            return discardedCount.get();
+        }
+
+        long rejectedCount() {
+            return rejectedCount.get();
+        }
+
+        long registeredCount() {
+            return registeredCount;
+        }
+
+        int pendingCompletedCount() {
+            return completed.size();
+        }
+
+        int pendingDeferredInstallCount() {
+            synchronized (deferredLock) {
+                return deferredInstall.size();
+            }
+        }
+
+        int pendingRetryCount() {
+            synchronized (retryLock) {
+                return retryQueue.size();
+            }
+        }
+
+        @Override
+        public void close() {
+            if (!closed.compareAndSet(false, true)) {
+                return;
+            }
+            long next = generation.incrementAndGet();
+            globalScope = retiredScope(next);
+            synchronized (this) {
+                if (activeReloadScope != null) {
+                    activeReloadScope.retire();
+                    activeReloadScope = null;
+                }
+                for (int i = 0; i < sourceScopes.size(); ++i) {
+                    sourceScopes.get(i).scope.retire();
+                }
+                sourceScopes.clear();
+            }
+            List<Runnable> dropped = executor.shutdownNow();
+            if (!dropped.isEmpty()) {
+                discardedCount.addAndGet(dropped.size());
+            }
+            purgeAllRetry();
+            purgeAllDeferredInstall();
+            purgeAllCompleted();
+        }
+    }
+
+    /**
+     * Governs phase transitions, explicit mid-world submit provenance, and safe internal staging deferral.
+     */
+    static final class SubmitGovernance {
+        private final Supplier<CommandTape> currentTape;
+        private final BooleanSupplier inRenderPass;
+        private final IntConsumer recordPhase;
+        private final Runnable submitBatch;
+        private final Runnable drainPrewarms;
+        private Phase currentPhase = Phase.PRE_WORLD;
+        private boolean deferredStagingFlush;
+
+        SubmitGovernance(
+            Supplier<CommandTape> currentTape,
+            BooleanSupplier inRenderPass,
+            IntConsumer recordPhase,
+            Runnable submitBatch,
+            Runnable drainPrewarms
+        ) {
+            this.currentTape = Objects.requireNonNull(currentTape, "currentTape");
+            this.inRenderPass = Objects.requireNonNull(inRenderPass, "inRenderPass");
+            this.recordPhase = Objects.requireNonNull(recordPhase, "recordPhase");
+            this.submitBatch = Objects.requireNonNull(submitBatch, "submitBatch");
+            this.drainPrewarms = Objects.requireNonNull(drainPrewarms, "drainPrewarms");
+        }
+
+        Phase currentPhase() {
+            return currentPhase;
+        }
+
+        boolean hasDeferredStagingFlush() {
+            return deferredStagingFlush;
+        }
+
+        void phase(Phase phase) {
+            Objects.requireNonNull(phase, "phase");
+            drainPrewarms.run();
+            currentPhase = phase;
+            recordPhase.accept(phase.ordinal());
+            if (phase != Phase.WORLD && deferredStagingFlush && !inRenderPass.getAsBoolean()) {
+                deferredStagingFlush = false;
+                submitBatch.run();
+            }
+        }
+
+        boolean requestInternalStagingFlush(String detail) {
+            if (inRenderPass.getAsBoolean()) {
+                throw new IllegalStateException("Close the render pass before submission");
+            }
+            if (currentPhase == Phase.WORLD) {
+                if (currentTape.get().tryDeferStagingFlush(detail)) {
+                    deferredStagingFlush = true;
+                    return true;
+                }
+                currentTape.get().tagPendingMidWorldSubmit(MidWorldSubmitTrigger.BUFFER_STAGING_GROWTH, detail);
+            }
+            submitBatch.run();
+            return false;
+        }
+
+        void submitExternalFlush(String detail) {
+            if (inRenderPass.getAsBoolean()) {
+                throw new IllegalStateException("Close the render pass before submission");
+            }
+            if (currentPhase == Phase.WORLD) {
+                currentTape.get().tagPendingMidWorldSubmit(MidWorldSubmitTrigger.EXTERNAL_FLUSH, detail);
+            }
+            submitBatch.run();
+        }
+
+        void onEncoderSubmit(Runnable rawSubmit) {
+            if (inRenderPass.getAsBoolean()) {
+                throw new IllegalStateException("Close the render pass before submission");
+            }
+            deferredStagingFlush = false;
+            rawSubmit.run();
+            if (currentPhase != Phase.WORLD) {
+                drainPrewarms.run();
+            }
+        }
+
+        void reset() {
+            deferredStagingFlush = false;
+        }
+    }
+
     private final LucioraGpuDeviceBackend backend;
     private final FrontendGpuDevice frontend;
     private final LucioraPrograms programs;
@@ -63,9 +766,15 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     private boolean warnedTransparencyChange;
     private PipelineConfigs pipelineConfigs;
     private final Map<String, String> activePipelineConfigs = new HashMap<>();
+    private final CanvasPrewarmer canvasPrewarmer = new CanvasPrewarmer();
+    private final SubmitGovernance submitGovernance;
+
+    private void submitExternalFlush(String detail) {
+        submitGovernance.submitExternalFlush(detail);
+    }
 
     public void reloadPipelineConfigs() throws IOException {
-        encoder.submit();
+        submitExternalFlush("pipeline config reload");
         PipelineConfigs reloaded = PipelineConfigs.loadStrict(gameDirectory);
         String active = backend.renderer.worldPipeline();
         String json = reloaded.jsonFor(active);
@@ -90,7 +799,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     }
 
     public boolean configureWorldPipeline(String id, String patchJson, boolean merge) {
-        encoder.submit();
+        submitExternalFlush("pipeline config update");
         String payload = patchJson;
         if (merge) {
             String base = activePipelineConfigs.getOrDefault(id, pipelineConfigs.jsonFor(id));
@@ -113,7 +822,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     }
 
     public void saveWorldPipelineConfig(String id, String json) throws IOException {
-        encoder.submit();
+        submitExternalFlush("pipeline config save");
         if (!backend.renderer.tryConfigureWorldRenderer(id, json)) {
             throw new IllegalArgumentException("Pipeline " + id + " rejected configuration");
         }
@@ -195,6 +904,29 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         return programs.prewarm(pipeline, source, trusted, zeroBase);
     }
 
+    public void registerReloadShaderSource(ShaderSource source) {
+        canvasPrewarmer.registerReloadSource(source);
+    }
+
+    public void onShaderReloadApplied(ShaderSource activeSource) {
+        canvasPrewarmer.onReloadApplied(activeSource);
+    }
+
+    public void retireShaderSource(ShaderSource source) {
+        canvasPrewarmer.retireSource(source);
+    }
+
+    public int drainCanvasPrewarms() {
+        if (!backend.renderer.linearCanvas()) {
+            return 0;
+        }
+        return canvasPrewarmer.drainCompleted(() -> !backend.renderer.isClosed() && !backend.renderer.isPoisoned());
+    }
+
+    public long invalidateCanvasPrewarms() {
+        return canvasPrewarmer.bumpGeneration();
+    }
+
     public void canvas(GpuTexture color, GpuTexture depth, GpuBufferSlice projection, float[] matrices, boolean tiled) {
         canvas(color, depth, projection, matrices, tiled, null);
     }
@@ -265,7 +997,17 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     public enum Phase {PRE_WORLD, WORLD, POST_WORLD}
 
     public void phase(Phase phase) {
-        backend.encoder.phase(phase.ordinal());
+        submitGovernance.phase(phase);
+    }
+
+    /**
+     * Defers an avoidable internal staging flush to the next non-world frame boundary when safe;
+     * otherwise submits immediately with BUFFER_STAGING_GROWTH attribution and atomic fallback.
+     *
+     * @return {@code true} if deferred to the frame boundary, {@code false} if submitted immediately.
+     */
+    public boolean requestInternalStagingFlush(String detail) {
+        return submitGovernance.requestInternalStagingFlush(detail);
     }
 
     public CommandTape currentBatch() {
@@ -387,11 +1129,16 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
 
             @Override
             public void submit() {
-                if (isInRenderPass())
-                    throw new IllegalStateException("Close the render pass before submission");
-                super.submit();
+                submitGovernance.onEncoderSubmit(super::submit);
             }
         };
+        submitGovernance = new SubmitGovernance(
+            this::currentBatch,
+            encoder::isInRenderPass,
+            backend.encoder::phase,
+            encoder::submit,
+            this::drainCanvasPrewarms
+        );
     }
 
     @Override
@@ -526,6 +1273,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
             LoggerFactory.getLogger("luciora").warn("Wireframe pipeline unavailable on this device: {}", pipeline.getLocation());
             return CompletableFuture.completedFuture(CompiledRenderPipeline.Pending.NULL);
         }
+        var prewarmScope = canvasPrewarmer.scopeFor(source);
         return CompletableFuture.supplyAsync(() -> {
             try {
                 int pushBytes = pipeline.pushConstantSize();
@@ -547,7 +1295,8 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
                 return () -> {
                     backend.renderer.checkOpen();
                     try {
-                        return LucioraPipeline.register(backend.renderer, pipeline, subpass, layout, null, null);
+                        var prewarmer = backend.renderer.linearCanvas() ? canvasPrewarmer : null;
+                        return LucioraPipeline.register(backend.renderer, pipeline, subpass, layout, prewarmer, prewarmScope, null, null);
                     } catch (RuntimeException failure) {
                         LoggerFactory.getLogger("luciora").error("Cannot register pipeline {}", pipeline.getLocation(), failure);
                         return null;
@@ -562,6 +1311,8 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
 
     @Override
     public void close() {
+        submitGovernance.reset();
+        canvasPrewarmer.close();
         if (shiftedProjection != null) {
             shiftedProjection.close();
             shiftedProjection = null;

@@ -16,9 +16,11 @@ import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.client.SceneResources;
 import dev.luciora.client.WorldScene;
 import dev.luciora.client.material.PbrAtlases;
+import dev.luciora.client.renderpearl.CanvasPolicy.CanvasVetoReason;
 import dev.luciora.client.rhi.NativeBuffer;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeTexture;
+import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.LucioraTelemetry;
 import dev.luciora.diagnostics.LucioraTelemetry.TapeRecycle;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
@@ -54,9 +56,102 @@ public final class CommandTape implements AutoCloseable {
         }
     }
     static final int MAX_IDLE_ITEMS = 2;
+    static final long MAX_DEFERRED_STAGING_UPLOAD_BYTES = 64L << 20;
     private static final long MAX_IDLE_BYTES = 16L << 20;
     private static final int MAX_IDLE_REFERENCES = 4096;
     private static final int MAX_IDLE_ZERO_BASE = 1024;
+    private static final int NON_CANVAS_LOG_BURST = 8;
+
+    public enum MidWorldSubmitTrigger {
+        BUFFER_STAGING_GROWTH,
+        EXPLICIT_READBACK,
+        EXTERNAL_FLUSH
+    }
+
+    public record MidWorldSubmitRecord(
+        MidWorldSubmitTrigger trigger,
+        long tapeId,
+        boolean managedWorld,
+        boolean canvasActive,
+        boolean readback,
+        boolean fence,
+        boolean timestamp,
+        int uploadGrowthCount,
+        long uploadBytes,
+        int commandGrowthCount,
+        long commandBytes,
+        String detail
+    ) {
+        public String summary() {
+            var out = new StringBuilder(128);
+            out.append("mid-world submit trigger=").append(trigger.name())
+                .append(" tape=").append(tapeId)
+                .append(" managed=").append(managedWorld)
+                .append(" readback=").append(readback)
+                .append(" fence=").append(fence)
+                .append(" uploadGrowth=").append(uploadGrowthCount)
+                .append(" uploadBytes=").append(uploadBytes);
+            if (detail != null && !detail.isEmpty()) {
+                out.append(" detail=").append(detail);
+            }
+            return out.toString();
+        }
+    }
+
+    public record MidWorldSubmitStats(long bufferStagingGrowth, long explicitReadback, long externalFlush, long deferredStagingFlushes) {
+        public long totalMidWorldSubmits() {
+            return bufferStagingGrowth + explicitReadback + externalFlush;
+        }
+    }
+
+    private static final AtomicLong MID_WORLD_STAGING_GROWTH_COUNT = new AtomicLong();
+    private static final AtomicLong MID_WORLD_READBACK_COUNT = new AtomicLong();
+    private static final AtomicLong MID_WORLD_EXTERNAL_FLUSH_COUNT = new AtomicLong();
+    private static final AtomicLong DEFERRED_STAGING_FLUSH_COUNT = new AtomicLong();
+    private static final Object NON_CANVAS_LOG_LOCK = new Object();
+    private static MidWorldSubmitTrigger lastLoggedNonCanvasTrigger;
+    private static int nonCanvasLogCount;
+
+    public static MidWorldSubmitStats midWorldSubmitStats() {
+        return new MidWorldSubmitStats(
+            MID_WORLD_STAGING_GROWTH_COUNT.get(),
+            MID_WORLD_READBACK_COUNT.get(),
+            MID_WORLD_EXTERNAL_FLUSH_COUNT.get(),
+            DEFERRED_STAGING_FLUSH_COUNT.get());
+    }
+
+    static void resetMidWorldSubmitStats() {
+        MID_WORLD_STAGING_GROWTH_COUNT.set(0L);
+        MID_WORLD_READBACK_COUNT.set(0L);
+        MID_WORLD_EXTERNAL_FLUSH_COUNT.set(0L);
+        DEFERRED_STAGING_FLUSH_COUNT.set(0L);
+        synchronized (NON_CANVAS_LOG_LOCK) {
+            lastLoggedNonCanvasTrigger = null;
+            nonCanvasLogCount = 0;
+        }
+    }
+
+    private static void recordMidWorldSubmitMetric(MidWorldSubmitTrigger trigger) {
+        switch (trigger) {
+            case BUFFER_STAGING_GROWTH -> MID_WORLD_STAGING_GROWTH_COUNT.incrementAndGet();
+            case EXPLICIT_READBACK -> MID_WORLD_READBACK_COUNT.incrementAndGet();
+            case EXTERNAL_FLUSH -> MID_WORLD_EXTERNAL_FLUSH_COUNT.incrementAndGet();
+        }
+    }
+
+    private static void logNonCanvasMidWorldSubmit(MidWorldSubmitRecord record) {
+        boolean shouldLog;
+        synchronized (NON_CANVAS_LOG_LOCK) {
+            shouldLog = nonCanvasLogCount < NON_CANVAS_LOG_BURST || record.trigger() != lastLoggedNonCanvasTrigger;
+            if (shouldLog) {
+                nonCanvasLogCount++;
+                lastLoggedNonCanvasTrigger = record.trigger();
+            }
+        }
+        if (shouldLog) {
+            LucioraDiagnostics.info(record.summary());
+        }
+    }
 
     private static int capacity(ObjectArrayList<?> list) {
         return list.elements().length;
@@ -135,6 +230,7 @@ public final class CommandTape implements AutoCloseable {
         private MemorySegment storage = MemorySegment.NULL;
         private long used;
         private int lowUsageResets;
+        private int growthCount;
 
         Stream(long initialCapacity) {
             this.initialCapacity = initialCapacity;
@@ -144,6 +240,9 @@ public final class CommandTape implements AutoCloseable {
         }
         long capacity() {
             return storage.byteSize();
+        }
+        int growthCount() {
+            return growthCount;
         }
         void truncate(long position) {
             used = position;
@@ -157,6 +256,7 @@ public final class CommandTape implements AutoCloseable {
                 throw new IllegalArgumentException("Negative stream reservation");
             long size = Math.addExact(used, bytes);
             if (size > storage.byteSize()) {
+                boolean grew = storage.byteSize() > 0L || size > initialCapacity;
                 long doubled = storage.byteSize() <= Long.MAX_VALUE / 2 ? storage.byteSize() * 2 : Long.MAX_VALUE;
                 long capacity = Math.max(size, Math.max(initialCapacity, doubled));
                 var nextArena = Arena.ofConfined();
@@ -173,6 +273,9 @@ public final class CommandTape implements AutoCloseable {
                     arena.close();
                 arena = nextArena;
                 storage = replacement;
+                if (grew) {
+                    growthCount++;
+                }
             }
             long result = used;
             used = size;
@@ -193,11 +296,13 @@ public final class CommandTape implements AutoCloseable {
                 lowUsageResets = 0;
             }
             used = 0;
+            growthCount = 0;
         }
         @Override
         public void close() {
             used = 0;
             lowUsageResets = 0;
+            growthCount = 0;
             storage = MemorySegment.NULL;
             if (arena != null) {
                 var owned = arena;
@@ -263,6 +368,23 @@ public final class CommandTape implements AutoCloseable {
     private NativeRenderer.SurfaceState surface;
     private Runnable presentation;
     private long surfaceCommandOffset = -1;
+    private boolean inWorldSegment;
+    private boolean recordedReadback;
+    private boolean worldReadback;
+    private boolean recordedFence;
+    private boolean worldFence;
+    private boolean recordedTimestamp;
+    private boolean worldTimestamp;
+    private int worldStartUploadGrowth;
+    private long worldStartUploadBytes;
+    private int worldStartCommandGrowth;
+    private long worldStartCommandBytes;
+    private String readbackDetail;
+    private MidWorldSubmitTrigger pendingSubmitTrigger;
+    private String pendingSubmitDetail;
+    private MidWorldSubmitRecord lastMidWorldSubmit;
+    private int deferredStagingFlushCount;
+    private String lastDeferredStagingDetail;
 
     static final class WorldContinuation {
         final long epoch;
@@ -613,6 +735,86 @@ public final class CommandTape implements AutoCloseable {
         managedLayers = 0;
         Arrays.fill(managedPassGen, -1);
         worldSceneOffset = startPos;
+        enterWorldSegment();
+    }
+
+    private void enterWorldSegment() {
+        if (!inWorldSegment) {
+            inWorldSegment = true;
+            worldStartUploadGrowth = storage.uploads.growthCount();
+            worldStartUploadBytes = storage.uploads.position();
+            worldStartCommandGrowth = storage.commands.growthCount();
+            worldStartCommandBytes = storage.commands.position();
+            worldReadback = false;
+            worldFence = false;
+            worldTimestamp = false;
+            if (!recordedReadback) {
+                readbackDetail = null;
+            }
+        }
+    }
+
+    void markReadback(String detail) {
+        boolean firstWorldReadback = inWorldSegment && !worldReadback;
+        recordedReadback = true;
+        if (inWorldSegment) {
+            worldReadback = true;
+        }
+        if (detail != null && !detail.isEmpty() && (readbackDetail == null || firstWorldReadback)) {
+            readbackDetail = detail;
+        }
+    }
+
+    void tagPendingMidWorldSubmit(MidWorldSubmitTrigger trigger, String detail) {
+        checkRecording();
+        pendingSubmitTrigger = trigger;
+        pendingSubmitDetail = detail;
+    }
+
+    boolean canDeferStagingFlush() {
+        return !finalized
+            && !rasterOpen
+            && inWorldSegment
+            && !recordedReadback
+            && !recordedFence
+            && !recordedTimestamp
+            && surface == null
+            && storage.callbacks.submitted.isEmpty()
+            && storage.callbacks.completed.isEmpty()
+            && storage.uploads.position() <= MAX_DEFERRED_STAGING_UPLOAD_BYTES;
+    }
+
+    boolean tryDeferStagingFlush(String detail) {
+        checkRecording();
+        if (!canDeferStagingFlush()) {
+            return false;
+        }
+        deferredStagingFlushCount++;
+        lastDeferredStagingDetail = detail;
+        DEFERRED_STAGING_FLUSH_COUNT.incrementAndGet();
+        return true;
+    }
+
+    int deferredStagingFlushCount() {
+        return deferredStagingFlushCount;
+    }
+
+    String lastDeferredStagingDetail() {
+        return lastDeferredStagingDetail;
+    }
+
+    MidWorldSubmitRecord lastMidWorldSubmit() {
+        return lastMidWorldSubmit;
+    }
+
+    private static MidWorldSubmitTrigger classifyMidWorldSubmit(MidWorldSubmitTrigger explicitTrigger, boolean readback) {
+        if (readback) {
+            return MidWorldSubmitTrigger.EXPLICIT_READBACK;
+        }
+        if (explicitTrigger != null) {
+            return explicitTrigger;
+        }
+        return MidWorldSubmitTrigger.EXTERNAL_FLUSH;
     }
 
     /**
@@ -620,10 +822,46 @@ public final class CommandTape implements AutoCloseable {
      * snapshot so the following tape preserves the managed world scene and layer state.
      */
     WorldContinuation prepareMidWorldSubmit() {
+        return prepareMidWorldSubmit(pendingSubmitTrigger, pendingSubmitDetail);
+    }
+
+    WorldContinuation prepareMidWorldSubmit(MidWorldSubmitTrigger explicitTrigger, String explicitDetail) {
         checkRecording();
+        int uploadGrowth = Math.max(0, storage.uploads.growthCount() - worldStartUploadGrowth);
+        long uploadBytes = Math.max(0L, storage.uploads.position() - worldStartUploadBytes);
+        int commandGrowth = Math.max(0, storage.commands.growthCount() - worldStartCommandGrowth);
+        long commandBytes = Math.max(0L, storage.commands.position() - worldStartCommandBytes);
+        boolean readback = worldReadback || recordedReadback;
+        boolean fence = worldFence || recordedFence;
+        boolean timestamp = worldTimestamp || recordedTimestamp;
+        MidWorldSubmitTrigger trigger = classifyMidWorldSubmit(explicitTrigger, readback);
+        String detail = explicitDetail != null && !explicitDetail.isEmpty()
+            ? explicitDetail
+            : (trigger == MidWorldSubmitTrigger.EXPLICIT_READBACK ? readbackDetail : null);
+        boolean canvasActive = canvas != null;
+        var record = new MidWorldSubmitRecord(
+            trigger,
+            tapeId,
+            managedWorld && worldSceneOffset >= 0L,
+            canvasActive,
+            readback,
+            fence,
+            timestamp,
+            uploadGrowth,
+            uploadBytes,
+            commandGrowth,
+            commandBytes,
+            detail
+        );
+        lastMidWorldSubmit = record;
+        pendingSubmitTrigger = null;
+        pendingSubmitDetail = null;
+        recordMidWorldSubmitMetric(trigger);
         if (canvas != null) {
-            canvas.abort(CanvasPolicy.CanvasVetoReason.MID_WORLD_SUBMIT, "mid-world submit");
+            canvas.abort(CanvasVetoReason.MID_WORLD_SUBMIT, record.summary());
             canvas = null;
+        } else {
+            logNonCanvasMidWorldSubmit(record);
         }
         if (!managedWorld || worldSceneOffset < 0) {
             return null;
@@ -742,6 +980,7 @@ public final class CommandTape implements AutoCloseable {
         managedLayers = state.managedLayers;
         Arrays.fill(managedPassGen, -1);
         worldSceneOffset = startPos;
+        enterWorldSegment();
     }
 
     // The native world plan expands the first complete binding set into all visible arenas.
@@ -793,11 +1032,16 @@ public final class CommandTape implements AutoCloseable {
         if (phase == 2 && canvas != null) {
             canvas.finish(storage.commands.contents());
             canvas = null;
+        } else if (phase == 0 && canvas != null) {
+            canvas.abort("world exited to pre-world");
+            canvas = null;
         }
         entry.set(JAVA_INT, 0, 25);
         entry.set(JAVA_INT, 4, 16);
         entry.set(JAVA_INT, 8, phase);
-        if (phase != 1) {
+        if (phase == 1) {
+            enterWorldSegment();
+        } else {
             if (managedWorld && worldSceneOffset >= 0 && !recordedLayer(3) && !WorldScene.terrainAllowElision()) {
                 int options = storage.commands.storage.get(JAVA_INT, worldSceneOffset + 16);
                 if ((options & 512) != 0) {
@@ -805,6 +1049,12 @@ public final class CommandTape implements AutoCloseable {
                 }
             }
             managedWorld = false;
+            inWorldSegment = false;
+            pendingSubmitTrigger = null;
+            pendingSubmitDetail = null;
+            if (!recordedReadback) {
+                readbackDetail = null;
+            }
             worldSceneOffset = -1;
             worldCoreOffset = -1;
             worldResourceOffset = -1;
@@ -1075,16 +1325,25 @@ public final class CommandTape implements AutoCloseable {
         checkRecording();
         long size = bytes.byteSize();
         target.checkRange(renderer, offset, size, GpuBuffer.USAGE_COPY_DST);
+        recordWriteBuffer(target.handle(), target.usage(), offset, bytes);
+        retain(target);
+    }
+
+    void recordWriteBuffer(long targetHandle, int targetUsage, long offset, MemorySegment bytes) {
+        checkRecording();
+        long size = bytes.byteSize();
         long upload = storage.uploads.used;
         storage.uploads.append(size).copyFrom(bytes);
         var entry = storage.commands.append(40);
         entry.set(JAVA_INT, 0, 8);
         entry.set(JAVA_INT, 4, 40);
-        entry.set(JAVA_LONG, 8, target.handle());
+        entry.set(JAVA_LONG, 8, targetHandle);
         entry.set(JAVA_LONG, 16, offset);
         entry.set(JAVA_LONG, 24, size);
         entry.set(JAVA_LONG, 32, upload);
-        retain(target);
+        if ((targetUsage & GpuBuffer.USAGE_MAP_READ) != 0) {
+            markReadback("writeBuffer(MAP_READ)");
+        }
     }
     public void copyBuffer(NativeBuffer source, long srcOffset, NativeBuffer target, long dstOffset, long size) {
         checkRecording();
@@ -1102,6 +1361,9 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_LONG, 40, size);
         retain(source);
         retain(target);
+        if ((target.usage() & GpuBuffer.USAGE_MAP_READ) != 0) {
+            markReadback("copyBuffer(MAP_READ)");
+        }
     }
     public void onCompleted(Runnable callback) {
         checkRecording();
@@ -1116,8 +1378,6 @@ public final class CommandTape implements AutoCloseable {
             onCompleted(callback);
     }
     private void transferTextureBuffer(NativeBuffer buffer, long offset, int pitch, Region image, boolean toImage) {
-        if (canvas != null)
-            canvas.hazard(image.texture, "main readback or transfer");
         checkRecording();
         image.validate(renderer);
         if (image.texture.format().gpu().hasStencilAspect() || (image.depth() && (toImage || !image.full())))
@@ -1128,11 +1388,46 @@ public final class CommandTape implements AutoCloseable {
         if (pitch < row)
             throw new IllegalArgumentException("Invalid texture row pitch");
         buffer.checkRange(renderer, offset, (long)pitch * (image.height - 1) + row, toImage ? GpuBuffer.USAGE_COPY_SRC : GpuBuffer.USAGE_COPY_DST);
-        var entry = command(toImage ? 10 : 11, 64, image);
-        entry.set(JAVA_LONG, 40, buffer.handle());
+        recordTextureBufferTransfer(toImage, image.texture.handle(), image.mip, image.layer, image.x, image.y, image.width, image.height, buffer.handle(), buffer.usage(), offset, pitch, image.texture);
+        retain(image.texture);
+        retain(buffer);
+    }
+
+    void recordTextureBufferTransfer(
+        boolean toImage,
+        long textureHandle,
+        int mip,
+        int layer,
+        int x,
+        int y,
+        int width,
+        int height,
+        long bufferHandle,
+        int bufferUsage,
+        long offset,
+        int pitch,
+        GpuTexture hazardTexture
+    ) {
+        if (canvas != null && hazardTexture != null) {
+            canvas.hazard(hazardTexture, "main readback or transfer");
+        }
+        checkRecording();
+        var entry = storage.commands.append(64);
+        entry.set(JAVA_INT, 0, toImage ? 10 : 11);
+        entry.set(JAVA_INT, 4, 64);
+        entry.set(JAVA_LONG, 8, textureHandle);
+        entry.set(JAVA_INT, 16, mip);
+        entry.set(JAVA_INT, 20, layer);
+        entry.set(JAVA_INT, 24, x);
+        entry.set(JAVA_INT, 28, y);
+        entry.set(JAVA_INT, 32, width);
+        entry.set(JAVA_INT, 36, height);
+        entry.set(JAVA_LONG, 40, bufferHandle);
         entry.set(JAVA_LONG, 48, offset);
         entry.set(JAVA_LONG, 56, pitch);
-        retain(buffer);
+        if (!toImage && (bufferUsage & GpuBuffer.USAGE_MAP_READ) != 0) {
+            markReadback("textureToBuffer(MAP_READ)");
+        }
     }
     public void writeTimestamp(LucioraQueryPool pool, int index) {
         checkRecording();
@@ -1147,9 +1442,17 @@ public final class CommandTape implements AutoCloseable {
         MemorySegment.copy(entry, 8, storage.queryWrites.storage, queryAt, 16);
         retain(pool);
         pool.written(index, submission);
+        recordedTimestamp = true;
+        if (inWorldSegment) {
+            worldTimestamp = true;
+        }
     }
     public GpuFence createFence() {
         checkRecording();
+        recordedFence = true;
+        if (inWorldSegment) {
+            worldFence = true;
+        }
         return submission.createFence();
     }
     public NativeRenderer.SubmitResult submit() {

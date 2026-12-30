@@ -2,7 +2,9 @@ package dev.luciora.client.mixin.world;
 
 import com.mojang.blaze3d.pipeline.PipelineCache;
 import com.mojang.blaze3d.pipeline.ShaderSource;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
+import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.world.Pipelines;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -25,6 +27,9 @@ abstract class PipelineCacheMixin {
 
     @Inject(method = "close", at = @At("HEAD"))
     private void luciora$close(CallbackInfo ci) {
-        Pipelines.sources(shaderSource, null);
+        Pipelines.removeSource(shaderSource);
+        if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
+            device.retireShaderSource(shaderSource);
+        }
     }
 }

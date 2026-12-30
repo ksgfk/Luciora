@@ -69,6 +69,7 @@
     "world.RenderPipelineMixin",
     "world.ShaderManagerMixin",
     "world.ShapeOutlineMixin",
+    "world.SimpleReloadInstanceMixin",
     "world.StagedDrawAccessor",
     "world.StagedVertexBufferMixin",
     "world.SubmitNodeCollectionMixin",
