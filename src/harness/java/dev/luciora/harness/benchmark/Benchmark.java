@@ -1,6 +1,7 @@
 package dev.luciora.harness.benchmark;
 
 import com.google.gson.Gson;
+import dev.luciora.harness.HarnessMode;
 import dev.luciora.harness.benchmark.BenchmarkCounters.Snapshot;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -151,9 +152,9 @@ public final class Benchmark {
 
     private enum VerifyState {WAIT_STABLE_BASELINE, CAPTURE_INITIAL, RECOMPUTING}
 
-    private record Config(String save, String source, String mode, int distance, int simulation, int width, int height,
-                          boolean improvedTransparency, List<String> commands, double[][] route, float yaw, float pitch,
-                          int steadySeconds, int flightSeconds, boolean rebuildOnly) {
+    record Config(String save, String source, String mode, int distance, int simulation, int width, int height,
+                  boolean improvedTransparency, List<String> commands, double[][] route, float yaw, float pitch,
+                  int steadySeconds, int flightSeconds, boolean rebuildOnly) {
     }
 
     private record Results(int chunks, double rebuildWallMs, double confirmationMs, Snapshot rebuild, Snapshot steady,
@@ -198,17 +199,36 @@ public final class Benchmark {
         }
     }
 
+    static Config parseConfig(String json) {
+        Config parsed = new Gson().fromJson(json, Config.class);
+        if (parsed == null || parsed.mode == null) {
+            throw new IllegalArgumentException("Invalid benchmark config");
+        }
+        if (parsed.source != null && !parsed.source.equals("vanilla")) {
+            throw new IllegalArgumentException(
+                "Unsupported benchmark terrain source '" + parsed.source + "'; only 'vanilla' is supported");
+        }
+        return parsed;
+    }
+
+    static void validateEnvironment(Config config, boolean production, boolean nativeMode,
+                                    String sodiumProperty, boolean sodiumModLoaded) {
+        HarnessMode.requireVanillaSource(sodiumProperty, sodiumModLoaded);
+        if (production != !config.mode.equals("reference") || nativeMode != config.mode.equals("luciora-native")) {
+            throw new IllegalStateException("Incorrect benchmark classpath");
+        }
+    }
+
     private Benchmark(Path path) throws IOException {
-        config = new Gson().fromJson(Files.readString(path), Config.class);
+        config = parseConfig(Files.readString(path));
         directory = path.toAbsolutePath().getParent();
         var loader = FabricLoader.getInstance();
         production = loader.isModLoaded("luciora");
         boolean nativeMode = System.getProperty("luciora.native.dir") != null;
-        if (production != !config.mode.equals("reference") || nativeMode != config.mode.equals("luciora-native") || loader.isModLoaded("sodium") != config.source.equals("sodium")) {
-            throw new IllegalStateException("Incorrect benchmark classpath");
-        }
+        validateEnvironment(config, production, nativeMode,
+            System.getProperty(HarnessMode.SODIUM_PROPERTY), loader.isModLoaded("sodium"));
         if (production) {
-            new BenchmarkTelemetry(nativeMode, config.source.equals("sodium"));
+            new BenchmarkTelemetry(nativeMode);
         }
         BenchmarkCounters.enable();
         points = new Vec3[config.route.length];
@@ -311,9 +331,7 @@ public final class Benchmark {
                     }
                     LOGGER.info("Rebuilding {} chunks at {}", chunks, player.position());
                     phase = Phase.REBUILD;
-                    if (!config.source.equals("sodium")) {
-                        BenchmarkCounters.startSectionTracking();
-                    }
+                    BenchmarkCounters.startSectionTracking();
                     start = BenchmarkCounters.startWindow();
                     started = System.nanoTime();
                     lastChange = started;
@@ -327,15 +345,11 @@ public final class Benchmark {
             } else if (burst != null && now - lastChange >= 2 * SECOND) {
                 confirmation = (now - lastChange) / 1e6;
                 LOGGER.info("Rebuilt in {} ms plus {} ms drain confirmation {}", rebuilt / 1e6, confirmation, burst);
-                if (!config.source.equals("sodium")) {
-                    phase = Phase.VERIFY;
-                    verifyState = VerifyState.CAPTURE_INITIAL;
-                    verifyPass = 0;
-                    verifyBaselineResets = 0;
-                    setTerrainStageCapture(true);
-                    return;
-                }
-                finishRebuildOrStartSteady(client);
+                phase = Phase.VERIFY;
+                verifyState = VerifyState.CAPTURE_INITIAL;
+                verifyPass = 0;
+                verifyBaselineResets = 0;
+                setTerrainStageCapture(true);
             }
             return;
         }
@@ -343,7 +357,7 @@ public final class Benchmark {
             advanceVerify(client, now);
             return;
         }
-        if (production && (!extractedFrame || !submittedFrame || (config.source.equals("sodium") ? sections != 0 || heaps != 0 || faces != 0 : sections == 0))) {
+        if (production && (!extractedFrame || !submittedFrame || sections == 0)) {
             throw new IllegalStateException("Missing extraction or submission");
         }
         if (phase == Phase.STEADY) {
@@ -374,7 +388,6 @@ public final class Benchmark {
             var streaming = BenchmarkCounters.snapshot().delta(start);
             var result = new Results(chunks, rebuilt / 1e6, confirmation, burst, stationary, streaming, completenessReport);
             phase = Phase.DONE;
-            TerrainTimings.close();
             Files.writeString(directory.resolve("windows.csv"), "phase,startMs,endMs\n"
                 + "steady," + steady.startMs + "," + flight.startMs + "\n"
                 + "flight," + flight.startMs + "," + System.currentTimeMillis() + "\n");
@@ -395,7 +408,6 @@ public final class Benchmark {
     private void finishRebuildOrStartSteady(Minecraft client) throws IOException {
         if (config.rebuildOnly) {
             phase = Phase.DONE;
-            TerrainTimings.close();
             var result = new Results(chunks, rebuilt / 1e6, confirmation, burst, null, null, completenessReport);
             Files.writeString(directory.resolve("measurements.json"), new Gson().toJson(result));
             client.stop();

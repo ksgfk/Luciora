@@ -14,7 +14,6 @@ import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 
@@ -53,20 +52,6 @@ public final class TerrainAudit {
         if (!auditActive()) {
             return;
         }
-        inspect(region, (audit, sample) -> result.renderedLayers.forEach((layer, mesh) -> {
-            int faces = mesh.drawState().vertexCount() / 4;
-            var data = mesh.vertexBuffer().asReadOnlyBuffer().slice().order(ByteOrder.nativeOrder());
-            for (int i = 0; i < faces; i++) {
-                audit.face(region, sample, layer, data, i * 32, faces * 32);
-            }
-        }));
-    }
-
-    interface Reader {
-        void read(TerrainAudit audit, int sample);
-    }
-
-    static void inspect(BlockGetter region, Reader reader) {
         int sample = phase;
         if (sample != 1 && sample != 4 && sample != 5) {
             return;
@@ -78,7 +63,13 @@ public final class TerrainAudit {
         }
         var audit = new TerrainAudit();
         try {
-            reader.read(audit, sample);
+            result.renderedLayers.forEach((layer, mesh) -> {
+                int faces = mesh.drawState().vertexCount() / 4;
+                var data = mesh.vertexBuffer().asReadOnlyBuffer().slice().order(ByteOrder.nativeOrder());
+                for (int i = 0; i < faces; i++) {
+                    audit.face(region, sample, layer, data, i * 32, faces * 32);
+                }
+            });
             if (sample == 1 && (audit.ironFaces != 6 || audit.directions != 63 || audit.leaves == 0 || audit.grass == 0 || audit.glow == 0 || !audit.corner) || sample == 4 && (audit.slab == 0 || audit.water == 0 || audit.sides == 0) || sample == 5 && audit.glass == 0) {
                 throw new IllegalStateException("Incomplete fixture iron=" + audit.ironFaces + " mask=" + audit.directions + " leaves=" + audit.leaves + " grass=" + audit.grass + " glow=" + audit.glow + " corner=" + audit.corner + " slab=" + audit.slab + " water=" + audit.water + " sides=" + audit.sides + " glass=" + audit.glass);
             }
@@ -116,11 +107,10 @@ public final class TerrainAudit {
         check(region, sample, layer, new BlockPos(x, y, z), data.getLong(p + 24), plane, data.getInt(p + 8));
     }
 
-    void check(BlockGetter region, int sample, ChunkSectionLayer layer, BlockPos pos, long tag, int plane, int brightness) {
+    private void check(RenderSectionRegion region, int sample, ChunkSectionLayer layer, BlockPos pos, long tag, int plane, int brightness) {
         var table = SceneTelemetry.materials();
         int header = (int) tag;
         int id = header & 0xFFFF;
-        // Vanilla never sets the compact tint bit. Sodium validates and consumes it before this shared check.
         int flags = header >>> 16;
         int ao = (int) (tag >>> 32);
         if (id >= table.entries().size() || flags > 3) {

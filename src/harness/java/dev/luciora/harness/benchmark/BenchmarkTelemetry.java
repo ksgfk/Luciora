@@ -14,7 +14,6 @@ import java.util.Arrays;
  */
 final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, SceneTelemetry.TerrainObserver, LucioraTelemetry.TelemetryListener {
     private final boolean nativeMode;
-    private final boolean sodium;
     private final boolean exclusive = Boolean.getBoolean("luciora.harness.exclusive");
     private long uploadStart;
     private long start;
@@ -32,13 +31,10 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, SceneTel
     private int latestRenderedMask;
     private final int[] latestUnmanagedDraws = new int[3];
 
-    BenchmarkTelemetry(boolean nativeMode, boolean sodium) {
+    BenchmarkTelemetry(boolean nativeMode) {
         this.nativeMode = nativeMode;
-        this.sodium = sodium;
         SceneTelemetry.observeFrames(this);
-        if (!sodium) {
-            Benchmark.terrainStageCapture = this::setStageCapture;
-        }
+        Benchmark.terrainStageCapture = this::setStageCapture;
         if (Boolean.getBoolean("luciora.harness.timings")) {
             LucioraTelemetry.setListener(this);
         }
@@ -230,13 +226,11 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, SceneTel
     @Override
     public void onBatchSubmitted(Object renderer, long sequence, long javaPrepareNs, long nativeCallNs) {
         Benchmark.enqueueNs += javaPrepareNs + nativeCallNs;
-        TerrainTimings.submitted(sequence);
     }
 
     // Completion belongs to a retired sequence. Only compare totals over a window.
     @Override
     public void retired(MemorySegment record) {
-        TerrainTimings.retired(record.get(JAVA_LONG, 0));
         if ((record.get(JAVA_INT, 8) & 1) != 0) {
             Benchmark.gpuBatches++;
             Benchmark.gpuNs += record.get(JAVA_LONG, 16);
@@ -273,14 +267,11 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, SceneTel
     public void pass(String name, long ns) {
         if (name.startsWith("World.") || name.startsWith("Titan.")) {
             Benchmark.worldGpuNs += ns;
-            // Sodium can share one raster pass across layers. Only its inline pairs identify the boundaries.
-            if (!sodium) {
-                switch (name) {
-                    case "World.Solid" -> Benchmark.solidGpuNs += ns;
-                    case "World.Cutout" -> Benchmark.cutoutGpuNs += ns;
-                    case "World.Translucent", "Titan.Translucent" -> Benchmark.translucentGpuNs += ns;
-                    default -> {
-                    }
+            switch (name) {
+                case "World.Solid" -> Benchmark.solidGpuNs += ns;
+                case "World.Cutout" -> Benchmark.cutoutGpuNs += ns;
+                case "World.Translucent", "Titan.Translucent" -> Benchmark.translucentGpuNs += ns;
+                default -> {
                 }
             }
         } else if (name.startsWith("Depth.")) {

@@ -77,7 +77,13 @@ public final class TerrainRegressionProbe {
         CLEANUP, DONE
     }
 
-    private final boolean production = FabricLoader.getInstance().isModLoaded("luciora");
+    private final boolean production;
+
+    TerrainRegressionProbe() {
+        var loader = FabricLoader.getInstance();
+        HarnessMode.requireVanillaSource(System.getProperty(HarnessMode.SODIUM_PROPERTY), loader.isModLoaded("sodium"));
+        production = loader.isModLoaded("luciora");
+    }
     private Stage stage = Stage.INIT;
     private boolean opened;
     private volatile boolean pending;
@@ -189,6 +195,7 @@ public final class TerrainRegressionProbe {
     }
 
     void tick(Minecraft client) {
+        HarnessMode.requireVanillaSource();
         if (!Boolean.getBoolean("luciora.verify")) {
             throw new IllegalStateException("Terrain regression probe requires -Dluciora.verify=true");
         }

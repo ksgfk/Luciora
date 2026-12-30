@@ -4,7 +4,6 @@ import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
-import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 
 import java.util.Collections;
@@ -19,7 +18,6 @@ import net.minecraft.client.renderer.RenderPassLayouts;
  */
 public final class DrawAudit {
     private static final Set<CompiledRenderPipeline> MANAGED = Collections.newSetFromMap(new IdentityHashMap<>());
-    private static final Set<CompiledRenderPipeline> TERRAIN = Collections.newSetFromMap(new IdentityHashMap<>());
     private static final Set<CompiledRenderPipeline> TRANSLUCENT = Collections.newSetFromMap(new IdentityHashMap<>());
     static int translucentRecords;
     static int separateTerrainDraws;
@@ -32,7 +30,6 @@ public final class DrawAudit {
     static int matches;
     static int depthBounds;
     static int later;
-    static int inputPasses;
 
     private DrawAudit() {
     }
@@ -49,7 +46,6 @@ public final class DrawAudit {
         matches = 0;
         depthBounds = 0;
         later = 0;
-        inputPasses = 0;
     }
 
     public static void hand() {
@@ -64,10 +60,6 @@ public final class DrawAudit {
      * Identify the vanilla fixture by its actual shader family, independently of the extractor's factory tags.
      */
     public static void compiled(RenderPipeline pipeline, CompiledRenderPipeline compiled) {
-        // Optimization can remove a declared sampler buffer when the selected variant never reads it.
-        if (pipeline.getShaders().values().stream().anyMatch(id -> "sodium".equals(id.getNamespace()) && "blocks/block_layer_opaque".equals(id.getPath()))) {
-            TERRAIN.add(compiled);
-        }
         if (pipeline.getShaders().values().stream().anyMatch(id -> "core/terrain".equals(id.getPath())) && "0.1".equals(pipeline.getShaderDefines().values().get("ALPHA_CUTOUT"))) {
             TRANSLUCENT.add(compiled);
         }
@@ -82,7 +74,6 @@ public final class DrawAudit {
 
     public static void closed() {
         MANAGED.clear();
-        TERRAIN.clear();
         TRANSLUCENT.clear();
     }
 
@@ -91,7 +82,7 @@ public final class DrawAudit {
     }
 
     private static boolean terrain(FrontendRenderPipeline pipeline) {
-        return TERRAIN.contains(pipeline) || pipeline.uniformIndices().containsKey("TerrainVertexBuffer") || pipeline.uniformIndices().containsKey("u_SectionTimeInfo");
+        return pipeline.uniformIndices().containsKey("TerrainVertexBuffer");
     }
 
     public static void terrainRecords(FrontendRenderPipeline pipeline, int count) {
@@ -116,19 +107,14 @@ public final class DrawAudit {
     }
 
     public static void draw(FrontendRenderPipeline pipeline, Map<String, Object> uniforms) {
-        if (projection == null || terrain(pipeline) && !Boolean.getBoolean("luciora.harness.sodium")) {
+        if (projection == null || terrain(pipeline)) {
             return;
         }
         raw++;
         var pass = pipeline.subpass();
         if (pass == RenderPassLayouts.OIT_ACCUMULATE_SUBPASS || pass == RenderPassLayouts.OIT_TRANSMITTANCE_SUBPASS) {
-            // External OIT passes that consume actual subpass inputs must be retained and audited.
-            boolean externalInput = SceneProbe.SODIUM && terrain(pipeline) && pipeline.uniforms().stream().anyMatch(u -> u.inputAttachmentIndex() >= 0 && uniforms.get(u.name()) instanceof GpuTextureView);
-            if (!externalInput) {
-                later++;
-                return;
-            }
-            inputPasses++;
+            later++;
+            return;
         }
         if (pass == RenderPassLayouts.OIT_DEPTH_BOUNDS_SUBPASS) {
             depthBounds++;

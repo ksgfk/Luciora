@@ -90,12 +90,12 @@ public final class ProbeStats {
         String counts = "terrain=" + terrainCalls + " depth=" + depthCalls + " depthRecords=" + depthRecords + " rigid=" + rigid + " particles=" + particles + " translucentMdi=" + translucentCalls + " translucentRecords=" + translucentRecords;
         boolean terrainRegression = Boolean.getBoolean("luciora.harness.terrainRegression");
         if (Boolean.getBoolean("luciora.world.managed") && System.getProperty("luciora.harness.conflict") == null) {
-            boolean ordered = !SceneProbe.SODIUM && !Boolean.getBoolean("luciora.harness.oit") && contract().contains(" L3 ") && !contract().contains("pipeline=luciora:passthrough");
+            boolean ordered = !Boolean.getBoolean("luciora.harness.oit") && contract().contains(" L3 ") && !contract().contains("pipeline=luciora:passthrough");
             if (ordered != (translucentCalls > 0) || ordered != (translucentRecords > 0)) {
                 throw new IllegalStateException("Unexpected ordered terrain coverage " + counts);
             }
         }
-        boolean expectNoManagedTerrain = SceneProbe.SODIUM || ConflictProbe.vetoesBeforeWorld();
+        boolean expectNoManagedTerrain = ConflictProbe.vetoesBeforeWorld();
         boolean missingEntities = !terrainRegression && (rigid == 0 || particles == 0);
         if (Boolean.getBoolean("luciora.world.managed") && ((expectNoManagedTerrain ? terrainCalls != 0 : terrainCalls == 0) || missingEntities || (!expectNoManagedTerrain && (SceneTelemetry.depthViews() > 0) != (depthCalls > 0)))) {
             throw new IllegalStateException("Incomplete managed frame coverage " + counts);
@@ -128,15 +128,8 @@ public final class ProbeStats {
         translucent = 0;
     }
 
-    static void section() {
-        sections++;
-    }
-
-    static void layer(Object vertices, Object tags, Object indices, int count, boolean opaque, boolean transparent) {
+    private static void layer(Object vertices, Object indices, int count, boolean opaque, boolean transparent) {
         HEAPS.add(vertices);
-        if (tags != null) {
-            HEAPS.add(tags);
-        }
         if (indices != null) {
             HEAPS.add(indices);
         }
@@ -164,7 +157,7 @@ public final class ProbeStats {
                     continue;
                 }
                 visible = true;
-                layer(slice.vertexBuffer(), null, draw.hasCustomIndexBuffer() ? slice.indexBuffer() : null, draw.indexCount() / 6, layer == ChunkSectionLayer.SOLID, layer == ChunkSectionLayer.TRANSLUCENT);
+                layer(slice.vertexBuffer(), draw.hasCustomIndexBuffer() ? slice.indexBuffer() : null, draw.indexCount() / 6, layer == ChunkSectionLayer.SOLID, layer == ChunkSectionLayer.TRANSLUCENT);
             }
             if (visible) {
                 sections++;
@@ -181,7 +174,7 @@ public final class ProbeStats {
         TranslucencyProbe.verify(stats);
         TerrainRegressionProbe.afterRenderLevel();
         ConflictProbe.afterRenderLevel();
-        if (ConflictProbe.vetoesBeforeWorld() && !SceneProbe.SODIUM && stats.culled() != 0) {
+        if (ConflictProbe.vetoesBeforeWorld() && stats.culled() != 0) {
             throw new IllegalStateException("P2-01 REGRESSION: fallback path mutated vanilla face buckets after veto: " + stats);
         }
         boolean expectPbr = SceneProbe.PBR && ExtractionProfile.current().pbrAtlases();
@@ -196,7 +189,7 @@ public final class ProbeStats {
         if (DrawAudit.raw != sources + stats.opaque() + stats.skipped() || DrawAudit.matches != stats.lit() - stats.extraLit() + stats.projectionMatches() || DrawAudit.viewModel != stats.viewModel() - stats.extraHand() || DrawAudit.depthBounds != stats.stageOne() || DrawAudit.later != stats.skipped()) {
             throw new IllegalStateException("Frontend calls=" + DrawAudit.raw + " projection=" + DrawAudit.matches + " hand=" + DrawAudit.viewModel + " OIT=" + DrawAudit.depthBounds + "/" + DrawAudit.later + " " + stats);
         }
-        if (!GeometryAudit.matches(stats) || stats.materialCount() != SceneTelemetry.materials().entries().size() || stats.frame() != ++audited || stats.errors() != 0 || stats.gui() != 0 || stats.lit() + stats.vfx() + stats.ui() + stats.viewModel() != stats.semantic() + stats.opaque() || stats.residentSections() < stats.sections() || SceneProbe.SODIUM && stats.residentSections() != 0 || !Boolean.getBoolean("luciora.harness.exclusive") && (stats.heaps() != HEAPS.size() || stats.sections() != sections || stats.faces() != faces || stats.solid() != solid || stats.translucent() != translucent)) {
+        if (!GeometryAudit.matches(stats) || stats.materialCount() != SceneTelemetry.materials().entries().size() || stats.frame() != ++audited || stats.errors() != 0 || stats.gui() != 0 || stats.lit() + stats.vfx() + stats.ui() + stats.viewModel() != stats.semantic() + stats.opaque() || stats.residentSections() < stats.sections() || !Boolean.getBoolean("luciora.harness.exclusive") && (stats.heaps() != HEAPS.size() || stats.sections() != sections || stats.faces() != faces || stats.solid() != solid || stats.translucent() != translucent)) {
             throw new IllegalStateException("Frontend frame " + audited + " had " + HEAPS.size() + " heaps, " + sections + " sections, " + translucent + " translucent, " + faces + " faces, " + solid + " solid. Received " + stats);
         }
     }
@@ -209,10 +202,10 @@ public final class ProbeStats {
         if (stats.errors() != 0 || stats.accepted() != stats.frame() || stats.culled() > stats.faces() || stats.solid() > stats.faces() || stats.compact() > stats.sections()) {
             throw new IllegalStateException("Invalid frame " + stats);
         }
-        if (!SceneProbe.SODIUM && (stats.heaps() < 2 || stats.sections() < 10 || stats.compact() == 0 || stats.solid() == 0 || (phase >= 4 && phase <= 5 && stats.translucent() == 0))) {
+        if (stats.heaps() < 2 || stats.sections() < 10 || stats.compact() == 0 || stats.solid() == 0 || (phase >= 4 && phase <= 5 && stats.translucent() == 0)) {
             return 0;
         }
-        if (phase == 9 && ((ExtractionProfile.current().materials() ? stats.taggedRigidInstances() < 6 : stats.rigidQuads() == 0) || stats.inlineGlint() < 1 || stats.ui() < 1 || stats.lit() < 2 || stats.viewModel() < 1 || stats.vfx() < 1 || stats.projectionMatches() < 1 || stats.semantic() < 2 || stats.opaque() < 1 || (Boolean.getBoolean("luciora.harness.oit") ? stats.stageOne() == 0 || stats.skipped() + DrawAudit.inputPasses != 2 * stats.stageOne() : stats.stageOne() != 0 || stats.skipped() != 0 || DrawAudit.inputPasses != 0))) {
+        if (phase == 9 && ((ExtractionProfile.current().materials() ? stats.taggedRigidInstances() < 6 : stats.rigidQuads() == 0) || stats.inlineGlint() < 1 || stats.ui() < 1 || stats.lit() < 2 || stats.viewModel() < 1 || stats.vfx() < 1 || stats.projectionMatches() < 1 || stats.semantic() < 2 || stats.opaque() < 1 || (Boolean.getBoolean("luciora.harness.oit") ? stats.stageOne() == 0 || stats.skipped() != 2 * stats.stageOne() : stats.stageOne() != 0 || stats.skipped() != 0))) {
             return 0;
         }
         return stats.frame();

@@ -72,7 +72,7 @@ public final class ConflictProbe {
     }
 
     public static boolean override() {
-        return CASE.equals("source") || CASE.equals("sodium-source");
+        return CASE.equals("source");
     }
 
     public static boolean vetoesBeforeWorld() {
@@ -378,7 +378,6 @@ public final class ConflictProbe {
         if (phase >= 4) {
             boolean ok = switch (CASE) {
                 case "source" -> status.contains("terrain.fsh") && status.contains(" L1 ");
-                case "sodium-source" -> status.contains("ExternalRhiProvider") && status.contains(" L1 ");
                 case "layout", "hot" -> changed && status.contains("foreign/" + CASE) && status.contains(" L1 ");
                 case "blend" -> changed && sawVeto;
                 case "invert" -> {
