@@ -140,13 +140,20 @@ public:
     LuisaShaderRuntime(const LuisaShaderRuntime&) = delete;
     LuisaShaderRuntime& operator=(const LuisaShaderRuntime&) = delete;
 
-    static constexpr uint32_t kMaxBindlessDescriptors = 4096u;
+    static constexpr uint32_t kMaxBindlessDescriptors = kRequiredBindlessBufferDescriptors;
 
     [[nodiscard]] radray::gpu::Device& Device() const noexcept;
     [[nodiscard]] const DeviceCaps& Caps() const noexcept;
     [[nodiscard]] radray::gpu::PipelineCache* PipelineCache() const noexcept;
     [[nodiscard]] const compiler::LuisaTargetConfig& TargetConfig() const noexcept;
     [[nodiscard]] radray::gpu::BindingGroupLayout* SamplerGroupLayout(bool compute) const noexcept;
+    // Cached startup probes for bindless buffer support (graphics vs compute kept distinct so
+    // a rejected graphics heap steers vanilla terrain to non-bindless native-raw deterministically,
+    // while compute-only rejection still allows graphics bindless terrain) and independent blending.
+    [[nodiscard]] bool ValidateGraphicsBindlessBufferSupport();
+    [[nodiscard]] bool ValidateComputeBindlessBufferSupport();
+    [[nodiscard]] bool ValidateBindlessBufferSupport();
+    [[nodiscard]] bool ValidateIndependentBlendSupport();
     [[nodiscard]] radray::gpu::BindingGroupLayout* BindlessGroupLayout(
         radray::gpu::BindingKind kind,
         bool compute,
@@ -207,6 +214,7 @@ private:
         radray::unique_ptr<radray::gpu::BindingGroupLayout> graphicsSamplerLayout,
         radray::unique_ptr<radray::gpu::BindingGroupLayout> computeSamplerLayout);
 
+    bool ProbeBindlessBufferStage(bool compute);
     radray::gpu::ShaderParameterSet* BuildSamplerSet(bool compute, size_t tierIndex);
 
     radray::gpu::Device& _device;
@@ -220,6 +228,9 @@ private:
     radray::vector<BindlessSlotPool> _bindlessSlotPools;
     std::array<SamplerTier, kAnisoTierCount> _samplerTiers{};
     radray::unordered_map<radray::string, radray::unique_ptr<LuisaProgramObject>> _programs;
+    std::optional<bool> _graphicsBindlessBufferSupported;
+    std::optional<bool> _computeBindlessBufferSupported;
+    std::optional<bool> _independentBlendSupported;
     uint64_t _diskHits{0};
     uint64_t _diskMisses{0};
 };

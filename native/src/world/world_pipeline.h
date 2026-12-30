@@ -75,8 +75,13 @@ struct CompiledWorldFrame {
     std::array<ManagedTerrain*, LUCIORA_LAYER_COUNT> Terrain{};
     uint32_t SynthesizedTerrainMask{};
     std::span<const VisibleLayer> Layers;
+    // Set when a tiled render pass inside the explicit World phase (Phase == 1) targets the
+    // world main canvas/depth (or binds a depth attachment when no explicit world targets exist).
+    // Private offscreen tiled passes disjoint from world main targets do not set this flag.
+    bool HasWorldTiledPass{};
 
     constexpr bool HasClaimableCanvas() const noexcept { return Canvas.Claimable && Canvas.Mirror && Canvas.Depth; }
+    [[nodiscard]] bool UsesImprovedTransparency() const noexcept;
 };
 
 struct WorldGraph {

@@ -6,6 +6,8 @@
 #include <luciora/gpu.h>
 
 namespace luciora {
+inline constexpr uint32_t kRequiredBindlessBufferDescriptors = 4096u;
+
 struct DeviceCaps {
     uint64_t MaxBufferSize{0};
     uint64_t MaxUniformBufferRange{0};
@@ -24,6 +26,7 @@ struct DeviceCaps {
     uint32_t MaxVertexInputBindings{0};
     uint32_t MaxPushConstantBytes{0};
     uint32_t MaxDrawIndirectCount{0};
+    uint32_t MaxBindlessBufferDescriptors{0};
     uint64_t HostCoherentAtomSize{1};
     float MaxSamplerAnisotropy{1.0f};
     bool SamplerAnisotropy{false};

@@ -13,6 +13,10 @@ bool IsCrumblingOverlayNode(const WorldNode& node) noexcept {
            !state->Depth->Stencil.has_value();
 }
 
+bool CompiledWorldFrame::UsesImprovedTransparency() const noexcept {
+    return HasWorldTiledPass || (Scene != nullptr && Scene->View().use_improved_transparency != 0u);
+}
+
 TranslucencyRequirements WorldPipeline::Translucency() const noexcept {
     return {};
 }

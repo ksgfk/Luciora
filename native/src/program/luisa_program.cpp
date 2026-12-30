@@ -1,7 +1,9 @@
 #include "program/luisa_program.h"
 
-#include "shader/builtin_output_shaders.h"
+#include "core/visible_scene.h"
 #include "program/rhi_pipeline_library.h"
+#include "shader/builtin_output_shaders.h"
+#include "shader/builtin_terrain_shaders.h"
 
 #include <radray/gpu/capabilities.h>
 #include <radray/logger.h>
@@ -572,10 +574,207 @@ radray::gpu::BindingGroupLayout* LuisaShaderRuntime::SamplerGroupLayout(bool com
     return compute ? _computeSamplerLayout.get() : _graphicsSamplerLayout.get();
 }
 
+bool LuisaShaderRuntime::ProbeBindlessBufferStage(bool compute) {
+    if (!_caps.DescriptorIndexing || _caps.MaxBindlessBufferDescriptors < kMaxBindlessDescriptors) {
+        RADRAY_WARN_LOG(
+            "Luisa {} bindless buffer heap unsupported by device capabilities (DescriptorIndexing={}, MaxBindlessBufferDescriptors={}, required={})",
+            compute ? "compute" : "graphics",
+            _caps.DescriptorIndexing,
+            _caps.MaxBindlessBufferDescriptors,
+            kMaxBindlessDescriptors);
+        return false;
+    }
+
+    const radray::gpu::ShaderStages stages = compute
+                                                 ? radray::gpu::ShaderStages{radray::gpu::ShaderStage::Compute}
+                                                 : (radray::gpu::ShaderStage::Vertex | radray::gpu::ShaderStage::Pixel);
+    auto* samplerLayout = SamplerGroupLayout(compute);
+    if (!samplerLayout) return false;
+
+    // Match Titan's worst-case Group 0 descriptor envelope alongside the 4096-descriptor
+    // variable-count bindless buffer heap so Vulkan ValidateLayoutLimits and driver checks
+    // verify maxBoundDescriptorSets, maxVariableDescriptorCount, and per-stage / aggregate
+    // storage-buffer and resource limits before startup lock commits.
+    radray::vector<radray::gpu::BindingDescriptor> group0Bindings;
+    const auto addGroup0 = [&](uint32_t bindingId,
+                               radray::gpu::BindingKind kind,
+                               radray::gpu::BindingRegisterClass regClass,
+                               uint32_t dxReg) {
+        radray::gpu::BindingDescriptor desc{};
+        desc.BindingId = bindingId;
+        desc.Kind = kind;
+        desc.Count = 1u;
+        desc.Stages = stages;
+        desc.D3D12 = radray::gpu::D3D12BindingDescriptor{
+            regClass, dxReg, 0u, radray::gpu::D3D12BufferPlacement::Table};
+        desc.Vulkan = radray::gpu::VulkanBindingDescriptor{
+            0u, bindingId, radray::gpu::VulkanBufferDescriptorPlacement::Regular};
+        group0Bindings.push_back(desc);
+    };
+    if (compute) {
+        // Compute envelope: TitanVsmCull360 (10 storage buffers) + TitanVisBufferResolve (4 SRV + 5 UAV textures).
+        addGroup0(0u, radray::gpu::BindingKind::RawBuffer, radray::gpu::BindingRegisterClass::SRV, 0u);
+        for (uint32_t i = 0u; i < 5u; ++i) {
+            addGroup0(1u + i, radray::gpu::BindingKind::StructuredBuffer, radray::gpu::BindingRegisterClass::SRV, 1u + i);
+        }
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            addGroup0(6u + i, radray::gpu::BindingKind::RWStructuredBuffer, radray::gpu::BindingRegisterClass::UAV, i);
+        }
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            addGroup0(10u + i, radray::gpu::BindingKind::Texture, radray::gpu::BindingRegisterClass::SRV, 6u + i);
+        }
+        for (uint32_t i = 0u; i < 5u; ++i) {
+            addGroup0(14u + i, radray::gpu::BindingKind::RWTexture, radray::gpu::BindingRegisterClass::UAV, 4u + i);
+        }
+    } else {
+        // Graphics envelope: TitanHdrForward / TitanVisBufferCutout (3 storage buffers + 6 sampled textures).
+        addGroup0(0u, radray::gpu::BindingKind::RawBuffer, radray::gpu::BindingRegisterClass::SRV, 0u);
+        addGroup0(1u, radray::gpu::BindingKind::StructuredBuffer, radray::gpu::BindingRegisterClass::SRV, 1u);
+        addGroup0(2u, radray::gpu::BindingKind::StructuredBuffer, radray::gpu::BindingRegisterClass::SRV, 2u);
+        for (uint32_t i = 0u; i < 6u; ++i) {
+            addGroup0(3u + i, radray::gpu::BindingKind::Texture, radray::gpu::BindingRegisterClass::SRV, 3u + i);
+        }
+    }
+
+    auto group0 = _device.CreateBindingGroupLayout({group0Bindings}).Release();
+    if (!group0) {
+        RADRAY_WARN_LOG("Device rejected mandatory {} Group 0 layout during bindless startup probe",
+                        compute ? "compute" : "graphics");
+        return false;
+    }
+
+    radray::gpu::BindingDescriptor bindlessBinding{};
+    bindlessBinding.BindingId = 0u;
+    bindlessBinding.Kind = radray::gpu::BindingKind::RawBuffer;
+    bindlessBinding.Count = kMaxBindlessDescriptors;
+    bindlessBinding.Stages = stages;
+    bindlessBinding.D3D12 = radray::gpu::D3D12BindingDescriptor{
+        radray::gpu::BindingRegisterClass::SRV, 0u, 2u, radray::gpu::D3D12BufferPlacement::Table};
+    bindlessBinding.Vulkan = radray::gpu::VulkanBindingDescriptor{
+        2u, 0u, radray::gpu::VulkanBufferDescriptorPlacement::Regular};
+    bindlessBinding.Flags = radray::gpu::BindingFlags{radray::gpu::BindingFlag::PartiallyBound} |
+                            radray::gpu::BindingFlag::VariableCount;
+    auto bindlessLayout = _device.CreateBindingGroupLayout({std::span{&bindlessBinding, 1u}}).Release();
+    if (!bindlessLayout) {
+        RADRAY_WARN_LOG(
+            "Device rejected mandatory {} bindless buffer layout ({} descriptors)",
+            compute ? "compute" : "graphics",
+            kMaxBindlessDescriptors);
+        return false;
+    }
+
+    const std::array<radray::gpu::PipelineLayoutGroupDescriptor, 3> groups{{
+        {0u, group0.get()},
+        {1u, samplerLayout},
+        {2u, bindlessLayout.get()},
+    }};
+    const radray::gpu::PushConstantDescriptor push{
+        .PushId = 0u,
+        .Size = 16u,
+        .Stages = stages,
+        .D3D12 = radray::gpu::PushConstantDescriptor::D3D12Location{0u, 0u},
+        .Vulkan = radray::gpu::PushConstantDescriptor::VulkanLocation{0u},
+    };
+    auto pipelineLayout = _device.CreatePipelineLayout({groups, std::span{&push, 1u}}).Release();
+    if (!pipelineLayout) {
+        RADRAY_WARN_LOG(
+            "Device rejected mandatory {} bindless pipeline layout ({} descriptors)",
+            compute ? "compute" : "graphics",
+            kMaxBindlessDescriptors);
+        return false;
+    }
+    return true;
+}
+
+bool LuisaShaderRuntime::ValidateGraphicsBindlessBufferSupport() {
+    if (_graphicsBindlessBufferSupported.has_value()) {
+        return *_graphicsBindlessBufferSupported;
+    }
+    const bool supported = ProbeBindlessBufferStage(false);
+    _graphicsBindlessBufferSupported = supported;
+    return supported;
+}
+
+bool LuisaShaderRuntime::ValidateComputeBindlessBufferSupport() {
+    if (_computeBindlessBufferSupported.has_value()) {
+        return *_computeBindlessBufferSupported;
+    }
+    const bool supported = ProbeBindlessBufferStage(true);
+    _computeBindlessBufferSupported = supported;
+    return supported;
+}
+
+bool LuisaShaderRuntime::ValidateBindlessBufferSupport() {
+    return ValidateGraphicsBindlessBufferSupport() && ValidateComputeBindlessBufferSupport();
+}
+
+bool LuisaShaderRuntime::ValidateIndependentBlendSupport() {
+    if (_independentBlendSupported.has_value()) {
+        return *_independentBlendSupported;
+    }
+    if (_caps.MaxColorAttachments < 2u) {
+        RADRAY_WARN_LOG(
+            "Independent per-target blending unavailable: MaxColorAttachments={} < 2",
+            _caps.MaxColorAttachments);
+        _independentBlendSupported = false;
+        return false;
+    }
+    auto program = Acquire(shaders::TerrainTranslucentHdrShaderDesc(3u));
+    if (!program) {
+        RADRAY_WARN_LOG("Independent per-target blending startup probe failed acquiring 2-target HDR translucent shader");
+        _independentBlendSupported = false;
+        return false;
+    }
+    LuisaGraphicsKey key{};
+    key.Primitive.FaceClockwise = radray::gpu::FrontFace::CW;
+    key.Primitive.Cull = radray::gpu::CullMode::Back;
+    SetPolygonMode(key.Primitive, _caps.NarrowQuadrilateralLines, false);
+    key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::RGBA16_FLOAT));
+    key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::R8_UNORM));
+    using radray::gpu::BlendFactor;
+    using radray::gpu::BlendOperation;
+    key.ColorTargets[0].Blend = radray::gpu::BlendState{
+        {BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha, BlendOperation::Add},
+        {BlendFactor::One, BlendFactor::OneMinusSrcAlpha, BlendOperation::Add}};
+    key.DepthStencil = radray::gpu::DepthStencilState{
+        .Format = radray::gpu::TextureFormat::D32_FLOAT,
+        .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
+    key.DepthStencil->DepthTestEnable = true;
+    key.DepthStencil->DepthWriteEnable = true;
+    key.VertexLayouts.push_back({0u, sizeof(TerrainHeader), radray::gpu::VertexStepMode::Instance});
+    key.VertexAttributes.push_back({0u, 0u, "ATTR", 0u, radray::gpu::VertexFormat::SINT32X3, 0u});
+    key.VertexAttributes.push_back({0u, 12u, "ATTR", 1u, radray::gpu::VertexFormat::FLOAT32, 1u});
+    key.VertexAttributes.push_back({0u, 16u, "ATTR", 2u, radray::gpu::VertexFormat::UINT32X3, 2u});
+
+    const bool supported = program.Graphics(key) != nullptr;
+    if (!supported) {
+        RADRAY_WARN_LOG(
+            "Device rejected Titan 2-target independent blending PSO (RGBA16_FLOAT blended + R8_UNORM unblended)");
+    }
+    _independentBlendSupported = supported;
+    return supported;
+}
+
 radray::gpu::BindingGroupLayout* LuisaShaderRuntime::BindlessGroupLayout(
     radray::gpu::BindingKind kind,
     bool compute,
     uint32_t spaceOrSet) {
+    if (kind == radray::gpu::BindingKind::RawBuffer) {
+        const bool stageSupported = compute ? ValidateComputeBindlessBufferSupport() : ValidateGraphicsBindlessBufferSupport();
+        if (!stageSupported) {
+            RADRAY_ERR_LOG(
+                "Luisa {} bindless buffer group layout rejected by startup support probe",
+                compute ? "compute" : "graphics");
+            return nullptr;
+        }
+    } else if (!_caps.DescriptorIndexing || _caps.MaxBindlessBufferDescriptors < kMaxBindlessDescriptors) {
+        RADRAY_ERR_LOG(
+            "Luisa bindless binding group layout requires DescriptorIndexing and >= {} descriptors (caps: indexing={}, max={})",
+            kMaxBindlessDescriptors,
+            _caps.DescriptorIndexing,
+            _caps.MaxBindlessBufferDescriptors);
+        return nullptr;
+    }
     for (const auto& entry : _bindlessLayouts) {
         if (entry.Kind == kind && entry.Compute == compute && entry.SpaceOrSet == spaceOrSet) {
             return entry.Layout.get();

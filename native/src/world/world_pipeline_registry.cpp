@@ -37,7 +37,9 @@ constexpr std::array<WorldPipelineDescriptor, 3> kBuiltInWorldPipelines{
          0u},
         &CreatePassthrough,
         false,
-        false},
+        false,
+        false,
+        0u},
     WorldPipelineDescriptor{
         "luciora:vanilla",
         {sizeof(luciora_gpu_extraction_profile),
@@ -50,7 +52,9 @@ constexpr std::array<WorldPipelineDescriptor, 3> kBuiltInWorldPipelines{
          0u},
         &CreateVanilla,
         false,
-        false},
+        false,
+        false,
+        0u},
     WorldPipelineDescriptor{
         "luciora:titan",
         {sizeof(luciora_gpu_extraction_profile),
@@ -63,8 +67,62 @@ constexpr std::array<WorldPipelineDescriptor, 3> kBuiltInWorldPipelines{
          0u},
         &CreateTitan,
         true,
-        true},
+        true,
+        true,
+        kTitanMinColorAttachments},
 };
+
+// Startup contract invariants for the built-in world pipelines:
+// - luciora:passthrough: LDR + Passthrough + NATIVE_RAW, zero extra stream/hardware requirements.
+// - luciora:vanilla: LDR + VanillaOrdered + NATIVE_RAW, zero extra stream/hardware requirements.
+// - luciora:titan: LinearHdrReactive + VanillaOrdered (classic ordered transparency) + TITAN_CLUSTER_SOA,
+//   requiring DescriptorIndexing (bindless), IndirectDraw, IndirectFirstInstance, IndependentBlend,
+//   and >= 5 color attachments at lock time.
+static_assert(
+    kBuiltInWorldPipelines[0].Id == "luciora:passthrough" &&
+    kBuiltInWorldPipelines[0].Profile.struct_size == sizeof(luciora_gpu_extraction_profile) &&
+    kBuiltInWorldPipelines[0].Profile.canvas_mode == LUCIORA_GPU_CANVAS_LDR &&
+    kBuiltInWorldPipelines[0].Profile.transparency_model == LUCIORA_GPU_TRANSPARENCY_PASSTHROUGH &&
+    kBuiltInWorldPipelines[0].Profile.terrain_layout == LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW &&
+    kBuiltInWorldPipelines[0].Profile.preferred_streams == LUCIORA_GPU_EXTRACT_NONE &&
+    kBuiltInWorldPipelines[0].Profile.required_capabilities == 0u &&
+    kBuiltInWorldPipelines[0].Profile.quad_stride_bytes == 0u &&
+    kBuiltInWorldPipelines[0].Profile.reserved == 0u &&
+    !kBuiltInWorldPipelines[0].RequiresBindless &&
+    !kBuiltInWorldPipelines[0].RequiresIndirectFirstInstance &&
+    !kBuiltInWorldPipelines[0].RequiresIndependentBlend &&
+    kBuiltInWorldPipelines[0].MinColorAttachments == 0u);
+
+static_assert(
+    kBuiltInWorldPipelines[1].Id == "luciora:vanilla" &&
+    kBuiltInWorldPipelines[1].Profile.struct_size == sizeof(luciora_gpu_extraction_profile) &&
+    kBuiltInWorldPipelines[1].Profile.canvas_mode == LUCIORA_GPU_CANVAS_LDR &&
+    kBuiltInWorldPipelines[1].Profile.transparency_model == LUCIORA_GPU_TRANSPARENCY_VANILLA_ORDERED &&
+    kBuiltInWorldPipelines[1].Profile.terrain_layout == LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW &&
+    kBuiltInWorldPipelines[1].Profile.preferred_streams == LUCIORA_GPU_EXTRACT_NONE &&
+    kBuiltInWorldPipelines[1].Profile.required_capabilities == 0u &&
+    kBuiltInWorldPipelines[1].Profile.quad_stride_bytes == 0u &&
+    kBuiltInWorldPipelines[1].Profile.reserved == 0u &&
+    !kBuiltInWorldPipelines[1].RequiresBindless &&
+    !kBuiltInWorldPipelines[1].RequiresIndirectFirstInstance &&
+    !kBuiltInWorldPipelines[1].RequiresIndependentBlend &&
+    kBuiltInWorldPipelines[1].MinColorAttachments == 0u);
+
+static_assert(
+    kBuiltInWorldPipelines[2].Id == "luciora:titan" &&
+    kBuiltInWorldPipelines[2].Profile.struct_size == sizeof(luciora_gpu_extraction_profile) &&
+    kBuiltInWorldPipelines[2].Profile.canvas_mode == LUCIORA_GPU_CANVAS_LINEAR_REACTIVE &&
+    kBuiltInWorldPipelines[2].Profile.transparency_model == LUCIORA_GPU_TRANSPARENCY_VANILLA_ORDERED &&
+    kBuiltInWorldPipelines[2].Profile.terrain_layout == LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA &&
+    (kBuiltInWorldPipelines[2].Profile.preferred_streams & LUCIORA_GPU_EXTRACT_MATERIAL_LUT) == 0u &&
+    kBuiltInWorldPipelines[2].Profile.preferred_streams == kTitanPreferredStreams &&
+    kBuiltInWorldPipelines[2].Profile.required_capabilities == 0u &&
+    kBuiltInWorldPipelines[2].Profile.quad_stride_bytes == 0u &&
+    kBuiltInWorldPipelines[2].Profile.reserved == 0u &&
+    kBuiltInWorldPipelines[2].RequiresBindless &&
+    kBuiltInWorldPipelines[2].RequiresIndirectFirstInstance &&
+    kBuiltInWorldPipelines[2].RequiresIndependentBlend &&
+    kBuiltInWorldPipelines[2].MinColorAttachments == kTitanMinColorAttachments);
 }  // namespace
 
 std::span<const WorldPipelineDescriptor> ListWorldPipelines() noexcept {

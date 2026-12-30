@@ -12,11 +12,13 @@
 #include "graph/resource_uploads.h"
 #include "graph/timestamp_queries.h"
 #include "pipeline/luisa_pass.h"
+#include "pipeline/pass_layout.h"
 #include "pipeline/raster_records.h"
 #include "program/immediate_pipeline.h"
 #include "program/luisa_program.h"
 #include "program/rhi_pipeline_library.h"
 #include "program/rhi_program.h"
+#include "session/renderer.h"
 #include "shader/titan_cull_shaders.h"
 #include "shader/titan_lighting_shaders.h"
 #include "shader/titan_pipeline_shaders.h"
@@ -981,7 +983,162 @@ struct TestHarness {
     }
 };
 
-bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
+struct ProxyDeviceFaults {
+    bool FailGraphicsBindlessLayout{false};
+    bool FailComputeBindlessLayout{false};
+    uint32_t MaxAggregateStorageBuffers{0u};
+    bool FailIndependentBlend{false};
+};
+
+// Lightweight non-owning Device proxy for injecting backend-level bindless layout, aggregate
+// pipeline-layout, and independent-blend rejections without mutating the underlying GPU device.
+class ProxyGpuDevice final : public radray::gpu::Device {
+public:
+    ProxyGpuDevice(radray::gpu::Device& inner, ProxyDeviceFaults faults) noexcept
+        : _inner(inner), _faults(faults) {}
+
+    bool IsValid() const noexcept override { return _inner.IsValid(); }
+    void Destroy() noexcept override {}
+    bool IsDeviceLost() const noexcept override { return _inner.IsDeviceLost(); }
+    radray::gpu::GpuBackend GetBackend() noexcept override { return _inner.GetBackend(); }
+    radray::Nullable<radray::gpu::DeviceExtension*> QueryExtension(std::string_view name) noexcept override {
+        return _inner.QueryExtension(name);
+    }
+    radray::gpu::CapabilityValue QueryCapability(std::string_view name) const noexcept override {
+        return _inner.QueryCapability(name);
+    }
+    const radray::gpu::GpuDeviceCapabilities& GetCapabilities() const noexcept override {
+        return _inner.GetCapabilities();
+    }
+    radray::gpu::GpuMemoryBudget QueryMemoryBudget() const noexcept override { return _inner.QueryMemoryBudget(); }
+    radray::gpu::TextureSupport QueryTextureSupport(const radray::gpu::TextureSupportQuery& query) const noexcept override {
+        return _inner.QueryTextureSupport(query);
+    }
+    radray::gpu::AttachmentResolveSupport QueryAttachmentResolveSupport(
+        radray::gpu::TextureFormat format, uint32_t samples) const noexcept override {
+        return _inner.QueryAttachmentResolveSupport(format, samples);
+    }
+    radray::Nullable<radray::gpu::CommandQueue*> GetCommandQueue(
+        radray::gpu::QueueType type, uint32_t slot = 0) noexcept override {
+        return _inner.GetCommandQueue(type, slot);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::CommandAllocator>> CreateCommandAllocator(
+        radray::gpu::CommandQueue* queue) noexcept override {
+        return _inner.CreateCommandAllocator(queue);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::CommandBuffer>> CreateCommandBuffer(
+        radray::gpu::CommandAllocator* allocator) noexcept override {
+        return _inner.CreateCommandBuffer(allocator);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::Fence>> CreateFence() noexcept override {
+        return _inner.CreateFence();
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::QueryPool>> CreateQueryPool(
+        const radray::gpu::QueryPoolDescriptor& desc) noexcept override {
+        return _inner.CreateQueryPool(desc);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::Buffer>> CreateBuffer(
+        const radray::gpu::BufferDescriptor& desc) noexcept override {
+        return _inner.CreateBuffer(desc);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::Texture>> CreateTexture(
+        const radray::gpu::TextureDescriptor& desc) noexcept override {
+        return _inner.CreateTexture(desc);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::TextureView>> CreateTextureView(
+        const radray::gpu::TextureViewDescriptor& desc) noexcept override {
+        return _inner.CreateTextureView(desc);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::Shader>> CreateShader(
+        const radray::gpu::ShaderDescriptor& desc) noexcept override {
+        return _inner.CreateShader(desc);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::BindingGroupLayout>> CreateBindingGroupLayout(
+        const radray::gpu::BindingGroupLayoutDescriptor& desc) noexcept override {
+        for (const auto& b : desc.Bindings) {
+            if (b.Flags.HasFlag(radray::gpu::BindingFlag::VariableCount)) {
+                const bool isCompute = b.Stages.HasFlag(radray::gpu::ShaderStage::Compute);
+                const bool isGraphics = b.Stages.HasFlag(radray::gpu::ShaderStage::Vertex) ||
+                                        b.Stages.HasFlag(radray::gpu::ShaderStage::Pixel);
+                if (isGraphics && _faults.FailGraphicsBindlessLayout) {
+                    ++GraphicsBindlessLayoutRejections;
+                    return nullptr;
+                }
+                if (isCompute && _faults.FailComputeBindlessLayout) {
+                    ++ComputeBindlessLayoutRejections;
+                    return nullptr;
+                }
+            }
+        }
+        return _inner.CreateBindingGroupLayout(desc);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::PipelineLayout>> CreatePipelineLayout(
+        const radray::gpu::PipelineLayoutDescriptor& desc) noexcept override {
+        if (_faults.MaxAggregateStorageBuffers > 0u) {
+            uint64_t totalStorage = 0u;
+            for (const auto& group : desc.Groups) {
+                if (!group.Layout) continue;
+                for (const auto& b : group.Layout->GetDesc().Bindings) {
+                    using radray::gpu::BindingKind;
+                    if (b.Kind == BindingKind::StructuredBuffer || b.Kind == BindingKind::RWStructuredBuffer ||
+                        b.Kind == BindingKind::RawBuffer || b.Kind == BindingKind::RWRawBuffer) {
+                        totalStorage += b.Count;
+                    }
+                }
+            }
+            if (totalStorage > _faults.MaxAggregateStorageBuffers) {
+                ++AggregatePipelineLayoutRejections;
+                return nullptr;
+            }
+        }
+        return _inner.CreatePipelineLayout(desc);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::ShaderParameterSet>> CreateShaderParameterSet(
+        const radray::gpu::ShaderParameterSetDescriptor& desc) noexcept override {
+        return _inner.CreateShaderParameterSet(desc);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::PipelineCache>> CreatePipelineCache(
+        std::span<const radray::byte> data = {}) noexcept override {
+        return _inner.CreatePipelineCache(data);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::GraphicsPipelineState>> CreateGraphicsPipelineState(
+        const radray::gpu::GraphicsPipelineStateDescriptor& desc) noexcept override {
+        if (_faults.FailIndependentBlend && desc.ColorTargets.size() > 1u) {
+            const auto& first = desc.ColorTargets.front();
+            for (size_t i = 1u; i < desc.ColorTargets.size(); ++i) {
+                if (desc.ColorTargets[i].Blend != first.Blend ||
+                    desc.ColorTargets[i].WriteMask != first.WriteMask) {
+                    ++IndependentBlendRejections;
+                    return nullptr;
+                }
+            }
+        }
+        return _inner.CreateGraphicsPipelineState(desc);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::ComputePipelineState>> CreateComputePipelineState(
+        const radray::gpu::ComputePipelineStateDescriptor& desc) noexcept override {
+        return _inner.CreateComputePipelineState(desc);
+    }
+    radray::Nullable<radray::unique_ptr<radray::gpu::Sampler>> CreateSampler(
+        const radray::gpu::SamplerDescriptor& desc) noexcept override {
+        return _inner.CreateSampler(desc);
+    }
+    radray::Nullable<radray::gpu::Sampler*> GetOrCreateSampler(
+        const radray::gpu::SamplerDescriptor& desc) noexcept override {
+        return _inner.GetOrCreateSampler(desc);
+    }
+
+    uint32_t GraphicsBindlessLayoutRejections{0u};
+    uint32_t ComputeBindlessLayoutRejections{0u};
+    uint32_t AggregatePipelineLayoutRejections{0u};
+    uint32_t IndependentBlendRejections{0u};
+
+private:
+    radray::gpu::Device& _inner;
+    ProxyDeviceFaults _faults;
+};
+
+bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName, uint32_t& titanBackendsExecuted) {
     radray::unique_ptr<TestHarness> h;
     if (!TestHarness::Create(backend, h)) {
         std::fprintf(stderr, "world_depth_test: failed initializing %s backend\n", backendName);
@@ -994,9 +1151,20 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
     CHECK(titan->Configure(R"({"autoExposure":false,"exposureEv":0.0,"bloomStrength":0.0,"viewTransform":"clamp"})"));
     CHECK(h->UploadStaticTextures(*vanilla));
 
-    const auto& suiteCaps = h->Pipeline->Luisa().Caps();
-    const bool hasBindless = suiteCaps.DescriptorIndexing && suiteCaps.IndirectDraw && suiteCaps.IndirectFirstInstance &&
-                             suiteCaps.MaxDrawIndirectCount > 0u;
+    auto& suiteLuisa = h->Pipeline->Luisa();
+    const auto& suiteCaps = suiteLuisa.Caps();
+    const bool titanEligible =
+        suiteCaps.DescriptorIndexing &&
+        suiteCaps.MaxBindlessBufferDescriptors >= LuisaShaderRuntime::kMaxBindlessDescriptors &&
+        suiteCaps.IndirectDraw &&
+        suiteCaps.IndirectFirstInstance &&
+        suiteCaps.MaxDrawIndirectCount > 0u &&
+        suiteCaps.MaxColorAttachments >= kTitanMinColorAttachments &&
+        suiteLuisa.ValidateBindlessBufferSupport() &&
+        suiteLuisa.ValidateIndependentBlendSupport();
+    if (titanEligible) {
+        ++titanBackendsExecuted;
+    }
 
     // -------------------------------------------------------------------------
     // Suite 1: Vanilla partial scissor + DrawSeparate (Kind=1) + repeated split-scissor draws
@@ -1054,7 +1222,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
     // -------------------------------------------------------------------------
     // Suite 2: Titan TITAN_CLUSTER_SOA DrawSeparate (Kind=1) + partial scissor (VisBuffer) + split scissor (ForwardOrdered0A)
     // -------------------------------------------------------------------------
-    if (hasBindless) {
+    if (titanEligible) {
         std::vector<uint8_t> heap;
         luciora_terrain_section_desc frontSec{};
         const QuadSpec fullFront = MakeFrontQuad(2.0f, 0.0f, 0.0f, float(kWidth), float(kHeight));
@@ -1185,7 +1353,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
     };
 
     CHECK(runCutoutParity(*vanilla, LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW, false, 30u));
-    if (hasBindless) {
+    if (titanEligible) {
         CHECK(runCutoutParity(*titan, LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, true, 40u));
 
         // ---------------------------------------------------------------------
@@ -21018,17 +21186,1631 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
         std::printf("world_depth_test: %s Suite14 P0-01 FullWorkgroups & Retirement PASS\n", backendName);
     }
 
-    std::printf("world_depth_test: %s PASSED (bindless=%d)\n", backendName, hasBindless ? 1 : 0);
+    // =========================================================================
+    // Suite 15: P0-06 Titan Classic Ordered Transparency & Startup Hardware Contract
+    // =========================================================================
+    {
+        auto profilesEqual = [](const luciora_gpu_extraction_profile& a,
+                                const luciora_gpu_extraction_profile& b) noexcept {
+            return a.struct_size == b.struct_size &&
+                   a.canvas_mode == b.canvas_mode &&
+                   a.transparency_model == b.transparency_model &&
+                   a.terrain_layout == b.terrain_layout &&
+                   a.preferred_streams == b.preferred_streams &&
+                   a.required_capabilities == b.required_capabilities &&
+                   a.quad_stride_bytes == b.quad_stride_bytes &&
+                   a.reserved == b.reserved;
+        };
+
+        // 15A: Built-in registry profiles and instantiated pipeline contracts for all 3 world pipelines.
+        const auto listed = ListWorldPipelines();
+        CHECK(listed.size() == 3u);
+        const auto* passthroughDesc = FindWorldPipeline("luciora:passthrough");
+        const auto* vanillaDesc = FindWorldPipeline("luciora:vanilla");
+        const auto* titanDesc = FindWorldPipeline("luciora:titan");
+        CHECK(passthroughDesc != nullptr && vanillaDesc != nullptr && titanDesc != nullptr);
+        CHECK(FindWorldPipeline("") == nullptr && FindWorldPipeline("luciora:unknown") == nullptr);
+        CHECK(CreateWorldPipeline("") == nullptr && CreateWorldPipeline("luciora:unknown") == nullptr);
+
+        // Preserve luciora:passthrough (LDR raw, Passthrough) untouched.
+        CHECK(passthroughDesc->Profile.struct_size == sizeof(luciora_gpu_extraction_profile));
+        CHECK(passthroughDesc->Profile.canvas_mode == LUCIORA_GPU_CANVAS_LDR);
+        CHECK(passthroughDesc->Profile.transparency_model == LUCIORA_GPU_TRANSPARENCY_PASSTHROUGH);
+        CHECK(passthroughDesc->Profile.terrain_layout == LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW);
+        CHECK(passthroughDesc->Profile.preferred_streams == LUCIORA_GPU_EXTRACT_NONE);
+        CHECK(passthroughDesc->Profile.required_capabilities == 0u);
+        CHECK(passthroughDesc->Profile.quad_stride_bytes == 0u);
+        CHECK(passthroughDesc->Profile.reserved == 0u);
+        CHECK(!passthroughDesc->RequiresBindless && !passthroughDesc->RequiresIndirectFirstInstance);
+        CHECK(passthroughDesc->MinColorAttachments == 0u);
+        auto passthroughPipe = CreateWorldPipeline("luciora:passthrough");
+        CHECK(passthroughPipe != nullptr);
+        CHECK(passthroughPipe->Mode() == CanvasMode::LdrPassthrough);
+        CHECK(passthroughPipe->Translucency().Model == TransparencyModel::Passthrough);
+
+        // Preserve luciora:vanilla (LDR raw, VanillaOrdered) untouched.
+        CHECK(vanillaDesc->Profile.struct_size == sizeof(luciora_gpu_extraction_profile));
+        CHECK(vanillaDesc->Profile.canvas_mode == LUCIORA_GPU_CANVAS_LDR);
+        CHECK(vanillaDesc->Profile.transparency_model == LUCIORA_GPU_TRANSPARENCY_VANILLA_ORDERED);
+        CHECK(vanillaDesc->Profile.terrain_layout == LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW);
+        CHECK(vanillaDesc->Profile.preferred_streams == LUCIORA_GPU_EXTRACT_NONE);
+        CHECK(vanillaDesc->Profile.required_capabilities == 0u);
+        CHECK(vanillaDesc->Profile.quad_stride_bytes == 0u);
+        CHECK(vanillaDesc->Profile.reserved == 0u);
+        CHECK(!vanillaDesc->RequiresBindless && !vanillaDesc->RequiresIndirectFirstInstance);
+        CHECK(vanillaDesc->MinColorAttachments == 0u);
+        auto vanillaPipe = CreateWorldPipeline("luciora:vanilla");
+        CHECK(vanillaPipe != nullptr);
+        CHECK(vanillaPipe->Mode() == CanvasMode::LdrPassthrough);
+        CHECK(vanillaPipe->Translucency().Model == TransparencyModel::VanillaOrdered);
+
+        // Lock luciora:titan to LinearHdrReactive + VanillaOrdered + TITAN_CLUSTER_SOA + startup hardware caps.
+        constexpr uint32_t kExpectedTitanStreams =
+            LUCIORA_GPU_EXTRACT_MATERIALS | LUCIORA_GPU_EXTRACT_PURE_VOXEL_AO |
+            LUCIORA_GPU_EXTRACT_PBR_ATLASES | LUCIORA_GPU_EXTRACT_ENVIRONMENT |
+            LUCIORA_GPU_EXTRACT_TEMPORAL_HISTORY | LUCIORA_GPU_EXTRACT_RESIDENT_360;
+        CHECK(titanDesc->Profile.struct_size == sizeof(luciora_gpu_extraction_profile));
+        CHECK(titanDesc->Profile.canvas_mode == LUCIORA_GPU_CANVAS_LINEAR_REACTIVE);
+        CHECK(titanDesc->Profile.transparency_model == LUCIORA_GPU_TRANSPARENCY_VANILLA_ORDERED);
+        CHECK(titanDesc->Profile.transparency_model != LUCIORA_GPU_TRANSPARENCY_PHYSICAL);
+        CHECK(titanDesc->Profile.transparency_model != LUCIORA_GPU_TRANSPARENCY_PASSTHROUGH);
+        CHECK(titanDesc->Profile.terrain_layout == LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA);
+        CHECK((titanDesc->Profile.preferred_streams & LUCIORA_GPU_EXTRACT_MATERIAL_LUT) == 0u);
+        CHECK(titanDesc->Profile.preferred_streams == kExpectedTitanStreams);
+        CHECK(titanDesc->Profile.required_capabilities == 0u);
+        CHECK(titanDesc->Profile.quad_stride_bytes == 0u);
+        CHECK(titanDesc->Profile.reserved == 0u);
+        CHECK(titanDesc->RequiresBindless && titanDesc->RequiresIndirectFirstInstance &&
+              titanDesc->RequiresIndependentBlend);
+        CHECK(titanDesc->MinColorAttachments == kTitanMinColorAttachments);
+        auto titanPipe = CreateWorldPipeline("luciora:titan");
+        CHECK(titanPipe != nullptr);
+        CHECK(titanPipe->Mode() == CanvasMode::LinearHdrReactive);
+        CHECK(titanPipe->Translucency().Model == TransparencyModel::VanillaOrdered);
+
+        // 15B: Renderer::LockWorldRenderer startup hardware capability enforcement, backend probe
+        // fault injection (graphics/compute bindless, aggregate pipeline layout, independent blend),
+        // validation-disabled parity, and fallback isolation with nonempty vanilla terrain submission.
+        {
+            const luciora_gpu_extraction_profile sentinel{
+                0xDEADBEEFu,
+                99u,
+                99u,
+                LUCIORA_GPU_TERRAIN_LAYOUT_VANILLA_SLIM,
+                0x1234u,
+                0x5678u,
+                77u,
+                88u};
+
+            // Actual-device eligibility: test directly against real suiteCaps (no artificial raising).
+            if (titanEligible) {
+                radray::unique_ptr<Renderer> realRenderer;
+                CHECK(Renderer::Create(*h->DeviceCtx, suiteCaps, "", 0u, realRenderer) && realRenderer != nullptr);
+                luciora_gpu_extraction_profile outProf = sentinel;
+                CHECK(!realRenderer->LockWorldRenderer("luciora:nonexistent", outProf));
+                CHECK(profilesEqual(outProf, sentinel));
+                CHECK(realRenderer->LockWorldRenderer("luciora:titan", outProf));
+                CHECK(profilesEqual(outProf, titanDesc->Profile));
+                luciora_gpu_extraction_profile relockProf = sentinel;
+                CHECK(!realRenderer->LockWorldRenderer("luciora:vanilla", relockProf));
+                CHECK(profilesEqual(relockProf, sentinel));
+                CHECK(!realRenderer->LockWorldRenderer("luciora:titan", relockProf));
+                CHECK(profilesEqual(relockProf, sentinel));
+
+                // Exact-boundary positive control on real capable hardware: 5 color attachments & 4096 bindless descriptors.
+                DeviceCaps exactBoundary = suiteCaps;
+                exactBoundary.MaxColorAttachments = kTitanMinColorAttachments;
+                exactBoundary.MaxBindlessBufferDescriptors = LuisaShaderRuntime::kMaxBindlessDescriptors;
+                radray::unique_ptr<Renderer> boundaryRenderer;
+                CHECK(Renderer::Create(*h->DeviceCtx, exactBoundary, "", 0u, boundaryRenderer) && boundaryRenderer != nullptr);
+                luciora_gpu_extraction_profile boundaryProf = sentinel;
+                CHECK(boundaryRenderer->LockWorldRenderer("luciora:titan", boundaryProf));
+                CHECK(profilesEqual(boundaryProf, titanDesc->Profile));
+            } else {
+                // Unsupported real device must reject Titan cleanly and fall back to vanilla.
+                radray::unique_ptr<Renderer> unsupportedRenderer;
+                CHECK(Renderer::Create(*h->DeviceCtx, suiteCaps, "", 0u, unsupportedRenderer) &&
+                      unsupportedRenderer != nullptr);
+                luciora_gpu_extraction_profile outProf = sentinel;
+                CHECK(!unsupportedRenderer->LockWorldRenderer("luciora:titan", outProf));
+                CHECK(profilesEqual(outProf, sentinel));
+                CHECK(unsupportedRenderer->LockWorldRenderer("luciora:vanilla", outProf));
+                CHECK(profilesEqual(outProf, vanillaDesc->Profile));
+            }
+
+            // Synthetic single-capability degradation tests (strictly negative-boundary assertions).
+            DeviceCaps syntheticBaseCaps = suiteCaps;
+            syntheticBaseCaps.DescriptorIndexing = true;
+            syntheticBaseCaps.MaxBindlessBufferDescriptors = LuisaShaderRuntime::kMaxBindlessDescriptors;
+            syntheticBaseCaps.IndirectDraw = true;
+            syntheticBaseCaps.IndirectFirstInstance = true;
+            syntheticBaseCaps.MaxDrawIndirectCount = std::max(1u, syntheticBaseCaps.MaxDrawIndirectCount);
+            syntheticBaseCaps.MaxColorAttachments = std::max(kTitanMinColorAttachments, syntheticBaseCaps.MaxColorAttachments);
+
+            for (uint32_t capCase = 0u; capCase < 7u; ++capCase) {
+                DeviceCaps degraded = syntheticBaseCaps;
+                if (capCase == 0u) degraded.DescriptorIndexing = false;
+                if (capCase == 1u) degraded.IndirectDraw = false;
+                if (capCase == 2u) degraded.IndirectFirstInstance = false;
+                if (capCase == 3u) degraded.MaxDrawIndirectCount = 0u;
+                if (capCase == 4u) degraded.MaxColorAttachments = kTitanMinColorAttachments - 1u;
+                if (capCase == 5u) degraded.MaxBindlessBufferDescriptors = LuisaShaderRuntime::kMaxBindlessDescriptors - 1u;
+                if (capCase == 6u) degraded.MaxBindlessBufferDescriptors = 0u;
+
+                radray::unique_ptr<Renderer> renderer;
+                CHECK(Renderer::Create(*h->DeviceCtx, degraded, "", 0u, renderer) && renderer != nullptr);
+                luciora_gpu_extraction_profile outProf = sentinel;
+                CHECK(!renderer->LockWorldRenderer("luciora:titan", outProf));
+                CHECK(profilesEqual(outProf, sentinel));
+
+                CHECK(renderer->LockWorldRenderer("luciora:vanilla", outProf));
+                CHECK(profilesEqual(outProf, vanillaDesc->Profile));
+
+                luciora_gpu_extraction_profile secondProf = sentinel;
+                CHECK(!renderer->LockWorldRenderer("luciora:passthrough", secondProf));
+                CHECK(profilesEqual(secondProf, sentinel));
+            }
+
+            // LuisaShaderRuntime directly rejects bindless layout acquisition and startup probes when
+            // DescriptorIndexing is enabled but usable descriptor capacity is below 4096.
+            {
+                DeviceCaps lowBindless = syntheticBaseCaps;
+                lowBindless.DescriptorIndexing = true;
+                lowBindless.MaxBindlessBufferDescriptors = LuisaShaderRuntime::kMaxBindlessDescriptors - 1u;
+                auto lowLuisa = LuisaShaderRuntime::Create(*h->DeviceCtx, lowBindless, "");
+                CHECK(lowLuisa != nullptr);
+                CHECK(!lowLuisa->ValidateGraphicsBindlessBufferSupport());
+                CHECK(!lowLuisa->ValidateComputeBindlessBufferSupport());
+                CHECK(!lowLuisa->ValidateBindlessBufferSupport());
+                CHECK(lowLuisa->BindlessGroupLayout(radray::gpu::BindingKind::RawBuffer, false, 2u) == nullptr);
+                CHECK(lowLuisa->BindlessGroupLayout(radray::gpu::BindingKind::RawBuffer, true, 2u) == nullptr);
+            }
+
+            // luciora:passthrough locks cleanly even when all Titan hardware capabilities are absent.
+            {
+                DeviceCaps minimal = syntheticBaseCaps;
+                minimal.DescriptorIndexing = false;
+                minimal.MaxBindlessBufferDescriptors = 0u;
+                minimal.IndirectDraw = false;
+                minimal.IndirectFirstInstance = false;
+                minimal.MaxDrawIndirectCount = 0u;
+                minimal.MaxColorAttachments = 4u;
+
+                radray::unique_ptr<Renderer> renderer;
+                CHECK(Renderer::Create(*h->DeviceCtx, minimal, "", 0u, renderer) && renderer != nullptr);
+                luciora_gpu_extraction_profile outProf = sentinel;
+                CHECK(!renderer->LockWorldRenderer("luciora:titan", outProf));
+                CHECK(profilesEqual(outProf, sentinel));
+                CHECK(renderer->LockWorldRenderer("luciora:passthrough", outProf));
+                CHECK(profilesEqual(outProf, passthroughDesc->Profile));
+            }
+
+            // Real backend-level fault injection tests on capable hardware (ISSUE-6, ISSUE-7, ISSUE-4):
+            // verify failed graphics bindless layout -> vanilla lock -> nonempty native-raw terrain submission,
+            // compute-only bindless rejection, aggregate pipeline-layout rejection, and independent-blend rejection.
+            if (titanEligible) {
+                std::vector<uint8_t> vanillaHeap;
+                luciora_terrain_section_desc vanillaSec{};
+                const QuadSpec fullQuad = MakeFrontQuad(2.0f, 0.0f, 0.0f, float(kWidth), float(kHeight));
+                CHECK(AppendSectionToHeap(vanillaHeap, 1u, {-2, -2, -2}, LUCIORA_SOLID,
+                                          LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW, false,
+                                          {&fullQuad, 1u}, 1u, vanillaSec));
+                CHECK(h->UploadHeap(*vanilla, vanillaHeap));
+
+                const auto buildNonemptyVanillaTerrainCmds = [&](uint64_t epoch) {
+                    std::vector<radray::byte> cmds;
+                    struct PhaseCmd {
+                        uint32_t Op, Size, Phase, Reserved;
+                    };
+                    AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+
+                    const luciora_world_view_desc view = MakeBaseView();
+                    WorldFrameContext ctx{};
+                    ctx.Block = &h->AtlasTex;
+                    ctx.Lightmap = &h->LightTex;
+                    ctx.MainDepth = &h->DepthTex;
+                    ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                    ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+                    ctx.AtlasSamplerFormat = 28u;
+                    ctx.AtlasSampling = {0u, kAtlasMips, 1000.0f, 4u};
+
+                    std::vector<radray::byte> corePayload;
+                    AppendPod(corePayload, view);
+                    Pad8(corePayload);
+                    AppendPod(corePayload, ctx);
+
+                    struct ResEntry {
+                        uint64_t Id;
+                        luciora_gpu_buffer* Buf;
+                    } resEntry{1u, &h->HeapBuf};
+                    std::vector<radray::byte> resPayload;
+                    AppendPod(resPayload, resEntry);
+
+                    std::vector<radray::byte> deltaPayload;
+                    const uint32_t updatedBytes = sizeof(luciora_terrain_section_desc);
+                    const uint32_t visibleBytes = sizeof(uint32_t);
+                    const uint32_t zero = 0u;
+                    const uint32_t visId = 1u;
+                    AppendPod(deltaPayload, updatedBytes);
+                    AppendPod(deltaPayload, visibleBytes);
+                    AppendPod(deltaPayload, zero);
+                    AppendPod(deltaPayload, zero);
+                    AppendPod(deltaPayload, vanillaSec);
+                    AppendPod(deltaPayload, visId);
+
+                    std::vector<radray::byte> sceneBody;
+                    auto appendChunk = [&](uint32_t tag, const std::vector<radray::byte>& payload) {
+                        struct ChunkHdr {
+                            uint32_t Tag, PayloadBytes;
+                        } ch{tag, static_cast<uint32_t>(payload.size())};
+                        AppendPod(sceneBody, ch);
+                        sceneBody.insert(sceneBody.end(), payload.begin(), payload.end());
+                        Pad8(sceneBody);
+                    };
+                    appendChunk(1u, corePayload);
+                    appendChunk(2u, resPayload);
+                    appendChunk(3u, deltaPayload);
+
+                    struct SceneEnvelope {
+                        uint32_t Op, TotalSize;
+                        uint64_t Epoch;
+                        uint32_t Options, ChunkCount;
+                        int64_t Now, Fade;
+                    } env{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + sceneBody.size()), epoch, 0u, 3u, 1000, 0};
+                    AppendPod(cmds, env);
+                    cmds.insert(cmds.end(), sceneBody.begin(), sceneBody.end());
+
+                    wire::Pass pass{};
+                    pass.Opcode = 12u;
+                    pass.Size = sizeof(wire::Pass) + 2u * sizeof(wire::Attachment);
+                    pass.Colors = 1u;
+                    pass.Depth = 1u;
+                    pass.Area = {0, 0, kWidth, kHeight};
+                    AppendPod(cmds, pass);
+
+                    wire::Attachment colorAtt{};
+                    colorAtt.View = {&h->ColorTex, 0u, 0u};
+                    colorAtt.Clear = 1u;
+                    colorAtt.Value = {{0.05f, 0.1f, 0.25f, 1.0f}};
+                    AppendPod(cmds, colorAtt);
+
+                    wire::Attachment depthAtt{};
+                    depthAtt.View = {&h->DepthTex, 0u, 0u};
+                    depthAtt.Clear = 1u;
+                    depthAtt.Value = {{0.0f, 0.0f, 0.0f, 0.0f}};
+                    AppendPod(cmds, depthAtt);
+
+                    WorldDraw domain{};
+                    domain.Opcode = 27u;
+                    domain.Size = sizeof(WorldDraw);
+                    domain.Domain = LUCIORA_WORLD_LIT;
+                    domain.Layer = 1u;
+                    domain.Atlas = 0u;
+                    domain.Light = 1u;
+                    domain.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                    domain.Semantic = static_cast<uint32_t>(SemanticKind::ManagedTerrain);
+                    domain.Sky = UINT32_MAX;
+                    domain.Clouds = UINT32_MAX;
+                    domain.CloudsDepth = UINT32_MAX;
+                    domain.Water = UINT32_MAX;
+                    domain.Overlay = UINT32_MAX;
+                    AppendPod(cmds, domain);
+
+                    wire::Draw draw{};
+                    draw.Opcode = 14u;
+                    draw.Size = sizeof(wire::Draw) + 2u * sizeof(wire::Binding);
+                    draw.Kind = 3u;
+                    draw.Count = 1u;
+                    draw.Instances = 1u;
+                    draw.Scissor = {0, 0, kWidth, kHeight};
+                    draw.Bindings = 2u;
+                    AppendPod(cmds, draw);
+
+                    wire::Binding bAtlas{};
+                    bAtlas.Resource = reinterpret_cast<uint64_t>(&h->AtlasTex);
+                    bAtlas.Kind = 5u;
+                    bAtlas.Format = 28u;
+                    bAtlas.Slot = 0u;
+                    bAtlas.Sampling = {0u, kAtlasMips, 1000.0f, 4u};
+                    AppendPod(cmds, bAtlas);
+
+                    wire::Binding bLight{};
+                    bLight.Resource = reinterpret_cast<uint64_t>(&h->LightTex);
+                    bLight.Kind = 5u;
+                    bLight.Format = 12u;
+                    bLight.Slot = 1u;
+                    bLight.Sampling = {0u, 1u, 0.0f, 1u};
+                    AppendPod(cmds, bLight);
+
+                    struct EndPassCmd {
+                        uint32_t Op, Size;
+                    } endPass{13u, sizeof(EndPassCmd)};
+                    AppendPod(cmds, endPass);
+                    AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+                    return cmds;
+                };
+
+                const auto submitAndVerifyVanillaTerrain = [&](Renderer& renderer, uint64_t epoch) {
+                    const auto cmds = buildNonemptyVanillaTerrainCmds(epoch);
+                    BatchEnvelope env{};
+                    env.Batch.struct_size = sizeof(env.Batch);
+                    env.Batch.commands = cmds.data();
+                    env.Batch.command_bytes = cmds.size();
+                    env.Sequence = 1u;
+                    FrameExecution exec{};
+                    CHECK(renderer.SubmitFrame(
+                        h->FakeOwner, env, exec, [] { return true; }, [] {}));
+                    renderer.Finish();
+                    CHECK(!renderer.IsTerminal());
+
+                    // Read back rendered ColorTex & DepthTex to prove nonempty native-raw terrain actually rendered.
+                    FrameReadout ro{};
+                    CHECK(h->ExecuteBatch(*vanilla, {}, {}, true, true, UINT32_MAX, &ro));
+                    CHECK(ro.MainDepth[32u * kWidth + 32u] > 0.04f);
+                    CHECK(ro.Color[(32u * kWidth + 32u) * 4u + 0u] > 150u);
+                    return true;
+                };
+
+                // ISSUE-6 (a): Graphics bindless layout rejected -> Titan lock fails -> Vanilla locks and
+                // deterministically renders nonempty native-raw terrain without re-requesting the rejected heap.
+                {
+                    auto proxy = radray::make_shared<ProxyGpuDevice>(
+                        h->DeviceCtx->GetDevice(),
+                        ProxyDeviceFaults{.FailGraphicsBindlessLayout = true});
+                    radray::DeviceContext proxyCtx{proxy, &h->DeviceCtx->GetQueue()};
+                    radray::unique_ptr<Renderer> r;
+                    CHECK(Renderer::Create(proxyCtx, suiteCaps, "", 0u, r) && r != nullptr);
+                    luciora_gpu_extraction_profile outProf = sentinel;
+                    CHECK(!r->LockWorldRenderer("luciora:titan", outProf));
+                    CHECK(profilesEqual(outProf, sentinel));
+                    CHECK(proxy->GraphicsBindlessLayoutRejections == 1u);
+
+                    // Cached graphics probe prevents retrying the rejected bindless buffer layout.
+                    CHECK(!r->Pipeline().LuisaRuntime().ValidateGraphicsBindlessBufferSupport());
+                    CHECK(r->Pipeline().LuisaRuntime().BindlessGroupLayout(
+                              radray::gpu::BindingKind::RawBuffer, false, 2u) == nullptr);
+                    CHECK(proxy->GraphicsBindlessLayoutRejections == 1u);
+
+                    CHECK(r->LockWorldRenderer("luciora:vanilla", outProf));
+                    CHECK(profilesEqual(outProf, vanillaDesc->Profile));
+                    CHECK(submitAndVerifyVanillaTerrain(*r, 1520u));
+                    CHECK(proxy->GraphicsBindlessLayoutRejections == 1u);
+                }
+
+                // ISSUE-6 (b): Compute-only bindless layout rejected -> Titan lock fails, while graphics bindless
+                // remains independently valid and Vanilla renders nonempty native-raw terrain cleanly.
+                {
+                    auto proxy = radray::make_shared<ProxyGpuDevice>(
+                        h->DeviceCtx->GetDevice(),
+                        ProxyDeviceFaults{.FailComputeBindlessLayout = true});
+                    radray::DeviceContext proxyCtx{proxy, &h->DeviceCtx->GetQueue()};
+                    radray::unique_ptr<Renderer> r;
+                    CHECK(Renderer::Create(proxyCtx, suiteCaps, "", 0u, r) && r != nullptr);
+                    luciora_gpu_extraction_profile outProf = sentinel;
+                    CHECK(!r->LockWorldRenderer("luciora:titan", outProf));
+                    CHECK(profilesEqual(outProf, sentinel));
+                    CHECK(proxy->ComputeBindlessLayoutRejections == 1u);
+                    CHECK(r->Pipeline().LuisaRuntime().ValidateGraphicsBindlessBufferSupport());
+                    CHECK(!r->Pipeline().LuisaRuntime().ValidateComputeBindlessBufferSupport());
+                    CHECK(!r->Pipeline().LuisaRuntime().ValidateBindlessBufferSupport());
+                    CHECK(r->LockWorldRenderer("luciora:vanilla", outProf));
+                    CHECK(profilesEqual(outProf, vanillaDesc->Profile));
+                    CHECK(submitAndVerifyVanillaTerrain(*r, 1521u));
+                }
+
+                // ISSUE-4: Device accepts individual 4096-entry bindless heap layout, but lacks aggregate capacity
+                // for 4096 bindless buffers + Group 0 storage buffers in combined pipeline layout -> Titan lock fails,
+                // vanilla fallback succeeds and renders nonempty native-raw terrain without aborting.
+                {
+                    auto proxy = radray::make_shared<ProxyGpuDevice>(
+                        h->DeviceCtx->GetDevice(),
+                        ProxyDeviceFaults{.MaxAggregateStorageBuffers = LuisaShaderRuntime::kMaxBindlessDescriptors});
+                    radray::DeviceContext proxyCtx{proxy, &h->DeviceCtx->GetQueue()};
+                    radray::unique_ptr<Renderer> r;
+                    CHECK(Renderer::Create(proxyCtx, suiteCaps, "", 0u, r) && r != nullptr);
+                    luciora_gpu_extraction_profile outProf = sentinel;
+                    CHECK(!r->LockWorldRenderer("luciora:titan", outProf));
+                    CHECK(profilesEqual(outProf, sentinel));
+                    CHECK(proxy->AggregatePipelineLayoutRejections == 1u);
+                    CHECK(!r->Pipeline().LuisaRuntime().ValidateGraphicsBindlessBufferSupport());
+                    CHECK(r->LockWorldRenderer("luciora:vanilla", outProf));
+                    CHECK(profilesEqual(outProf, vanillaDesc->Profile));
+                    CHECK(submitAndVerifyVanillaTerrain(*r, 1522u));
+                    CHECK(proxy->AggregatePipelineLayoutRejections == 1u);
+                }
+
+                // ISSUE-7: Isolated independent-blend negative fixture (all bindless/indirect/5-attachment caps pass,
+                // backend rejects differing per-target blend states mirroring vulkan_helper.cpp:269-273).
+                {
+                    auto proxy = radray::make_shared<ProxyGpuDevice>(
+                        h->DeviceCtx->GetDevice(),
+                        ProxyDeviceFaults{.FailIndependentBlend = true});
+                    radray::DeviceContext proxyCtx{proxy, &h->DeviceCtx->GetQueue()};
+                    radray::unique_ptr<Renderer> r;
+                    CHECK(Renderer::Create(proxyCtx, suiteCaps, "", 0u, r) && r != nullptr);
+                    luciora_gpu_extraction_profile outProf = sentinel;
+                    CHECK(!r->LockWorldRenderer("luciora:titan", outProf));
+                    CHECK(profilesEqual(outProf, sentinel));
+                    CHECK(proxy->IndependentBlendRejections == 1u);
+                    CHECK(!r->Pipeline().LuisaRuntime().ValidateIndependentBlendSupport());
+                    CHECK(proxy->IndependentBlendRejections == 1u);
+
+                    // Defensive TitanWorldPipeline::SetupGraph guard rejects across both 0B and 0A without pending state.
+                    for (const bool claimable : {false, true}) {
+                        TitanWorldPipeline guardPipe;
+                        auto& slot = h->Scheduler->BeginFrame();
+                        {
+                            radray::RDGBuilder scratchGraph{slot};
+                            FrameTextureImports imports{scratchGraph, slot, suiteCaps};
+                            WorldGraph wg{
+                                scratchGraph,
+                                imports,
+                                r->Pipeline().LuisaRuntime(),
+                                {},
+                                [](size_t, size_t) { return true; },
+                                [](size_t, size_t) { return true; },
+                                {},
+                                nullptr,
+                                {},
+                                {},
+                                {}};
+                            CompiledWorldFrame cwf{};
+                            if (claimable) {
+                                cwf.Canvas.Mirror = &h->ColorTex;
+                                cwf.Canvas.Depth = &h->DepthTex;
+                                cwf.Canvas.Width = kWidth;
+                                cwf.Canvas.Height = kHeight;
+                                cwf.Canvas.Claimable = true;
+                            }
+                            CHECK(!guardPipe.SetupGraph(wg, cwf));
+                            CHECK(!guardPipe.HasPendingFrameState());
+                        }
+                        h->Scheduler->WaitIdle();
+                    }
+
+                    // Fallback to luciora:vanilla succeeds on the same Renderer and renders nonempty terrain cleanly.
+                    CHECK(r->LockWorldRenderer("luciora:vanilla", outProf));
+                    CHECK(profilesEqual(outProf, vanillaDesc->Profile));
+                    CHECK(submitAndVerifyVanillaTerrain(*r, 1523u));
+                }
+            }
+        }
+
+        // 15C: TitanWorldPipeline::SetupGraph hardware caps, classic ordered transparency, and retired ExternalTerrain rejection.
+        {
+            // Direct SetupGraph rejection on degraded LuisaShaderRuntime caps across both 0B and 0A frames.
+            for (uint32_t capCase = 0u; capCase < 6u; ++capCase) {
+                DeviceCaps degraded = suiteCaps;
+                degraded.DescriptorIndexing = true;
+                degraded.MaxBindlessBufferDescriptors = LuisaShaderRuntime::kMaxBindlessDescriptors;
+                degraded.IndirectDraw = true;
+                degraded.IndirectFirstInstance = true;
+                degraded.MaxDrawIndirectCount = std::max(1u, degraded.MaxDrawIndirectCount);
+                degraded.MaxColorAttachments = std::max(kTitanMinColorAttachments, degraded.MaxColorAttachments);
+                if (capCase == 0u) degraded.DescriptorIndexing = false;
+                if (capCase == 1u) degraded.IndirectDraw = false;
+                if (capCase == 2u) degraded.IndirectFirstInstance = false;
+                if (capCase == 3u) degraded.MaxDrawIndirectCount = 0u;
+                if (capCase == 4u) degraded.MaxColorAttachments = kTitanMinColorAttachments - 1u;
+                if (capCase == 5u) degraded.MaxBindlessBufferDescriptors = LuisaShaderRuntime::kMaxBindlessDescriptors - 1u;
+
+                auto degradedLuisa = LuisaShaderRuntime::Create(*h->DeviceCtx, degraded, "");
+                CHECK(degradedLuisa != nullptr);
+                for (const bool claimable : {false, true}) {
+                    TitanWorldPipeline guardPipe;
+                    auto& slot = h->Scheduler->BeginFrame();
+                    {
+                        radray::RDGBuilder scratchGraph{slot};
+                        FrameTextureImports imports{scratchGraph, slot, degradedLuisa->Caps()};
+                        WorldGraph wg{
+                            scratchGraph,
+                            imports,
+                            *degradedLuisa,
+                            {},
+                            [](size_t, size_t) { return true; },
+                            [](size_t, size_t) { return true; },
+                            {},
+                            nullptr,
+                            {},
+                            {},
+                            {}};
+                        CompiledWorldFrame cwf{};
+                        if (claimable) {
+                            cwf.Canvas.Mirror = &h->ColorTex;
+                            cwf.Canvas.Depth = &h->DepthTex;
+                            cwf.Canvas.Width = kWidth;
+                            cwf.Canvas.Height = kHeight;
+                            cwf.Canvas.Claimable = true;
+                        }
+                        CHECK(!guardPipe.SetupGraph(wg, cwf));
+                        CHECK(!guardPipe.HasPendingFrameState());
+                    }
+                    h->Scheduler->WaitIdle();
+                }
+            }
+
+            // Build a minimal world frame command tape toggling ONLY use_improved_transparency, useCanvas, and sceneOptions.
+            const auto buildMinimalWorldCmds = [&](bool useCanvas, bool improvedTransparency, uint32_t sceneOptions, uint64_t epoch) {
+                std::vector<radray::byte> cmds;
+                struct PhaseCmd {
+                    uint32_t Op, Size, Phase, Reserved;
+                };
+                AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+
+                luciora_world_view_desc view = MakeBaseView();
+                view.use_improved_transparency = improvedTransparency ? 1u : 0u;
+                WorldFrameContext ctx{};
+                ctx.Block = &h->AtlasTex;
+                ctx.Lightmap = &h->LightTex;
+                ctx.MainDepth = &h->DepthTex;
+                ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+                ctx.AtlasSamplerFormat = 28u;
+                ctx.AtlasSampling = {0u, kAtlasMips, 1000.0f, 4u};
+
+                std::vector<radray::byte> corePayload;
+                AppendPod(corePayload, view);
+                Pad8(corePayload);
+                AppendPod(corePayload, ctx);
+
+                struct ResEntry {
+                    uint64_t Id;
+                    luciora_gpu_buffer* Buf;
+                } resEntry{1u, &h->HeapBuf};
+                std::vector<radray::byte> resPayload;
+                AppendPod(resPayload, resEntry);
+
+                std::vector<radray::byte> deltaPayload;
+                const uint32_t zero = 0u;
+                for (int i = 0; i < 4; ++i) AppendPod(deltaPayload, zero);
+
+                std::vector<radray::byte> sceneBody;
+                auto appendChunk = [&](uint32_t tag, const std::vector<radray::byte>& payload) {
+                    struct ChunkHdr {
+                        uint32_t Tag, PayloadBytes;
+                    } hdr{tag, static_cast<uint32_t>(payload.size())};
+                    AppendPod(sceneBody, hdr);
+                    sceneBody.insert(sceneBody.end(), payload.begin(), payload.end());
+                    Pad8(sceneBody);
+                };
+                appendChunk(1u, corePayload);
+                appendChunk(2u, resPayload);
+                appendChunk(3u, deltaPayload);
+
+                struct SceneEnvelope {
+                    uint32_t Op, TotalSize;
+                    uint64_t Epoch;
+                    uint32_t Options, ChunkCount;
+                    int64_t Now, Fade;
+                } env{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + sceneBody.size()), epoch, sceneOptions, 3u, 1000, 0};
+                AppendPod(cmds, env);
+                cmds.insert(cmds.end(), sceneBody.begin(), sceneBody.end());
+
+                wire::Pass pass{};
+                pass.Opcode = useCanvas ? 28u : 12u;
+                pass.Size = sizeof(wire::Pass) + 2u * sizeof(wire::Attachment);
+                pass.Colors = 1u;
+                pass.Depth = 1u;
+                pass.Area = {0, 0, kWidth, kHeight};
+                AppendPod(cmds, pass);
+
+                wire::Attachment colorAtt{};
+                colorAtt.View = {&h->ColorTex, 0u, 0u};
+                colorAtt.Clear = 1u;
+                colorAtt.Value = {{0.05f, 0.1f, 0.25f, 1.0f}};
+                AppendPod(cmds, colorAtt);
+
+                wire::Attachment depthAtt{};
+                depthAtt.View = {&h->DepthTex, 0u, 0u};
+                depthAtt.Clear = 1u;
+                depthAtt.Value = {{0.0f, 0.0f, 0.0f, 0.0f}};
+                AppendPod(cmds, depthAtt);
+
+                struct EndPassCmd {
+                    uint32_t Op, Size;
+                } endPass{13u, sizeof(EndPassCmd)};
+                AppendPod(cmds, endPass);
+                AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+                return cmds;
+            };
+
+            // Ordered terrain (Options = 512u) is accepted by vanilla & titan (VanillaOrdered) and rejected by passthrough.
+            {
+                const auto orderedCmds = buildMinimalWorldCmds(false, false, 512u, 1500u);
+                const auto compileWith = [&](WorldPipeline& pipe) {
+                    auto& slot = h->Scheduler->BeginFrame();
+                    if (!h->Tape) {
+                        h->Tape = radray::make_unique<TapeCompiler>(slot);
+                    } else {
+                        h->Tape->Reset();
+                    }
+                    h->Tape->Pipeline = &pipe;
+                    luciora_gpu_batch_desc batch{};
+                    batch.struct_size = sizeof(batch);
+                    batch.commands = orderedCmds.data();
+                    batch.command_bytes = orderedCmds.size();
+                    const bool ok = h->Tape->Compile(batch, h->FakeOwner, h->Pipeline->Luisa(),
+                                                     h->Pipeline->StaticGeometry(), h->Scene, h->Readbacks, h->Timestamps);
+                    h->Tape->Reset();
+                    h->Scheduler->WaitIdle();
+                    return ok;
+                };
+                CHECK(compileWith(*vanillaPipe));
+                CHECK(compileWith(*titanPipe));
+                CHECK(!compileWith(*passthroughPipe));
+            }
+
+            // Passthrough and Vanilla preserve Improved Transparency (use_improved_transparency = 1) cleanly untouched.
+            {
+                const auto oitCmds = buildMinimalWorldCmds(false, true, 0u, 1501u);
+                CHECK(h->ExecuteBatch(*passthroughPipe, oitCmds, {}, false, false, UINT32_MAX, nullptr));
+                CHECK(h->ExecuteBatch(*vanillaPipe, oitCmds, {}, false, false, UINT32_MAX, nullptr));
+            }
+
+            // Titan enforces classic ordered transparency (rejects use_improved_transparency = 1 on both 0B and 0A),
+            // rejects non-bindless WorldRenderer scenes, and rejects retired ExternalTerrain semantic (= 3).
+            if (titanEligible) {
+                TitanWorldPipeline contractTitan;
+                const auto titan0BClassic = buildMinimalWorldCmds(false, false, 0u, 1502u);
+                const auto titan0AClassic = buildMinimalWorldCmds(true, false, 0u, 1502u);
+                const auto titan0BOit = buildMinimalWorldCmds(false, true, 0u, 1502u);
+                const auto titan0AOit = buildMinimalWorldCmds(true, true, 0u, 1502u);
+
+                // Positive controls: identical frames with use_improved_transparency == 0 succeed on both 0B and 0A.
+                CHECK(h->ExecuteBatch(contractTitan, titan0BClassic, {}, false, false, UINT32_MAX, nullptr));
+                CHECK(!contractTitan.HasPendingFrameState());
+                CHECK(h->ExecuteBatch(contractTitan, titan0AClassic, {}, false, false, UINT32_MAX, nullptr));
+                CHECK(!contractTitan.HasPendingFrameState());
+
+                // Negative controls: flipping ONLY use_improved_transparency to 1 compiles cleanly into a valid tape
+                // and is rejected in TitanWorldPipeline::SetupGraph on both 0B and 0A without leaving pending state.
+                const auto verifyOitRejectedInReplay = [&](const std::vector<radray::byte>& cmds) -> bool {
+                    auto& slot = h->Scheduler->BeginFrame();
+                    if (!h->Tape) {
+                        h->Tape = radray::make_unique<TapeCompiler>(slot);
+                    } else {
+                        h->Tape->Reset();
+                    }
+                    h->Tape->Pipeline = &contractTitan;
+                    luciora_gpu_batch_desc batch{};
+                    batch.struct_size = sizeof(batch);
+                    batch.commands = cmds.data();
+                    batch.command_bytes = cmds.size();
+                    const bool compiled = h->Tape->Compile(
+                        batch, h->FakeOwner, h->Pipeline->Luisa(),
+                        h->Pipeline->StaticGeometry(), h->Scene, h->Readbacks, h->Timestamps);
+                    bool replayed = true;
+                    if (compiled) {
+                        radray::RDGBuilder scratchGraph{slot};
+                        FrameTextureImports imports{scratchGraph, slot, suiteCaps};
+                        radray::IntrusivePtr<radray::GpuBuffer> scratchIndices;
+                        replayed = h->Tape->Replay(
+                            scratchGraph, imports, h->Pipeline->Luisa(),
+                            h->Timestamps, h->Readbacks, {}, scratchIndices);
+                    }
+                    h->Tape->Reset();
+                    h->Scheduler->WaitIdle();
+                    return compiled && !replayed && !contractTitan.HasPendingFrameState();
+                };
+                CHECK(verifyOitRejectedInReplay(titan0BOit));
+                CHECK(verifyOitRejectedInReplay(titan0AOit));
+
+                // End-to-end Renderer::SubmitFrame boundary check: Titan rejects OIT cleanly without aborting
+                // FrameScheduler, while Vanilla accepts the exact same OIT command tape cleanly.
+                {
+                    const auto submitCmds = [&](std::string_view pipelineId, const std::vector<radray::byte>& cmds, bool& terminal) {
+                        radray::unique_ptr<Renderer> r;
+                        if (!Renderer::Create(*h->DeviceCtx, suiteCaps, "", 0u, r) || !r) return false;
+                        luciora_gpu_extraction_profile locked{};
+                        if (!r->LockWorldRenderer(pipelineId, locked)) return false;
+                        BatchEnvelope env{};
+                        env.Batch.struct_size = sizeof(env.Batch);
+                        env.Batch.commands = cmds.data();
+                        env.Batch.command_bytes = cmds.size();
+                        env.Sequence = 1u;
+                        FrameExecution exec{};
+                        const bool ok = r->SubmitFrame(
+                            h->FakeOwner, env, exec, [] { return true; }, [] {});
+                        r->Finish();
+                        terminal = r->IsTerminal();
+                        return ok;
+                    };
+                    bool vanillaTerminal = true;
+                    CHECK(submitCmds("luciora:vanilla", titan0BOit, vanillaTerminal));
+                    CHECK(!vanillaTerminal);
+
+                    bool titanClassicTerminal = true;
+                    CHECK(submitCmds("luciora:titan", titan0BClassic, titanClassicTerminal));
+                    CHECK(!titanClassicTerminal);
+
+                    bool titanOitTerminal = false;
+                    CHECK(!submitCmds("luciora:titan", titan0BOit, titanOitTerminal));
+                    CHECK(titanOitTerminal);
+                }
+
+                // Direct SetupGraph check: non-bindless WorldRenderer scene and retired ExternalTerrain semantic (= 3).
+                {
+                    DeviceCaps noBindlessCaps = suiteCaps;
+                    noBindlessCaps.DescriptorIndexing = false;
+                    auto noBindlessLuisa = LuisaShaderRuntime::Create(*h->DeviceCtx, noBindlessCaps, "");
+                    CHECK(noBindlessLuisa != nullptr);
+
+                    auto& slot = h->Scheduler->BeginFrame();
+                    if (!h->Tape) {
+                        h->Tape = radray::make_unique<TapeCompiler>(slot);
+                    } else {
+                        h->Tape->Reset();
+                    }
+                    h->Tape->Pipeline = vanillaPipe.get();
+                    luciora_gpu_batch_desc batch{};
+                    batch.struct_size = sizeof(batch);
+                    batch.commands = titan0BClassic.data();
+                    batch.command_bytes = titan0BClassic.size();
+                    CHECK(h->Tape->Compile(batch, h->FakeOwner, *noBindlessLuisa,
+                                           h->Pipeline->StaticGeometry(), h->Scene, h->Readbacks, h->Timestamps));
+                    {
+                        radray::RDGBuilder scratchGraph{slot};
+                        FrameTextureImports imports{scratchGraph, slot, suiteCaps};
+                        WorldGraph wg{
+                            scratchGraph,
+                            imports,
+                            h->Pipeline->Luisa(),
+                            {},
+                            [](size_t, size_t) { return true; },
+                            [](size_t, size_t) { return true; },
+                            {},
+                            nullptr,
+                            {},
+                            {},
+                            {}};
+                        const CompiledWorldFrame& nonBindlessFrame = h->Tape->WorldFrame();
+                        CHECK(nonBindlessFrame.Scene != nullptr && !nonBindlessFrame.Scene->BindlessEnabled());
+                        CHECK(!contractTitan.SetupGraph(wg, nonBindlessFrame));
+                        CHECK(!contractTitan.HasPendingFrameState());
+                    }
+                    h->Tape->Reset();
+                    h->Scheduler->WaitIdle();
+                }
+
+                // Direct SetupGraph positive vs negative control for retired ExternalTerrain semantic (= 3).
+                {
+                    auto& slot = h->Scheduler->BeginFrame();
+                    {
+                        radray::RDGBuilder scratchGraph{slot};
+                        FrameTextureImports imports{scratchGraph, slot, suiteCaps};
+                        WorldGraph wg{
+                            scratchGraph,
+                            imports,
+                            h->Pipeline->Luisa(),
+                            {},
+                            [](size_t, size_t) { return true; },
+                            [](size_t, size_t) { return true; },
+                            {},
+                            nullptr,
+                            {},
+                            {},
+                            {}};
+                        WorldNode validNode{};
+                        validNode.Semantic = SemanticKind::None;
+                        CompiledWorldFrame posFrame{};
+                        posFrame.Nodes = {&validNode, 1u};
+                        CHECK(contractTitan.SetupGraph(wg, posFrame));
+                        contractTitan.RollbackFrameState();
+                        CHECK(!contractTitan.HasPendingFrameState());
+
+                        WorldNode retiredExternalNode{};
+                        retiredExternalNode.Semantic = static_cast<SemanticKind>(3u);
+                        CompiledWorldFrame negFrame{};
+                        negFrame.Nodes = {&retiredExternalNode, 1u};
+                        CHECK(!contractTitan.SetupGraph(wg, negFrame));
+                        CHECK(!contractTitan.HasPendingFrameState());
+                    }
+                    h->Scheduler->WaitIdle();
+                }
+
+                // 15D: Genuine BeginTiledPass OIT command tapes (absent scene + contradictory classic flag +
+                // consistent OIT flag) are rejected on Titan before RunFrame() and in SetupGraph while preserved on
+                // vanilla/passthrough; unrelated tiled passes outside World (PreWorld / PostWorld) succeed on Titan.
+                {
+                    auto& device = h->DeviceCtx->GetDevice();
+                    using radray::gpu::TextureDimension;
+                    using radray::gpu::TextureFormat;
+                    using radray::gpu::TextureUse;
+
+                    const auto makeScratchTex = [&](luciora_gpu_texture& outTex, TextureFormat fmt) {
+                        outTex.Owner = h->FakeOwner;
+                        outTex.Live = true;
+                        outTex.Flags = LUCIORA_GPU_TEXTURE_ATTACHMENT;
+                        outTex.Desc = {
+                            .Dim = TextureDimension::Dim2D,
+                            .Width = kWidth,
+                            .Height = kHeight,
+                            .ArrayLayers = 1u,
+                            .MipLevels = 1u,
+                            .Format = fmt,
+                            .Usage = TextureUse::RenderTarget | TextureUse::Resource | TextureUse::PixelLocal};
+                        outTex.Texture = radray::GpuTexture::Create(device, outTex.Desc).Release();
+                        return static_cast<bool>(outTex.Texture);
+                    };
+
+                    luciora_gpu_texture oitDepthBounds0Tex{}, oitDepthBounds1Tex{}, oitTrans0Tex{}, oitTrans1Tex{},
+                        oitAccumTex{}, offColorTex{}, offTempTex{};
+                    CHECK(makeScratchTex(oitDepthBounds0Tex, TextureFormat::RGBA32_FLOAT));
+                    CHECK(makeScratchTex(oitDepthBounds1Tex, TextureFormat::RGBA32_FLOAT));
+                    CHECK(makeScratchTex(oitTrans0Tex, TextureFormat::RGBA16_FLOAT));
+                    CHECK(makeScratchTex(oitTrans1Tex, TextureFormat::RGBA16_FLOAT));
+                    CHECK(makeScratchTex(oitAccumTex, TextureFormat::RGBA16_FLOAT));
+                    CHECK(makeScratchTex(offColorTex, TextureFormat::RGBA8_UNORM));
+                    CHECK(makeScratchTex(offTempTex, TextureFormat::RGBA16_FLOAT));
+
+                    // Build 7-attachment, 5-stage World.OIT tiled pass layout matching Minecraft 26.4.1's
+                    // RenderPassLayouts Improved Transparency topology:
+                    // attachments: 0=MainColor(RGBA8), 1=MainDepth(D32F), 2/3=DepthBounds(RGBA32F x2),
+                    //              4/5=Transmittance(RGBA16F x2), 6=Accum(RGBA16F)
+                    // stage 0: depth bounds (color 2, depth 1)
+                    // stage 1: depth bounds cull (color 3, input 2, depth 1)
+                    // stage 2: transmittance (colors [4, 5], inputs [2, 3], depth 1)
+                    // stage 3: accumulate (color 6, inputs [2, 3, 4, 5], depth 1)
+                    // stage 4: resolve (color 0, inputs [4, 5, 6], no depth)
+                    constexpr luciora_gpu_tiled_attachment_ref kUnusedRef{UINT32_MAX, 0u, 0u, 0u};
+                    const luciora_gpu_tiled_attachment_desc oitAttachments[7]{
+                        {LUCIORA_GPU_PIXEL_RGBA8, 1u},
+                        {LUCIORA_GPU_PIXEL_DEPTH32F, 1u},
+                        {LUCIORA_GPU_PIXEL_RGBA32F, 1u},
+                        {LUCIORA_GPU_PIXEL_RGBA32F, 1u},
+                        {LUCIORA_GPU_PIXEL_RGBA16F, 1u},
+                        {LUCIORA_GPU_PIXEL_RGBA16F, 1u},
+                        {LUCIORA_GPU_PIXEL_RGBA16F, 1u}};
+                    const luciora_gpu_tiled_attachment_ref oitS0Color[1]{{2u, 0u, 0u, 0u}};
+                    const luciora_gpu_tiled_attachment_ref oitS1Color[1]{{3u, 0u, 0u, 0u}};
+                    const luciora_gpu_tiled_attachment_ref oitS1Input[1]{{2u, 0u, 0u, 0u}};
+                    const luciora_gpu_tiled_attachment_ref oitS2Color[2]{{4u, 0u, 0u, 0u}, {5u, 0u, 0u, 0u}};
+                    const luciora_gpu_tiled_attachment_ref oitS2Input[2]{{2u, 0u, 0u, 0u}, {3u, 0u, 0u, 0u}};
+                    const luciora_gpu_tiled_attachment_ref oitS3Color[1]{{6u, 0u, 0u, 0u}};
+                    const luciora_gpu_tiled_attachment_ref oitS3Input[4]{
+                        {2u, 0u, 0u, 0u}, {3u, 0u, 0u, 0u}, {4u, 0u, 0u, 0u}, {5u, 0u, 0u, 0u}};
+                    const luciora_gpu_tiled_attachment_ref oitS4Color[1]{{0u, 0u, 0u, 0u}};
+                    const luciora_gpu_tiled_attachment_ref oitS4Input[3]{
+                        {4u, 0u, 0u, 0u}, {5u, 0u, 0u, 0u}, {6u, 0u, 0u, 0u}};
+                    const luciora_gpu_tiled_attachment_ref oitDepthRef{1u, 0u, 0u, 0u};
+                    const luciora_gpu_tiled_stage_desc oitStages[5]{
+                        {oitS0Color, nullptr, nullptr, nullptr, 1u, 0u, 0u, 0u, oitDepthRef},
+                        {oitS1Color, nullptr, oitS1Input, nullptr, 1u, 1u, 0u, 0u, oitDepthRef},
+                        {oitS2Color, nullptr, oitS2Input, nullptr, 2u, 2u, 0u, 0u, oitDepthRef},
+                        {oitS3Color, nullptr, oitS3Input, nullptr, 1u, 4u, 0u, 0u, oitDepthRef},
+                        {oitS4Color, nullptr, oitS4Input, nullptr, 1u, 3u, 0u, 0u, kUnusedRef}};
+                    const luciora_gpu_pass_layout_desc oitLayoutDesc{
+                        sizeof(luciora_gpu_pass_layout_desc), 0u, oitAttachments, 7u, 5u, oitStages};
+                    luciora_gpu_pass_layout oitPassLayout{};
+                    oitPassLayout.Owner = h->FakeOwner;
+                    oitPassLayout.Live = true;
+                    oitPassLayout.Impl = PassLayout::Create(device, oitLayoutDesc);
+                    CHECK(oitPassLayout.Impl != nullptr);
+
+                    // Build 2-stage unrelated offscreen tiled pass layout for PreWorld / In-World / PostWorld controls.
+                    const luciora_gpu_tiled_attachment_desc offAttachments[2]{
+                        {LUCIORA_GPU_PIXEL_RGBA8, 1u},
+                        {LUCIORA_GPU_PIXEL_RGBA16F, 1u}};
+                    const luciora_gpu_tiled_attachment_ref offS0Color[1]{{1u, 0u, 0u, 0u}};
+                    const luciora_gpu_tiled_attachment_ref offS1Color[1]{{0u, 0u, 0u, 0u}};
+                    const luciora_gpu_tiled_attachment_ref offS1Input[1]{{1u, 0u, 0u, 0u}};
+                    const luciora_gpu_tiled_stage_desc offStages[2]{
+                        {offS0Color, nullptr, nullptr, nullptr, 1u, 0u, 0u, 0u, kUnusedRef},
+                        {offS1Color, nullptr, offS1Input, nullptr, 1u, 1u, 0u, 0u, kUnusedRef}};
+                    const luciora_gpu_pass_layout_desc offLayoutDesc{
+                        sizeof(luciora_gpu_pass_layout_desc), 0u, offAttachments, 2u, 2u, offStages};
+                    luciora_gpu_pass_layout offPassLayout{};
+                    offPassLayout.Owner = h->FakeOwner;
+                    offPassLayout.Live = true;
+                    offPassLayout.Impl = PassLayout::Create(device, offLayoutDesc);
+                    CHECK(offPassLayout.Impl != nullptr);
+
+                    struct PhaseCmd {
+                        uint32_t Op, Size, Phase, Reserved;
+                    };
+                    struct BeginTiledHeader {
+                        uint32_t Op, Size;
+                        luciora_gpu_pass_layout* Layout;
+                        radray::Rect Area;
+                    };
+                    struct SimpleHeader {
+                        uint32_t Op, Size;
+                    };
+                    const auto appendOitTiledPass = [&](std::vector<radray::byte>& cmds) {
+                        const BeginTiledHeader hdr{
+                            21u,
+                            static_cast<uint32_t>(sizeof(BeginTiledHeader) + 7u * sizeof(wire::Attachment)),
+                            &oitPassLayout,
+                            {0, 0, kWidth, kHeight}};
+                        AppendPod(cmds, hdr);
+
+                        wire::Attachment a0{};
+                        a0.View = {&h->ColorTex, 0u, 0u};
+                        a0.Clear = 1u;
+                        a0.Flags = 0u;
+                        a0.Value = {{0.05f, 0.1f, 0.25f, 1.0f}};
+                        AppendPod(cmds, a0);
+
+                        wire::Attachment a1{};
+                        a1.View = {&h->DepthTex, 0u, 0u};
+                        a1.Clear = 1u;
+                        a1.Flags = 0u;
+                        a1.Value = {{0.0f, 0.0f, 0.0f, 0.0f}};
+                        AppendPod(cmds, a1);
+
+                        for (luciora_gpu_texture* scratchTex : {&oitDepthBounds0Tex, &oitDepthBounds1Tex,
+                                                                &oitTrans0Tex, &oitTrans1Tex, &oitAccumTex}) {
+                            wire::Attachment att{};
+                            att.View = {scratchTex, 0u, 0u};
+                            att.Clear = 1u;
+                            att.Flags = 1u;  // Discard store -> eligible for World.OIT local scratch replacement
+                            att.Value = {{0.0f, 0.0f, 0.0f, 0.0f}};
+                            AppendPod(cmds, att);
+                        }
+                        for (uint32_t st = 0u; st < 4u; ++st) {
+                            AppendPod(cmds, SimpleHeader{22u, sizeof(SimpleHeader)});
+                        }
+                        AppendPod(cmds, SimpleHeader{23u, sizeof(SimpleHeader)});
+                    };
+
+                    const auto appendTwoStageTiledPass = [&](std::vector<radray::byte>& cmds,
+                                                             luciora_gpu_texture* dstColor,
+                                                             luciora_gpu_texture* scratchColor) {
+                        const BeginTiledHeader hdr{
+                            21u,
+                            static_cast<uint32_t>(sizeof(BeginTiledHeader) + 2u * sizeof(wire::Attachment)),
+                            &offPassLayout,
+                            {0, 0, kWidth, kHeight}};
+                        AppendPod(cmds, hdr);
+
+                        wire::Attachment a0{};
+                        a0.View = {dstColor, 0u, 0u};
+                        a0.Clear = 1u;
+                        a0.Flags = 0u;
+                        a0.Value = {{0.2f, 0.3f, 0.4f, 1.0f}};
+                        AppendPod(cmds, a0);
+
+                        wire::Attachment a1{};
+                        a1.View = {scratchColor, 0u, 0u};
+                        a1.Clear = 1u;
+                        a1.Flags = 1u;
+                        a1.Value = {{0.0f, 0.0f, 0.0f, 0.0f}};
+                        AppendPod(cmds, a1);
+
+                        AppendPod(cmds, SimpleHeader{22u, sizeof(SimpleHeader)});
+                        AppendPod(cmds, SimpleHeader{23u, sizeof(SimpleHeader)});
+                    };
+                    const auto appendOffscreenTiledPass = [&](std::vector<radray::byte>& cmds) {
+                        appendTwoStageTiledPass(cmds, &offColorTex, &offTempTex);
+                    };
+
+                    const auto buildWorldTiledOitCmds = [&](bool includeScene, bool sceneOitFlag, uint64_t epoch) {
+                        std::vector<radray::byte> cmds;
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+                        if (includeScene) {
+                            luciora_world_view_desc view = MakeBaseView();
+                            view.use_improved_transparency = sceneOitFlag ? 1u : 0u;
+                            WorldFrameContext ctx{};
+                            ctx.Block = &h->AtlasTex;
+                            ctx.Lightmap = &h->LightTex;
+                            ctx.MainDepth = &h->DepthTex;
+                            ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                            ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+                            ctx.AtlasSamplerFormat = 28u;
+                            ctx.AtlasSampling = {0u, kAtlasMips, 1000.0f, 4u};
+
+                            std::vector<radray::byte> corePayload;
+                            AppendPod(corePayload, view);
+                            Pad8(corePayload);
+                            AppendPod(corePayload, ctx);
+
+                            struct ResEntry {
+                                uint64_t Id;
+                                luciora_gpu_buffer* Buf;
+                            } resEntry{1u, &h->HeapBuf};
+                            std::vector<radray::byte> resPayload;
+                            AppendPod(resPayload, resEntry);
+
+                            std::vector<radray::byte> deltaPayload;
+                            const uint32_t zero = 0u;
+                            for (int i = 0; i < 4; ++i) AppendPod(deltaPayload, zero);
+
+                            std::vector<radray::byte> sceneBody;
+                            auto appendChunk = [&](uint32_t tag, const std::vector<radray::byte>& payload) {
+                                struct ChunkHdr {
+                                    uint32_t Tag, PayloadBytes;
+                                } ch{tag, static_cast<uint32_t>(payload.size())};
+                                AppendPod(sceneBody, ch);
+                                sceneBody.insert(sceneBody.end(), payload.begin(), payload.end());
+                                Pad8(sceneBody);
+                            };
+                            appendChunk(1u, corePayload);
+                            appendChunk(2u, resPayload);
+                            appendChunk(3u, deltaPayload);
+
+                            struct SceneEnvelope {
+                                uint32_t Op, TotalSize;
+                                uint64_t Epoch;
+                                uint32_t Options, ChunkCount;
+                                int64_t Now, Fade;
+                            } env{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + sceneBody.size()), epoch, 0u, 3u, 1000, 0};
+                            AppendPod(cmds, env);
+                            cmds.insert(cmds.end(), sceneBody.begin(), sceneBody.end());
+                        }
+                        appendOitTiledPass(cmds);
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+                        return cmds;
+                    };
+
+                    const auto submitTapeOn = [&](std::string_view pipelineId, const std::vector<radray::byte>& cmds, bool& terminal) {
+                        radray::unique_ptr<Renderer> r;
+                        if (!Renderer::Create(*h->DeviceCtx, suiteCaps, "", 0u, r) || !r) return false;
+                        luciora_gpu_extraction_profile locked{};
+                        if (!r->LockWorldRenderer(pipelineId, locked)) return false;
+                        BatchEnvelope env{};
+                        env.Batch.struct_size = sizeof(env.Batch);
+                        env.Batch.commands = cmds.data();
+                        env.Batch.command_bytes = cmds.size();
+                        env.Sequence = 1u;
+                        FrameExecution exec{};
+                        const bool ok = r->SubmitFrame(
+                            h->FakeOwner, env, exec, [] { return true; }, [] {});
+                        r->Finish();
+                        terminal = r->IsTerminal();
+                        return ok;
+                    };
+
+                    const auto tiledNoScene = buildWorldTiledOitCmds(false, false, 1510u);
+                    const auto tiledClassicContradiction = buildWorldTiledOitCmds(true, false, 1511u);
+                    const auto tiledConsistentOit = buildWorldTiledOitCmds(true, true, 1512u);
+
+                    for (const auto& oitTape : {tiledNoScene, tiledClassicContradiction, tiledConsistentOit}) {
+                        // Compile + Replay defensive SetupGraph guard on Titan.
+                        CHECK(verifyOitRejectedInReplay(oitTape));
+
+                        // Pre-scheduler Renderer::SubmitFrame rejection on Titan (no FrameScheduler abort).
+                        bool titanTerm = false;
+                        CHECK(!submitTapeOn("luciora:titan", oitTape, titanTerm));
+                        CHECK(titanTerm);
+
+                        // Vanilla and Passthrough execute genuine 5-stage World.OIT tiled passes cleanly.
+                        bool vanillaTerm = true;
+                        CHECK(submitTapeOn("luciora:vanilla", oitTape, vanillaTerm));
+                        CHECK(!vanillaTerm);
+
+                        bool passTerm = true;
+                        CHECK(submitTapeOn("luciora:passthrough", oitTape, passTerm));
+                        CHECK(!passTerm);
+                    }
+
+                    // Positive control: unrelated PreWorld (Phase 0) + PostWorld (Phase 2) tiled passes surrounding a
+                    // classic Titan world pass do NOT trigger HasWorldTiledPass and succeed cleanly on Titan.
+                    {
+                        std::vector<radray::byte> unrelatedTiledCmds;
+                        appendOffscreenTiledPass(unrelatedTiledCmds);  // Phase 0 (PreWorld)
+                        const auto classicWorld = buildMinimalWorldCmds(true, false, 0u, 1513u);
+                        unrelatedTiledCmds.insert(unrelatedTiledCmds.end(), classicWorld.begin(), classicWorld.end());
+                        appendOffscreenTiledPass(unrelatedTiledCmds);  // Phase 2 (PostWorld)
+
+                        {
+                            auto& slot = h->Scheduler->BeginFrame();
+                            if (!h->Tape) {
+                                h->Tape = radray::make_unique<TapeCompiler>(slot);
+                            } else {
+                                h->Tape->Reset();
+                            }
+                            h->Tape->Pipeline = &contractTitan;
+                            luciora_gpu_batch_desc batch{};
+                            batch.struct_size = sizeof(batch);
+                            batch.commands = unrelatedTiledCmds.data();
+                            batch.command_bytes = unrelatedTiledCmds.size();
+                            CHECK(h->Tape->Compile(batch, h->FakeOwner, h->Pipeline->Luisa(),
+                                                   h->Pipeline->StaticGeometry(), h->Scene, h->Readbacks, h->Timestamps));
+                            CHECK(!h->Tape->WorldFrame().HasWorldTiledPass);
+                            CHECK(!h->Tape->WorldFrame().UsesImprovedTransparency());
+                            h->Tape->Reset();
+                            h->Scheduler->WaitIdle();
+                        }
+                        bool titanUnrelatedTerm = true;
+                        CHECK(submitTapeOn("luciora:titan", unrelatedTiledCmds, titanUnrelatedTerm));
+                        CHECK(!titanUnrelatedTerm);
+                    }
+
+                    // ISSUE-8 positive control: unrelated 2-stage offscreen tiled pass INSIDE Phase 1 (World phase)
+                    // immediately before a valid classic BeginCanvas (0A) OR classic BeginPass (0B) targets only
+                    // private offscreen textures -> must NOT be classified as OIT and succeeds cleanly on Titan.
+                    for (const bool useCanvas : {true, false}) {
+                        std::vector<radray::byte> inWorldOffscreenCmds;
+                        const auto classicWorld = buildMinimalWorldCmds(useCanvas, false, 0u, useCanvas ? 1514u : 1515u);
+                        // Insert the private offscreen tiled pass right after Phase(1) (first 16 bytes of classicWorld).
+                        inWorldOffscreenCmds.insert(inWorldOffscreenCmds.end(), classicWorld.begin(),
+                                                    classicWorld.begin() + sizeof(PhaseCmd));
+                        appendOffscreenTiledPass(inWorldOffscreenCmds);
+                        inWorldOffscreenCmds.insert(inWorldOffscreenCmds.end(), classicWorld.begin() + sizeof(PhaseCmd),
+                                                    classicWorld.end());
+
+                        {
+                            auto& slot = h->Scheduler->BeginFrame();
+                            if (!h->Tape) {
+                                h->Tape = radray::make_unique<TapeCompiler>(slot);
+                            } else {
+                                h->Tape->Reset();
+                            }
+                            h->Tape->Pipeline = &contractTitan;
+                            luciora_gpu_batch_desc batch{};
+                            batch.struct_size = sizeof(batch);
+                            batch.commands = inWorldOffscreenCmds.data();
+                            batch.command_bytes = inWorldOffscreenCmds.size();
+                            CHECK(h->Tape->Compile(batch, h->FakeOwner, h->Pipeline->Luisa(),
+                                                   h->Pipeline->StaticGeometry(), h->Scene, h->Readbacks, h->Timestamps));
+                            CHECK(!h->Tape->WorldFrame().HasWorldTiledPass);
+                            CHECK(!h->Tape->WorldFrame().UsesImprovedTransparency());
+                            h->Tape->Reset();
+                            h->Scheduler->WaitIdle();
+                        }
+                        bool titanInWorldOffTerm = true;
+                        CHECK(submitTapeOn("luciora:titan", inWorldOffscreenCmds, titanInWorldOffTerm));
+                        CHECK(!titanInWorldOffTerm);
+                    }
+
+                    // ISSUE-8 negative control: an in-world 2-stage tiled pass that DOES bind the world main canvas
+                    // mirror texture (h->ColorTex) right before BeginCanvas MUST still be classified as incompatible
+                    // and rejected cleanly on Titan regardless of stage count.
+                    {
+                        std::vector<radray::byte> inWorldMainTargetTiled;
+                        const auto classicWorld = buildMinimalWorldCmds(true, false, 0u, 1516u);
+                        inWorldMainTargetTiled.insert(inWorldMainTargetTiled.end(), classicWorld.begin(),
+                                                      classicWorld.begin() + sizeof(PhaseCmd));
+                        appendTwoStageTiledPass(inWorldMainTargetTiled, &h->ColorTex, &offTempTex);
+                        inWorldMainTargetTiled.insert(inWorldMainTargetTiled.end(), classicWorld.begin() + sizeof(PhaseCmd),
+                                                      classicWorld.end());
+
+                        CHECK(verifyOitRejectedInReplay(inWorldMainTargetTiled));
+                        bool titanMainTiledTerm = false;
+                        CHECK(!submitTapeOn("luciora:titan", inWorldMainTargetTiled, titanMainTiledTerm));
+                        CHECK(titanMainTiledTerm);
+                    }
+                }
+
+                // 15E: Nonempty classic ordered translucent terrain on Titan — order-sensitive overlapping
+                // alpha-blending readback proof + rejection of missing Layer 3 ordered anchor.
+                {
+                    auto& device = h->DeviceCtx->GetDevice();
+                    using radray::gpu::TextureDimension;
+                    using radray::gpu::TextureFormat;
+                    using radray::gpu::TextureUse;
+
+                    // Create 16x16 white opaque atlas for solid backdrop and 16x16 semi-transparent (alpha=180)
+                    // stained-glass atlas for Layer 3 translucent quads so vertex RGB drives order-sensitive blending.
+                    constexpr uint32_t kWhiteDim = 16u;
+                    luciora_gpu_texture whiteAtlas{}, glassAtlas{};
+                    const auto initColorAtlas = [&](luciora_gpu_texture& tex, uint8_t alpha) -> bool {
+                        tex.Owner = h->FakeOwner;
+                        tex.Live = true;
+                        tex.Desc = {
+                            .Dim = TextureDimension::Dim2D,
+                            .Width = kWhiteDim,
+                            .Height = kWhiteDim,
+                            .ArrayLayers = 1u,
+                            .MipLevels = 1u,
+                            .Format = TextureFormat::RGBA8_UNORM,
+                            .Usage = TextureUse::Resource | TextureUse::CopyDestination};
+                        tex.Texture = radray::GpuTexture::Create(device, tex.Desc).Release();
+                        if (!tex.Texture) return false;
+                        std::vector<uint8_t> pixels(size_t{kWhiteDim} * kWhiteDim * 4u, 255u);
+                        for (size_t i = 3u; i < pixels.size(); i += 4u) pixels[i] = alpha;
+                        std::vector<radray::byte> upCmds, upData;
+                        AppendBytes(upData, pixels.data(), pixels.size());
+                        struct WireUploadCmd {
+                            uint32_t Op, Size;
+                            luciora_gpu_texture* Id;
+                            uint32_t Mip, Layer, X, Y, W, H;
+                            uint32_t Pitch, Reserved;
+                            uint64_t Offset;
+                        } ucmd{4u, sizeof(WireUploadCmd), &tex, 0u, 0u, 0u, 0u, kWhiteDim, kWhiteDim, kWhiteDim * 4u, 0u, 0u};
+                        AppendPod(upCmds, ucmd);
+                        return h->ExecuteBatch(contractTitan, upCmds, upData, false, false, UINT32_MAX, nullptr);
+                    };
+                    CHECK(initColorAtlas(whiteAtlas, 255u));
+                    CHECK(initColorAtlas(glassAtlas, 180u));
+
+                    // Build 1 solid opaque dark backdrop quad (z = -6.0) + 2 coplanar overlapping translucent quads
+                    // at z = -2.5 covering the center pixel (32, 32): Quad 0 = Red (alpha 180), Quad 1 = Blue (alpha 180).
+                    std::vector<uint8_t> orderedHeap;
+                    luciora_terrain_section_desc bgSec{}, transSec{};
+                    const QuadSpec qBackdrop{
+                        .Pos = {{{-8.0f, 8.0f, -6.0f}, {-8.0f, -4.0f, -6.0f}, {8.0f, -4.0f, -6.0f}, {8.0f, 8.0f, -6.0f}}},
+                        .Uv = {{{0.0f, 0.0f}, {0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}}},
+                        .R = 0u,
+                        .G = 0u,
+                        .B = 0u,
+                        .Alpha = 255u};
+                    const QuadSpec qRed{
+                        .Pos = {{{-3.0f, 4.0f, -2.5f}, {-3.0f, -1.0f, -2.5f}, {3.0f, -1.0f, -2.5f}, {3.0f, 4.0f, -2.5f}}},
+                        .Uv = {{{0.0f, 0.0f}, {0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}}},
+                        .R = 255u,
+                        .G = 0u,
+                        .B = 0u,
+                        .Alpha = 180u};
+                    const QuadSpec qBlue{
+                        .Pos = {{{-3.0f, 4.0f, -2.5f}, {-3.0f, -1.0f, -2.5f}, {3.0f, -1.0f, -2.5f}, {3.0f, 4.0f, -2.5f}}},
+                        .Uv = {{{0.0f, 0.0f}, {0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}}},
+                        .R = 0u,
+                        .G = 0u,
+                        .B = 255u,
+                        .Alpha = 180u};
+                    const QuadSpec transQuads[2]{qRed, qBlue};
+                    CHECK(AppendSectionToHeap(
+                        orderedHeap, 1u, {-8, -4, -6}, LUCIORA_SOLID,
+                        LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, false, {&qBackdrop, 1u}, 1u, bgSec));
+                    CHECK(AppendSectionToHeap(
+                        orderedHeap, 2u, {-3, -1, -3}, LUCIORA_TRANSLUCENT,
+                        LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, false, transQuads, 1u, transSec));
+                    transSec.layers[0].index_resource_id = 2u;
+                    transSec.layers[0].index_byte_offset = 0u;
+                    transSec.layers[0].index_byte_size = 48u;
+
+                    // Create two index buffers differing ONLY in translucent quad draw order:
+                    // idxRedThenBlue draws Quad 0 (Red) first, then Quad 1 (Blue) on top.
+                    // idxBlueThenRed draws Quad 1 (Blue) first, then Quad 0 (Red) on top.
+                    const auto makeIndexBuf = [&](luciora_gpu_buffer& outBuf, std::span<const uint32_t> indices) -> bool {
+                        outBuf.Owner = h->FakeOwner;
+                        outBuf.Live = true;
+                        outBuf.Usage = LUCIORA_GPU_BUFFER_INDEX | LUCIORA_GPU_BUFFER_COPY_DST;
+                        outBuf.Size = indices.size() * sizeof(uint32_t);
+                        outBuf.Gpu = radray::GpuBuffer::Create(
+                                         device,
+                                         {.Size = outBuf.Size,
+                                          .Usage = radray::gpu::BufferUse::Index | radray::gpu::BufferUse::CopyDestination})
+                                         .Release();
+                        if (!outBuf.Gpu) return false;
+                        std::vector<radray::byte> cmds, up;
+                        AppendBytes(up, indices.data(), outBuf.Size);
+                        struct WireWriteBufferCmd {
+                            uint32_t Op, Size;
+                            luciora_gpu_buffer* Id;
+                            uint64_t Offset, ByteSize, UploadOffset;
+                        } wcmd{8u, sizeof(WireWriteBufferCmd), &outBuf, 0u, outBuf.Size, 0u};
+                        AppendPod(cmds, wcmd);
+                        return h->ExecuteBatch(contractTitan, cmds, up, false, false, UINT32_MAX, nullptr);
+                    };
+
+                    const uint32_t orderRedThenBlue[12]{0u, 1u, 2u, 2u, 3u, 0u, 4u, 5u, 6u, 6u, 7u, 4u};
+                    const uint32_t orderBlueThenRed[12]{4u, 5u, 6u, 6u, 7u, 4u, 0u, 1u, 2u, 2u, 3u, 0u};
+                    luciora_gpu_buffer idxRedThenBlue{}, idxBlueThenRed{};
+                    CHECK(h->UploadHeap(contractTitan, orderedHeap));
+                    CHECK(makeIndexBuf(idxRedThenBlue, orderRedThenBlue));
+                    CHECK(makeIndexBuf(idxBlueThenRed, orderBlueThenRed));
+
+                    const auto buildOrderedTranslucentCmds = [&](luciora_gpu_buffer* idxBuf,
+                                                                 bool includeTranslucentAnchor,
+                                                                 bool useCanvas,
+                                                                 uint64_t epoch) {
+                        std::vector<radray::byte> cmds;
+                        struct PhaseCmd {
+                            uint32_t Op, Size, Phase, Reserved;
+                        };
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+
+                        luciora_world_view_desc view = MakeBaseView();
+                        view.camera_block[1] = 1;
+                        view.camera_fraction[1] = 0.5f;
+                        WorldFrameContext ctx{};
+                        ctx.Block = &whiteAtlas;
+                        ctx.Lightmap = &h->LightTex;
+                        ctx.MainDepth = &h->DepthTex;
+                        ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                        ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+                        ctx.AtlasSamplerFormat = 0u;
+                        ctx.AtlasSampling = {0u, 1u, 0.0f, 1u};
+
+                        std::vector<radray::byte> corePayload;
+                        AppendPod(corePayload, view);
+                        Pad8(corePayload);
+                        AppendPod(corePayload, ctx);
+
+                        struct ResEntry {
+                            uint64_t Id;
+                            luciora_gpu_buffer* Buf;
+                        };
+                        std::vector<radray::byte> resPayload;
+                        AppendPod(resPayload, ResEntry{1u, &h->HeapBuf});
+                        AppendPod(resPayload, ResEntry{2u, idxBuf});
+
+                        const luciora_terrain_section_desc secs[2]{bgSec, transSec};
+                        const uint32_t vis[2]{1u, 2u};
+                        const uint32_t updBytes = sizeof(secs);
+                        const uint32_t visBytes = sizeof(vis);
+                        const uint32_t zero = 0u;
+                        std::vector<radray::byte> deltaPayload;
+                        AppendPod(deltaPayload, updBytes);
+                        AppendPod(deltaPayload, visBytes);
+                        AppendPod(deltaPayload, zero);
+                        AppendPod(deltaPayload, zero);
+                        AppendBytes(deltaPayload, secs, updBytes);
+                        AppendBytes(deltaPayload, vis, visBytes);
+
+                        std::vector<radray::byte> sceneBody;
+                        auto appendChunk = [&](uint32_t tag, const std::vector<radray::byte>& payload) {
+                            struct ChunkHdr {
+                                uint32_t Tag, PayloadBytes;
+                            } ch{tag, static_cast<uint32_t>(payload.size())};
+                            AppendPod(sceneBody, ch);
+                            sceneBody.insert(sceneBody.end(), payload.begin(), payload.end());
+                            Pad8(sceneBody);
+                        };
+                        appendChunk(1u, corePayload);
+                        appendChunk(2u, resPayload);
+                        appendChunk(3u, deltaPayload);
+
+                        struct SceneEnvelope {
+                            uint32_t Op, TotalSize;
+                            uint64_t Epoch;
+                            uint32_t Options, ChunkCount;
+                            int64_t Now, Fade;
+                        } env{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + sceneBody.size()), epoch, 512u, 3u, 1000, 0};
+                        AppendPod(cmds, env);
+                        cmds.insert(cmds.end(), sceneBody.begin(), sceneBody.end());
+
+                        wire::Pass pass{};
+                        pass.Opcode = useCanvas ? 28u : 12u;
+                        pass.Size = sizeof(wire::Pass) + 2u * sizeof(wire::Attachment);
+                        pass.Colors = 1u;
+                        pass.Depth = 1u;
+                        pass.Area = {0, 0, kWidth, kHeight};
+                        AppendPod(cmds, pass);
+
+                        wire::Attachment colorAtt{};
+                        colorAtt.View = {&h->ColorTex, 0u, 0u};
+                        colorAtt.Clear = 1u;
+                        colorAtt.Value = {{0.0f, 0.0f, 0.0f, 1.0f}};
+                        AppendPod(cmds, colorAtt);
+
+                        wire::Attachment depthAtt{};
+                        depthAtt.View = {&h->DepthTex, 0u, 0u};
+                        depthAtt.Clear = 1u;
+                        depthAtt.Value = {{0.0f, 0.0f, 0.0f, 0.0f}};
+                        AppendPod(cmds, depthAtt);
+
+                        const auto appendManagedLayer = [&](uint32_t layerCode) {
+                            WorldDraw domain{};
+                            domain.Opcode = 27u;
+                            domain.Size = sizeof(WorldDraw);
+                            domain.Domain = LUCIORA_WORLD_LIT;
+                            domain.Layer = layerCode;
+                            domain.Atlas = 0u;
+                            domain.Light = 1u;
+                            domain.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                            domain.Semantic = static_cast<uint32_t>(SemanticKind::ManagedTerrain);
+                            domain.Sky = UINT32_MAX;
+                            domain.Clouds = UINT32_MAX;
+                            domain.CloudsDepth = UINT32_MAX;
+                            domain.Water = UINT32_MAX;
+                            domain.Overlay = UINT32_MAX;
+                            AppendPod(cmds, domain);
+
+                            wire::Draw d{};
+                            d.Opcode = 14u;
+                            d.Size = sizeof(wire::Draw) + 2u * sizeof(wire::Binding);
+                            d.Kind = 3u;
+                            d.Count = 1u;
+                            d.Instances = 1u;
+                            d.Scissor = {0, 0, kWidth, kHeight};
+                            d.Bindings = 2u;
+                            AppendPod(cmds, d);
+
+                            wire::Binding bAtlas{};
+                            bAtlas.Resource = reinterpret_cast<uint64_t>((layerCode & 3u) == 3u ? &glassAtlas : &whiteAtlas);
+                            bAtlas.Kind = 5u;
+                            bAtlas.Format = 0u;
+                            bAtlas.Slot = 0u;
+                            bAtlas.Routing = 0u;
+                            bAtlas.Sampling = {0u, 1u, 0.0f, 1u};
+                            AppendPod(cmds, bAtlas);
+
+                            wire::Binding bLight{};
+                            bLight.Resource = reinterpret_cast<uint64_t>(&h->LightTex);
+                            bLight.Kind = 5u;
+                            bLight.Format = 12u;
+                            bLight.Slot = 1u;
+                            bLight.Routing = 0u;
+                            bLight.Sampling = {0u, 1u, 0.0f, 1u};
+                            AppendPod(cmds, bLight);
+                        };
+
+                        appendManagedLayer(1u);
+                        if (includeTranslucentAnchor) {
+                            appendManagedLayer(3u);
+                        }
+
+                        struct EndPassCmd {
+                            uint32_t Op, Size;
+                        } endPass{13u, sizeof(EndPassCmd)};
+                        AppendPod(cmds, endPass);
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+                        return cmds;
+                    };
+
+                    // Negative control: omitting the Layer 3 ordered translucent anchor when visible translucent
+                    // terrain exists must fail TapeCompiler::Compile (WorldRenderer::Complete()) on both Titan and Vanilla.
+                    {
+                        const auto missingAnchorCmds = buildOrderedTranslucentCmds(&idxRedThenBlue, false, true, 1520u);
+                        const auto missingAnchorLdrCmds = buildOrderedTranslucentCmds(&idxRedThenBlue, false, false, 1520u);
+                        const auto compileCheck = [&](WorldPipeline& pipe, const std::vector<radray::byte>& cmds) {
+                            auto& slot = h->Scheduler->BeginFrame();
+                            if (!h->Tape) {
+                                h->Tape = radray::make_unique<TapeCompiler>(slot);
+                            } else {
+                                h->Tape->Reset();
+                            }
+                            h->Tape->Pipeline = &pipe;
+                            luciora_gpu_batch_desc batch{};
+                            batch.struct_size = sizeof(batch);
+                            batch.commands = cmds.data();
+                            batch.command_bytes = cmds.size();
+                            const bool ok = h->Tape->Compile(batch, h->FakeOwner, h->Pipeline->Luisa(),
+                                                             h->Pipeline->StaticGeometry(), h->Scene, h->Readbacks, h->Timestamps);
+                            h->Tape->Reset();
+                            h->Scheduler->WaitIdle();
+                            return ok;
+                        };
+                        CHECK(!compileCheck(contractTitan, missingAnchorCmds));
+                        CHECK(!compileCheck(*vanillaPipe, missingAnchorLdrCmds));
+
+                        // Positive control: adding the Layer 3 anchor compiles on Titan and Vanilla, still rejected on Passthrough.
+                        const auto anchoredTitanCmds = buildOrderedTranslucentCmds(&idxRedThenBlue, true, true, 1521u);
+                        const auto anchoredLdrCmds = buildOrderedTranslucentCmds(&idxRedThenBlue, true, false, 1521u);
+                        CHECK(compileCheck(contractTitan, anchoredTitanCmds));
+                        CHECK(compileCheck(*vanillaPipe, anchoredLdrCmds));
+                        CHECK(!compileCheck(*passthroughPipe, anchoredLdrCmds));
+                    }
+
+                    // Order-sensitive alpha-blending readback on Titan 0A (clamp view transform, zero bloom/exposure):
+                    // Swapping ONLY the sorted translucent index buffer must invert R vs B dominance while keeping
+                    // the underneath quad visibly blended through.
+                    {
+                        TitanWorldPipeline orderedPipe;
+                        CHECK(orderedPipe.Configure(
+                            R"({"viewTransform":"clamp","debugView":"none","shadows":false,"ao":"off","autoExposure":false,"exposureEv":0.0,"bloomStrength":0.0})"));
+                        const auto cmdsRedThenBlue = buildOrderedTranslucentCmds(&idxRedThenBlue, true, true, 1522u);
+                        const auto cmdsBlueThenRed = buildOrderedTranslucentCmds(&idxBlueThenRed, true, true, 1523u);
+                        FrameReadout roRedThenBlue{}, roBlueThenRed{};
+                        CHECK(h->ExecuteBatch(orderedPipe, cmdsRedThenBlue, {}, true, false, UINT32_MAX, &roRedThenBlue));
+                        CHECK(!orderedPipe.LastFrameRanOrderedForward());
+                        CHECK(h->ExecuteBatch(orderedPipe, cmdsBlueThenRed, {}, true, false, UINT32_MAX, &roBlueThenRed));
+                        CHECK(!orderedPipe.LastFrameRanOrderedForward());
+
+                        const size_t centerIdx = (size_t{32u} * kWidth + 32u) * 4u;
+                        const uint8_t rbR = roRedThenBlue.Color[centerIdx + 0u];
+                        const uint8_t rbG = roRedThenBlue.Color[centerIdx + 1u];
+                        const uint8_t rbB = roRedThenBlue.Color[centerIdx + 2u];
+                        const uint8_t brR = roBlueThenRed.Color[centerIdx + 0u];
+                        const uint8_t brG = roBlueThenRed.Color[centerIdx + 1u];
+                        const uint8_t brB = roBlueThenRed.Color[centerIdx + 2u];
+
+                        std::printf(
+                            "world_depth_test: %s Suite15E ordered translucent [Red,Blue]=(%u,%u,%u) [Blue,Red]=(%u,%u,%u)\n",
+                            backendName, rbR, rbG, rbB, brR, brG, brB);
+
+                        // [Red, Blue]: Blue drawn on top of Red -> B dominates R, Red still clearly visible beneath.
+                        CHECK(rbB > rbR + 40u);
+                        CHECK(rbR > 40u);
+                        CHECK(rbG < 25u);
+                        // [Blue, Red]: Red drawn on top of Blue -> R dominates B, Blue still clearly visible beneath.
+                        CHECK(brR > brB + 40u);
+                        CHECK(brB > 40u);
+                        CHECK(brG < 25u);
+                        // Exact order-reversal symmetry between the two draws.
+                        CHECK(std::abs(int(rbR) - int(brB)) <= 4);
+                        CHECK(std::abs(int(rbB) - int(brR)) <= 4);
+                        orderedPipe.OnDeactivate();
+                    }
+                }
+                contractTitan.OnDeactivate();
+            }
+        }
+
+        std::printf("world_depth_test: %s Suite15 P0-06 Titan Startup & Transparency Contract PASS\n", backendName);
+    }
+
+    std::printf("world_depth_test: %s PASSED (titanEligible=%d)\n", backendName, titanEligible ? 1 : 0);
+    return true;
+}
+
+// Exercises startup admission probes with RadRay RHI validation disabled (matching production default
+// rhiValidation = false) in an isolated Environment so Vulkan's single-VkInstance rule is respected.
+bool RunValidationDisabledStartupChecks(radray::gpu::GpuBackend backend, const char* backendName) {
+    auto noValEnv = radray::Environment::Create(backend, false, "LucioraNoValTest").Release();
+    CHECK(noValEnv != nullptr);
+    auto noValCtx = radray::DeviceContext::Create(*noValEnv, radray::gpu::NativeSurfaceHandle{}).Release();
+    CHECK(noValCtx != nullptr);
+    const auto noValCaps = QueryDeviceCaps(noValCtx->GetDevice());
+    const auto* titanDesc = FindWorldPipeline("luciora:titan");
+    const auto* vanillaDesc = FindWorldPipeline("luciora:vanilla");
+    CHECK(titanDesc != nullptr && vanillaDesc != nullptr);
+
+    const luciora_gpu_extraction_profile sentinel{
+        0xDEADBEEFu,
+        99u,
+        99u,
+        LUCIORA_GPU_TERRAIN_LAYOUT_VANILLA_SLIM,
+        0x1234u,
+        0x5678u,
+        77u,
+        88u};
+    const auto profilesEqual = [](const luciora_gpu_extraction_profile& a, const luciora_gpu_extraction_profile& b) {
+        return std::memcmp(&a, &b, sizeof(luciora_gpu_extraction_profile)) == 0;
+    };
+
+    radray::unique_ptr<Renderer> noValRenderer;
+    CHECK(Renderer::Create(*noValCtx, noValCaps, "", 0u, noValRenderer) && noValRenderer != nullptr);
+    const bool eligible =
+        noValCaps.DescriptorIndexing &&
+        noValCaps.MaxBindlessBufferDescriptors >= LuisaShaderRuntime::kMaxBindlessDescriptors &&
+        noValCaps.IndirectDraw &&
+        noValCaps.IndirectFirstInstance &&
+        noValCaps.MaxDrawIndirectCount > 0u &&
+        noValCaps.MaxColorAttachments >= kTitanMinColorAttachments &&
+        noValRenderer->Pipeline().LuisaRuntime().ValidateBindlessBufferSupport() &&
+        noValRenderer->Pipeline().LuisaRuntime().ValidateIndependentBlendSupport();
+
+    luciora_gpu_extraction_profile noValProf = sentinel;
+    if (eligible) {
+        CHECK(noValRenderer->LockWorldRenderer("luciora:titan", noValProf));
+        CHECK(profilesEqual(noValProf, titanDesc->Profile));
+
+        // With validation disabled, aggregate pipeline-layout rejection and independent-blend rejection
+        // still cleanly block Titan startup and leave out_profile untouched while vanilla locks cleanly.
+        auto noValAggProxy = radray::make_shared<ProxyGpuDevice>(
+            noValCtx->GetDevice(),
+            ProxyDeviceFaults{.MaxAggregateStorageBuffers = LuisaShaderRuntime::kMaxBindlessDescriptors});
+        radray::DeviceContext noValAggCtx{noValAggProxy, &noValCtx->GetQueue()};
+        radray::unique_ptr<Renderer> noValAggRenderer;
+        CHECK(Renderer::Create(noValAggCtx, noValCaps, "", 0u, noValAggRenderer) && noValAggRenderer != nullptr);
+        luciora_gpu_extraction_profile aggProf = sentinel;
+        CHECK(!noValAggRenderer->LockWorldRenderer("luciora:titan", aggProf));
+        CHECK(profilesEqual(aggProf, sentinel));
+        CHECK(noValAggProxy->AggregatePipelineLayoutRejections == 1u);
+        CHECK(noValAggRenderer->LockWorldRenderer("luciora:vanilla", aggProf));
+        CHECK(profilesEqual(aggProf, vanillaDesc->Profile));
+
+        auto noValBlendProxy = radray::make_shared<ProxyGpuDevice>(
+            noValCtx->GetDevice(),
+            ProxyDeviceFaults{.FailIndependentBlend = true});
+        radray::DeviceContext noValBlendCtx{noValBlendProxy, &noValCtx->GetQueue()};
+        radray::unique_ptr<Renderer> noValBlendRenderer;
+        CHECK(Renderer::Create(noValBlendCtx, noValCaps, "", 0u, noValBlendRenderer) && noValBlendRenderer != nullptr);
+        luciora_gpu_extraction_profile blendProf = sentinel;
+        CHECK(!noValBlendRenderer->LockWorldRenderer("luciora:titan", blendProf));
+        CHECK(profilesEqual(blendProf, sentinel));
+        CHECK(noValBlendProxy->IndependentBlendRejections == 1u);
+        CHECK(noValBlendRenderer->LockWorldRenderer("luciora:vanilla", blendProf));
+        CHECK(profilesEqual(blendProf, vanillaDesc->Profile));
+    } else {
+        CHECK(!noValRenderer->LockWorldRenderer("luciora:titan", noValProf));
+        CHECK(profilesEqual(noValProf, sentinel));
+        CHECK(noValRenderer->LockWorldRenderer("luciora:vanilla", noValProf));
+        CHECK(profilesEqual(noValProf, vanillaDesc->Profile));
+    }
+    std::printf("world_depth_test: %s ValidationDisabledStartupChecks PASSED (eligible=%d)\n",
+                backendName, eligible ? 1 : 0);
     return true;
 }
 
 }  // namespace
 
 int TestWorldDepthAndScissor() {
+    uint32_t titanBackendsExecuted = 0u;
 #ifdef LUCIORA_PLATFORM_WINDOWS
-    if (!RunBackendTests(radray::gpu::GpuBackend::D3D12, "D3D12")) return 1;
+    if (!RunBackendTests(radray::gpu::GpuBackend::D3D12, "D3D12", titanBackendsExecuted)) return 1;
+    if (!RunValidationDisabledStartupChecks(radray::gpu::GpuBackend::D3D12, "D3D12")) return 1;
 #endif
-    if (!RunBackendTests(radray::gpu::GpuBackend::Vulkan, "Vulkan")) return 1;
+    if (!RunBackendTests(radray::gpu::GpuBackend::Vulkan, "Vulkan", titanBackendsExecuted)) return 1;
+    if (!RunValidationDisabledStartupChecks(radray::gpu::GpuBackend::Vulkan, "Vulkan")) return 1;
+    if (titanBackendsExecuted == 0u) {
+        std::fprintf(stderr, "world_depth_test: expected at least one Titan-eligible backend to execute Titan fixtures\n");
+        return 1;
+    }
     return 0;
 }
 

@@ -17,6 +17,7 @@
 #include "tape/output_pass.h"
 #include "world/rigid_depth.h"
 #include "world/titan_rigid_gbuffer.h"
+#include "world/world_pipeline_registry.h"
 #include "world/world_renderer.h"
 
 namespace luciora {
@@ -834,6 +835,37 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         }
     } setupGuard{*this, setupSucceeded};
 
+    const auto& devCaps = graph.Luisa.Caps();
+    if (!devCaps.DescriptorIndexing ||
+        devCaps.MaxBindlessBufferDescriptors < LuisaShaderRuntime::kMaxBindlessDescriptors ||
+        !devCaps.IndirectDraw || !devCaps.IndirectFirstInstance ||
+        devCaps.MaxDrawIndirectCount == 0u ||
+        devCaps.MaxColorAttachments < kTitanMinColorAttachments ||
+        !graph.Luisa.ValidateBindlessBufferSupport() ||
+        !graph.Luisa.ValidateIndependentBlendSupport() ||
+        (frame.Scene && !frame.Scene->BindlessEnabled())) {
+        RADRAY_ERR_LOG(
+            "luciora:titan requires DescriptorIndexing (>= {} bindless descriptors), IndirectDraw, IndirectFirstInstance, IndependentBlend, and >= {} color attachments (MaxColorAttachments={}, MaxBindlessBufferDescriptors={})",
+            LuisaShaderRuntime::kMaxBindlessDescriptors,
+            kTitanMinColorAttachments,
+            devCaps.MaxColorAttachments,
+            devCaps.MaxBindlessBufferDescriptors);
+        return false;
+    }
+    if (frame.UsesImprovedTransparency()) {
+        RADRAY_ERR_LOG(
+            "luciora:titan requires classic ordered transparency (VanillaOrdered); Improved Transparency (Tiled OIT) is unsupported (worldTiledPass={}, sceneFlag={})",
+            frame.HasWorldTiledPass,
+            frame.Scene ? frame.Scene->View().use_improved_transparency : 0u);
+        return false;
+    }
+    for (const auto& node : frame.Nodes) {
+        if (static_cast<uint32_t>(node.Semantic) == 3u) {
+            RADRAY_ERR_LOG("luciora:titan rejected retired ExternalTerrain semantic; pure-vanilla terrain ownership is required");
+            return false;
+        }
+    }
+
     const bool heightmapEnabled = (_shadows && _horizonShadows) || _debugView == DebugView::HeightClipmap;
 
     if (!frame.HasClaimableCanvas()) {
@@ -968,13 +1000,6 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
 
     const bool canSeparateCrumblingAndTranslucent = !opaqueAfterTranslucent && !crumblingOverwriteHazard && !crumblingTimestampConflict;
     const bool safeDeferredOrder = canSeparateCrumblingAndTranslucent && solidTerrainNodes <= 1u && cutoutTerrainNodes <= 1u;
-
-    const auto& devCaps = graph.Luisa.Caps();
-    if (!devCaps.DescriptorIndexing || !devCaps.IndirectDraw || !devCaps.IndirectFirstInstance ||
-        devCaps.MaxDrawIndirectCount == 0u) {
-        RADRAY_ERR_LOG("luciora:titan requires DescriptorIndexing, IndirectDraw, and IndirectFirstInstance");
-        return false;
-    }
 
     std::pmr::vector<bool> visHandled(split, false, &scratch);
     ManagedTerrain* solidTerrain = nullptr;

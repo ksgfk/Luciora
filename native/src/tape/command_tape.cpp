@@ -287,6 +287,13 @@ bool TapeCompiler::Compile(
     auto& world = _frame.Scene;
     std::pmr::vector<WorldNode> nodes(&_slot.GetScratchMemoryResource());
     std::pmr::vector<const InstanceBatch*> rigid(&_slot.GetScratchMemoryResource()), particles(&_slot.GetScratchMemoryResource());
+    struct WorldTiledPassSummary {
+        size_t FirstTexture{};
+        size_t TextureCount{};
+        bool HasDepth{};
+    };
+    std::pmr::vector<WorldTiledPassSummary> worldTiledPasses(&_slot.GetScratchMemoryResource());
+    std::pmr::vector<const luciora_gpu_texture*> worldTiledTextures(&_slot.GetScratchMemoryResource());
     bool recordedWorld = false;
     bool hasViewport = false;
     WorldDraw mark{};
@@ -651,6 +658,27 @@ bool TapeCompiler::Compile(
                     RADRAY_ERR_LOG("Invalid tiled render pass");
                     return false;
                 }
+                if (phase == 1) {
+                    constexpr size_t kBeginTiledHeaderBytes = 32u;
+                    const size_t firstTex = worldTiledTextures.size();
+                    bool hasDepth = false;
+                    if (bytes.size() > kBeginTiledHeaderBytes) {
+                        const size_t attCount = (bytes.size() - kBeginTiledHeaderBytes) / sizeof(wire::Attachment);
+                        for (size_t i = 0; i < attCount; ++i) {
+                            wire::Attachment att{};
+                            std::memcpy(&att, bytes.data() + kBeginTiledHeaderBytes + i * sizeof(att), sizeof(att));
+                            const auto* tex = ResolveHandle(owner, att.View.Texture);
+                            if (tex) {
+                                worldTiledTextures.push_back(tex);
+                                if (radray::gpu::IsDepthStencilFormat(tex->Desc.Format)) {
+                                    hasDepth = true;
+                                }
+                            }
+                        }
+                    }
+                    worldTiledPasses.push_back(
+                        WorldTiledPassSummary{firstTex, worldTiledTextures.size() - firstTex, hasDepth});
+                }
                 stageIndex = 0;
                 raster = tiled->Stages.front();
                 break;
@@ -737,6 +765,39 @@ bool TapeCompiler::Compile(
     _commands = FreezeFrameArray(memory, ops);
     if (!recordedWorld) _frame.Begin = _frame.End = ops.size();
     if (phase == 1) _frame.End = ops.size();
+    if (!worldTiledPasses.empty()) {
+        // Classify world-phase tiled passes by explicit target identity rather than stage/attachment counts:
+        // - When known world main-target handles exist (claimed canvas Mirror/Depth or WorldScene MainDepth),
+        //   only tiled passes binding a main world target (or the blitted presentation target) count as
+        //   incompatible world tiled passes; private offscreen tiled passes remain allowed.
+        // - When no explicit world main-target handles exist (e.g., omitted WorldScene with non-claimable canvas),
+        //   conservatively reject any world-phase tiled pass that binds a depth attachment or the blitted target.
+        const luciora_gpu_texture* mainDepth = world ? world->Context().MainDepth : nullptr;
+        const luciora_gpu_texture* presented = nullptr;
+        for (const auto& cmd : _commands) {
+            if (const auto* blit = cmd.Get<Blit>(); blit && !blit->Source.Area.MipLevel) {
+                presented = blit->Source.Texture;
+                break;
+            }
+        }
+        const bool hasKnownWorldTargets = canvas.Claimable || mainDepth != nullptr;
+        for (const auto& summary : worldTiledPasses) {
+            bool touchesWorldTarget = false;
+            for (size_t i = summary.FirstTexture; i < summary.FirstTexture + summary.TextureCount; ++i) {
+                const auto* tex = worldTiledTextures[i];
+                if ((canvas.Claimable && (tex == canvas.Mirror || tex == canvas.Depth)) ||
+                    (mainDepth != nullptr && tex == mainDepth) ||
+                    (presented != nullptr && tex == presented)) {
+                    touchesWorldTarget = true;
+                    break;
+                }
+            }
+            if (touchesWorldTarget || (!hasKnownWorldTargets && summary.HasDepth)) {
+                _frame.HasWorldTiledPass = true;
+                break;
+            }
+        }
+    }
     _frame.Nodes = FreezeFrameArray(memory, nodes);
     _frame.Rigid = FreezeFrameArray(memory, rigid);
     _frame.Particles = FreezeFrameArray(memory, particles);
@@ -1049,7 +1110,7 @@ bool FrameTapePlan::Replay(
         return false;
     };
     if (!emit(0, _frame.Begin)) return false;
-    if (_frame.Begin != _frame.End || _frame.Scene != nullptr) {
+    if (_frame.Begin != _frame.End || _frame.Scene != nullptr || _frame.HasWorldTiledPass) {
         WorldGraph worldGraph{graph, imports, luisa, instanceBuffer, emit, emitSideEffects, {}, &timestamps, passCommandIndex, hasSideEffects, hasInterveningWrite};
         if (!Pipeline || !Pipeline->SetupGraph(worldGraph, _frame)) return false;
         if (worldGraph.Display.IsValid()) output = {_frame.Canvas.Mirror, worldGraph.Display, {}};

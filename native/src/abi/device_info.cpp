@@ -36,6 +36,7 @@ DeviceCaps QueryDeviceCaps(const radray::gpu::Device& device) noexcept {
     caps.IndirectFirstInstance = device.GetCapability(radray::gpu::capabilities::IndirectFirstInstance);
     caps.TimestampQueries = device.GetCapability(radray::gpu::capabilities::TimestampQueries);
     caps.DescriptorIndexing = device.GetCapability(radray::gpu::capabilities::DescriptorIndexing);
+    caps.MaxBindlessBufferDescriptors = caps.DescriptorIndexing ? kRequiredBindlessBufferDescriptors : 0u;
     caps.SupportsMemorylessAttachments = device.GetCapability(radray::gpu::capabilities::SupportsMemorylessAttachments);
     return caps;
 }

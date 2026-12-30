@@ -321,7 +321,7 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
     _luisa = &luisa;
     _scene = nullptr;
     _layers = {};
-    _bindless = luisa.Caps().DescriptorIndexing;
+    _bindless = luisa.ValidateGraphicsBindlessBufferSupport();
     _bindlessUploaded = false;
     _residentPagesRegistered = false;
     _bindlessHeapCache = {};

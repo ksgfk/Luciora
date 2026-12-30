@@ -11,6 +11,7 @@
 #include <radray/types.h>
 #include "abi/exception.h"
 #include "world/world_pipeline_registry.h"
+#include "world/world_renderer.h"
 
 namespace luciora {
 radray::SurfaceFrameRequest SurfaceRequest(const luciora_gpu_surface_state& surface) noexcept {
@@ -205,6 +206,15 @@ bool Renderer::SubmitFrame(
         RADRAY_ERR_LOG("Invalid command tape");
         return fail();
     }
+    if (_worldProfile.terrain_layout == LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA &&
+        tape.WorldFrame().UsesImprovedTransparency()) {
+        RADRAY_ERR_LOG(
+            "World renderer '{}' rejects Improved Transparency (Tiled OIT) (worldTiledPass={}, sceneFlag={}); classic ordered transparency is required",
+            _worldPipelineId,
+            tape.WorldFrame().HasWorldTiledPass,
+            tape.WorldFrame().Scene ? tape.WorldFrame().Scene->View().use_improved_transparency : 0u);
+        return fail();
+    }
     if (measure) {
         RADRAY_PROFILE_SCOPE_N("Luciora.Benchmark.BatchMetrics");
         _staticGeometry->MeasureGeometry(result.Metrics);
@@ -362,8 +372,26 @@ bool Renderer::LockWorldRenderer(std::string_view id, luciora_gpu_extraction_pro
         RADRAY_ERR_LOG("Unknown world renderer '{}'", id);
         return false;
     }
-    if (desc->RequiresBindless && !_caps.DescriptorIndexing) {
-        RADRAY_WARN_LOG("World renderer '{}' requires DescriptorIndexing, which is unavailable on this device", id);
+    if (desc->Profile.struct_size != sizeof(luciora_gpu_extraction_profile)) {
+        RADRAY_ERR_LOG("World renderer '{}' has invalid profile struct_size {}", id, desc->Profile.struct_size);
+        return false;
+    }
+    const bool isTitanLayout = desc->Profile.terrain_layout == LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA;
+    if (isTitanLayout &&
+        (desc->Profile.canvas_mode != LUCIORA_GPU_CANVAS_LINEAR_REACTIVE ||
+         desc->Profile.transparency_model != LUCIORA_GPU_TRANSPARENCY_VANILLA_ORDERED ||
+         !desc->RequiresBindless || !desc->RequiresIndirectFirstInstance ||
+         !desc->RequiresIndependentBlend ||
+         desc->MinColorAttachments < kTitanMinColorAttachments)) {
+        RADRAY_ERR_LOG("World renderer '{}' violates Titan startup contract", id);
+        return false;
+    }
+    if (desc->MinColorAttachments > 0u && _caps.MaxColorAttachments < desc->MinColorAttachments) {
+        RADRAY_WARN_LOG(
+            "World renderer '{}' requires at least {} color attachments (device supports {})",
+            id,
+            desc->MinColorAttachments,
+            _caps.MaxColorAttachments);
         return false;
     }
     if (desc->RequiresIndirectFirstInstance &&
@@ -371,10 +399,43 @@ bool Renderer::LockWorldRenderer(std::string_view id, luciora_gpu_extraction_pro
         RADRAY_WARN_LOG("World renderer '{}' requires IndirectDraw and IndirectFirstInstance, which are unavailable on this device", id);
         return false;
     }
+    if (desc->RequiresBindless &&
+        (!_caps.DescriptorIndexing ||
+         _caps.MaxBindlessBufferDescriptors < LuisaShaderRuntime::kMaxBindlessDescriptors ||
+         !_pipeline->LuisaRuntime().ValidateBindlessBufferSupport())) {
+        RADRAY_WARN_LOG(
+            "World renderer '{}' requires DescriptorIndexing with >= {} bindless buffer descriptors, which is unavailable on this device",
+            id,
+            LuisaShaderRuntime::kMaxBindlessDescriptors);
+        return false;
+    }
+    if (desc->RequiresIndependentBlend && !_pipeline->LuisaRuntime().ValidateIndependentBlendSupport()) {
+        RADRAY_WARN_LOG(
+            "World renderer '{}' requires independent per-target blending, which is unavailable on this device",
+            id);
+        return false;
+    }
     auto created = desc->Create();
     if (!created) {
         RADRAY_ERR_LOG("Failed creating world renderer '{}'", id);
         return false;
+    }
+    const auto actualMode = static_cast<uint32_t>(created->Mode());
+    const auto actualTransparency = static_cast<uint32_t>(created->Translucency().Model);
+    if (actualMode != desc->Profile.canvas_mode || actualTransparency != desc->Profile.transparency_model) {
+        RADRAY_ERR_LOG(
+            "World renderer '{}' violates declared startup profile (canvas={} vs {}, transparency={} vs {})",
+            id,
+            actualMode,
+            desc->Profile.canvas_mode,
+            actualTransparency,
+            desc->Profile.transparency_model);
+        return false;
+    }
+    if (!desc->RequiresBindless) {
+        // Lock the graphics bindless terrain decision once at startup so fallback pipelines
+        // (such as luciora:vanilla) stay deterministic across the entire session.
+        (void)_pipeline->LuisaRuntime().ValidateGraphicsBindlessBufferSupport();
     }
     _worldPipelineId.assign(desc->Id.data(), desc->Id.size());
     _worldPipeline = std::move(created);

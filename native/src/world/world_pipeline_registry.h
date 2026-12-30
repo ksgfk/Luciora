@@ -9,12 +9,17 @@
 namespace luciora {
 class WorldPipeline;
 
+// Titan deferred rigid G-buffer pass writes 5 simultaneous color targets (GBufferA/B/C, Velocity, Reactive).
+inline constexpr uint32_t kTitanMinColorAttachments = 5u;
+
 struct WorldPipelineDescriptor {
     std::string_view Id;
     luciora_gpu_extraction_profile Profile;
     radray::unique_ptr<WorldPipeline> (*Create)();
     bool RequiresBindless{false};
     bool RequiresIndirectFirstInstance{false};
+    bool RequiresIndependentBlend{false};
+    uint32_t MinColorAttachments{0u};
 };
 
 [[nodiscard]] std::span<const WorldPipelineDescriptor> ListWorldPipelines() noexcept;
