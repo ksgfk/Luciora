@@ -6,7 +6,7 @@
 
 ## 原版本补测
 
-本机 i7-11700F、RTX 3060、驱动 621.40、Windows x64、Temurin 25、MSVC Release。RadRay 锁定 `d6cef48`。基线沿用 [12 月 22 日归因报告](2026-12-22-m2-performance-attribution.md)的 GPU ABI 72、运行库 `35290fbe`、着色器包 `65d602c8` 和 Java 类 `38a7be58`。使用 [Tideworn 预设](../../tools/benchmarks/tideworn.json) 原地挂载同一存档，逐场执行预设命令，固定中午、晴天、旁观者和起点。1920 × 1080，视距 32，模拟距离 8，关闭改进透明，四槽，K=0，关闭 profiler、JFR 和图形验证层，启用 GC 与安全点文件日志。每场重编后要求连续 15 秒零构网，再飞行 45 秒。
+本机 i7-11700F、RTX 3060、驱动 621.40、Windows x64、Temurin 25、MSVC Release。RadRay 锁定 `d6cef48`。基线沿用 [12 月 22 日归因报告](2026-12-22-m2-performance-attribution.md)的 GPU ABI 72、运行库 `35290fbe`、着色器包 `65d602c8` 和 Java 类 `38a7be58`。使用 [Tideworn 预设](../../../tools/benchmarks/tideworn.json) 原地挂载同一存档，逐场执行预设命令，固定中午、晴天、旁观者和起点。1920 × 1080，视距 32，模拟距离 8，关闭改进透明，四槽，K=0，关闭 profiler、JFR 和图形验证层，启用 GC 与安全点文件日志。每场重编后要求连续 15 秒零构网，再飞行 45 秒。
 
 | 来源及模式 | 标签页 MiB | 稳态 FPS | 飞行 FPS | 飞行 1% Low | 飞行 GPU µs |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -21,13 +21,13 @@ Vanilla 对照此前透传 136.0、接管保留完整原版层 132.5 FPS，默�
 
 `e1d127e` 只增加观测。GPU ABI 73 增加主视图实际索引和子绘制计数，场景 ABI v10 不变。所有分层实验使用相同 Java 类 `b9a2a479`、同版 Sodium 0.9.4、VK_INDIRECT、D3D12 和 32 MiB 标签页。每场独立 JVM。分层计时有额外的时间戳、读回和统计开销，且会影响 RDG 通道边界。仅在开启相同计时的组之间作差。
 
-- [Harness](../../src/harness/java/dev/luciora/harness/benchmark/TerrainTimings.java) 为 M1 和 M2 在同一个 `DefaultChunkRenderer.render` 调用前后插入 `RenderPass.writeTimestamp`，按提交序号在批次完成后读回，以设备时间戳周期换算耗时。多次透明阶段求和。其余世界耗时取 `World.*` 总计减三层，保留未归属的工作和计时边界差异。整帧 GPU 仍作独立指标。
-- 透传在 `VKIndirectDrawBatch.draw` 返回时累加实际间接参数。接管从 [ManagedTerrain::Measure](../../native/rhi/src/world/world_renderer.cpp) 累加最终参数，排除绑定入口和额外深度视图。下表索引和子绘制均仅含 SOLID 与 CUTOUT。索引数除以三得到提交的三角形数。计数不代表像素着色器调用量。
+- [Harness](../../../src/harness/java/dev/luciora/harness/benchmark/TerrainTimings.java) 为 M1 和 M2 在同一个 `DefaultChunkRenderer.render` 调用前后插入 `RenderPass.writeTimestamp`，按提交序号在批次完成后读回，以设备时间戳周期换算耗时。多次透明阶段求和。其余世界耗时取 `World.*` 总计减三层，保留未归属的工作和计时边界差异。整帧 GPU 仍作独立指标。
+- 透传在 `VKIndirectDrawBatch.draw` 返回时累加实际间接参数。接管从 [ManagedTerrain::Measure](../../../native/rhi/src/world/world_renderer.cpp) 累加最终参数，排除绑定入口和额外深度视图。下表索引和子绘制均仅含 SOLID 与 CUTOUT。索引数除以三得到提交的三角形数。计数不代表像素着色器调用量。
 - 每个窗口用已完成批次的合计值除以 Java 帧数。逐帧 CSV 中一行可能收到零个或多个批次，不能把同一行的主线程工作直接归到对应 GPU 事件。透传与接管的可见内容会受构网进度影响。
 
 ## 同版透传与接管
 
-使用 [rhi_audit.py](../../tools/rhi_audit.py) 和相同预设。先后顺序为 M1 → M2 → 去 clip → 共享索引 → 普通 Sample → 去 clip → M2 → M1。第二组三场反转运行顺序，飞行路线始终相同。共享索引和普通 Sample 分别从去 clip 版出发，各跑一场。`meter` 为 M1 / M2 原逻辑，`clip` 为仅去 SOLID clip，`quad` 为共享索引，`sample` 为普通采样，`-rev` 表示反序。每种配置单独统计，重复场次等权平均。
+使用 [rhi_audit.py](../../../tools/rhi_audit.py) 和相同预设。先后顺序为 M1 → M2 → 去 clip → 共享索引 → 普通 Sample → 去 clip → M2 → M1。第二组三场反转运行顺序，飞行路线始终相同。共享索引和普通 Sample 分别从去 clip 版出发，各跑一场。`meter` 为 M1 / M2 原逻辑，`clip` 为仅去 SOLID clip，`quad` 为共享索引，`sample` 为普通采样，`-rev` 表示反序。每种配置单独统计，重复场次等权平均。
 
 | 配置 | 场数 | 稳态 FPS | 飞行 FPS | 飞行 1% Low | 飞行 SOLID µs | CUTOUT µs | 透明 µs | 其余世界 µs | 整帧 GPU µs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -92,7 +92,7 @@ K=0 时每个子绘制有 20 字节间接参数和 48 字节实例头。逐帧�
 
 ## 编译与画面验证
 
-检查 [地形着色器](../../native/rhi/shaders/world/terrain.hlsl) 和[变体表](../../native/rhi/shaders/world/terrain.shader.json) 生成的实际着色器包。读取 DXIL 反汇编和 SPIR-V 指令。packed、compact、compact_pages 三种输入在两种目标上均符合预期。
+检查 [地形着色器](../../../native/rhi/shaders/world/terrain.hlsl) 和[变体表](../../../native/rhi/shaders/world/terrain.shader.json) 生成的实际着色器包。读取 DXIL 反汇编和 SPIR-V 指令。packed、compact、compact_pages 三种输入在两种目标上均符合预期。
 
 | 版本 | SOLID 丢弃片元 | CUTOUT 丢弃片元 | SOLID 采样 | CUTOUT 采样 |
 | --- | --- | --- | --- | --- |
@@ -100,7 +100,7 @@ K=0 时每个子绘制有 20 字节间接参数和 48 字节实例头。逐帧�
 | `e8678d8` 与 `7c52387` | 无 | 有 | SampleGrad | SampleGrad |
 | 仅本机诊断包 | 无 | 有 | Sample | SampleGrad |
 
-[画面门禁](../../tools/scene_gate.py)逐对要求平均绝对 RGB 误差小于 3.0。下表列每组最大值。共享索引版的正式矩阵覆盖普通和 PBR 场景，OIT 开、关两种设置。
+[画面门禁](../../../tools/scene_gate.py)逐对要求平均绝对 RGB 误差小于 3.0。下表列每组最大值。共享索引版的正式矩阵覆盖普通和 PBR 场景，OIT 开、关两种设置。
 
 | 版本 | 组合 | 对数 | 最高 MAE |
 | --- | --- | ---: | ---: |
@@ -116,6 +116,6 @@ K=0 时每个子绘制有 20 字节间接参数和 48 字节实例头。逐帧�
 
 ## 构建与检查
 
-- 对齐 [RadRay 锁文件](../../native/radray.lock.json) 后执行 MSVC Release 安装和构建，最终运行库 `16b8accc84fc`、着色器包 `ed0e798291cc`。RHI 的 `gpu.abi` 与 `gpu.visible_scene` 通过。RHI 运行库和着色器与共享索引实测版本逐文件哈希一致。GPU ABI 73 要求 Java 客户端与本次 RHI 运行库配套使用。
+- 对齐 [RadRay 锁文件](../../../native/radray.lock.json) 后执行 MSVC Release 安装和构建，最终运行库 `16b8accc84fc`、着色器包 `ed0e798291cc`。RHI 的 `gpu.abi` 与 `gpu.visible_scene` 通过。RHI 运行库和着色器与共享索引实测版本逐文件哈希一致。GPU ABI 73 要求 Java 客户端与本次 RHI 运行库配套使用。
 - 修改过的 native 文件通过 clang-format 检查。clang-tidy 检查改动的编译单元，未报告需要处理的诊断。
 - Gradle 离线执行 `check nativeTestDebug nativeTestRelease packageNativeMod verifyNativePackage` 成功。Java 测试 72 项，native 集成测试 Debug 与 Release 各 27 项，Python 工具测试 16 项。平台 JAR 内为独立的场景 ABI v10 接收器，无 Harness 类。

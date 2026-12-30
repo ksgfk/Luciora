@@ -1,6 +1,6 @@
 # LuisaCompute 着色器栈迁移验收与 Tideworn 逐场归因（GPU ABI 74）
 
-提交 `043affa` 完成 Luciora RHI 着色器编译、反射与管线缓存层向 `LuisaCompute` 原生 C++20 编译器栈的迁移，[GPU ABI](../../native/rhi/include/luciora/gpu.h) 升至 **74**，无图形依赖的[场景接收器契约](../../native/include/luciora/bridge.h)保持 **ABI v10**。
+提交 `043affa` 完成 Luciora RHI 着色器编译、反射与管线缓存层向 `LuisaCompute` 原生 C++20 编译器栈的迁移，[GPU ABI](../../../native/rhi/include/luciora/gpu.h) 升至 **74**，无图形依赖的[场景接收器契约](../../../native/include/luciora/bridge.h)保持 **ABI v10**。
 
 本记录归档迁移落地的架构边界、Windows 实机功能与 288 对视觉门禁结果、[Tideworn 配对逐场数据](2026-12-22-luisa-shader-migration-verification.csv)，以及针对单轮稳态帧率波动与主线程管线注册耗时增长的源码与遥测复核结论。
 
@@ -9,13 +9,13 @@
 ## 1. 落地范围与上游边界
 
 1. **上游零侵入与三阶段离线构建**：
-   - `external/RadRay`（锁定 [`d6cef48`](../../native/radray.lock.json)）与本地 `LuisaCompute`（锁定 [`97b669231`](../../native/luisa.lock.json)）工作树及递归子模块均保持干净检出。
-   - 新增 [`tools/luisa.py`](../../tools/luisa.py) 与 `native/luisa/CMakeLists.txt`，离线编译并安装纯编译器子集（`luisa-compute-{core,ast,runtime,dsl,xir,ext-dxil-builder}` 动态库及 `glslang`、`SPIRV-Tools-static`、`SPIRV-Tools-opt` 静态库），与 [`tools/radray.py`](../../tools/radray.py) `install` / `build` 严格分步隔离。
+   - `external/RadRay`（锁定 [`d6cef48`](../../../native/radray.lock.json)）与本地 `LuisaCompute`（锁定 [`97b669231`](../../../native/luisa.lock.json)）工作树及递归子模块均保持干净检出。
+   - 新增 [`tools/luisa.py`](../../../tools/luisa.py) 与 `native/luisa/CMakeLists.txt`，离线编译并安装纯编译器子集（`luisa-compute-{core,ast,runtime,dsl,xir,ext-dxil-builder}` 动态库及 `glslang`、`SPIRV-Tools-static`、`SPIRV-Tools-opt` 静态库），与 [`tools/radray.py`](../../../tools/radray.py) `install` / `build` 严格分步隔离。
    - 全仓断联并清退 `RadRay::shader`、`ShaderAsset`、`PipelineLayoutRegistry`、`PsoCache`、`dxcompiler`、`radray_shader_worker`、`luciora_shader_pack`、`default.lcsp`、`native/rhi/shaders/` 全部 `.hlsl` / `.shader.json` 以及 Java 侧 `lwjgl-spvc`（`SPIRV-Cross`）；Minecraft 自身运行类路径仍保留其自带的 `lwjgl-spvc`。
 2. **双轨着色器新架构**：
-   - **轨 1（内置 C++20 DSL → XIR → 双后端发射）**：[`dsl_rhi_intrinsics.h`](../../native/rhi/include/luciora/shader/dsl_rhi_intrinsics.h) 基于 `luisa::compute::Type::custom` 与 `ExternalCallable` 定义图形资源与光栅 I/O；[`xir_rhi_compiler.cpp`](../../native/rhi/src/shader/xir_rhi_compiler.cpp) 运行 AST→XIR、内联、SSA 优化与校验后，分别由 [`xir_dxil_emitter.cpp`](../../native/rhi/src/shader/xir_dxil_emitter.cpp) 驱动 `luisa::dxil::Builder`（SM 6.5，剥离单阶段根签名、执行容器校验与 Retail Hash）和 [`xir_spirv_emitter.cpp`](../../native/rhi/src/shader/xir_spirv_emitter.cpp)（经 `reg2mem → restructure_cfg → mem2reg` 恢复结构化控制流，`spv::Builder` 产出 SPIR-V 1.5 并经 `SPIRV-Tools` 优化与校验）生成字节码。内置资产重写为 [`builtin_output_shaders.cpp`](../../native/rhi/src/shader/builtin_output_shaders.cpp)（3 个 Pass）与 [`builtin_terrain_shaders.cpp`](../../native/rhi/src/shader/builtin_terrain_shaders.cpp)（`packed` / `compact` / `compact_pages` × `solid` / `cutout` / `depth` 共 9 个变体）。
-   - **轨 2（游戏与 Mod GLSL 实时兼容轨）**：Java 侧 `shaderc` + [`SpirvPipelineTransformer.java`](../../src/client/java/dev/luciora/client/renderpearl/spirv/SpirvPipelineTransformer.java) 产出改写后的 SPIR-V；Vulkan 路径经 [`spirv_reflection.cpp`](../../native/rhi/src/shader/spirv_reflection.cpp) 校验并提取绑定与顶点 `Location` 直通驱动，D3D12 路径经 [`spirv_dxil_translator.cpp`](../../native/rhi/src/shader/spirv_dxil_translator.cpp) 转译为通过 `ValidateDxilContainer` 的 DXIL。磁盘缓存目录升至 [`.luciora/shader-cache/v7/`](../../src/client/java/dev/luciora/client/renderpearl/ShaderProgramCache.java)（ZIP 内封装 `program.lcp` 与 `interface.json`）。
-   - **原生程序与管线库**：[`rhi_program.cpp`](../../native/rhi/src/shader/rhi_program.cpp) 与 [`rhi_pipeline_library.cpp`](../../native/rhi/src/shader/rhi_pipeline_library.cpp) 直接管理 `radray::gpu::Shader`、结构化去重的 `BindingGroupLayout` / `PipelineLayout`、`GraphicsPipelineState` / `TiledPassLayout::CreatePipeline` / `ComputePipelineState` 及 `FrameSlot` 延迟退役。
+   - **轨 1（内置 C++20 DSL → XIR → 双后端发射）**：[`dsl_rhi_intrinsics.h`](../../../native/rhi/include/luciora/shader/dsl_rhi_intrinsics.h) 基于 `luisa::compute::Type::custom` 与 `ExternalCallable` 定义图形资源与光栅 I/O；[`xir_rhi_compiler.cpp`](../../../native/rhi/src/shader/xir_rhi_compiler.cpp) 运行 AST→XIR、内联、SSA 优化与校验后，分别由 [`xir_dxil_emitter.cpp`](../../../native/rhi/src/shader/xir_dxil_emitter.cpp) 驱动 `luisa::dxil::Builder`（SM 6.5，剥离单阶段根签名、执行容器校验与 Retail Hash）和 [`xir_spirv_emitter.cpp`](../../../native/rhi/src/shader/xir_spirv_emitter.cpp)（经 `reg2mem → restructure_cfg → mem2reg` 恢复结构化控制流，`spv::Builder` 产出 SPIR-V 1.5 并经 `SPIRV-Tools` 优化与校验）生成字节码。内置资产重写为 [`builtin_output_shaders.cpp`](../../../native/rhi/src/shader/builtin_output_shaders.cpp)（3 个 Pass）与 [`builtin_terrain_shaders.cpp`](../../../native/rhi/src/shader/builtin_terrain_shaders.cpp)（`packed` / `compact` / `compact_pages` × `solid` / `cutout` / `depth` 共 9 个变体）。
+   - **轨 2（游戏与 Mod GLSL 实时兼容轨）**：Java 侧 `shaderc` + [`SpirvPipelineTransformer.java`](../../../src/client/java/dev/luciora/client/renderpearl/spirv/SpirvPipelineTransformer.java) 产出改写后的 SPIR-V；Vulkan 路径经 [`spirv_reflection.cpp`](../../../native/rhi/src/shader/spirv_reflection.cpp) 校验并提取绑定与顶点 `Location` 直通驱动，D3D12 路径经 [`spirv_dxil_translator.cpp`](../../../native/rhi/src/shader/spirv_dxil_translator.cpp) 转译为通过 `ValidateDxilContainer` 的 DXIL。磁盘缓存目录升至 [`.luciora/shader-cache/v7/`](../../../src/client/java/dev/luciora/client/renderpearl/ShaderProgramCache.java)（ZIP 内封装 `program.lcp` 与 `interface.json`）。
+   - **原生程序与管线库**：[`rhi_program.cpp`](../../../native/rhi/src/shader/rhi_program.cpp) 与 [`rhi_pipeline_library.cpp`](../../../native/rhi/src/shader/rhi_pipeline_library.cpp) 直接管理 `radray::gpu::Shader`、结构化去重的 `BindingGroupLayout` / `PipelineLayout`、`GraphicsPipelineState` / `TiledPassLayout::CreatePipeline` / `ComputePipelineState` 及 `FrameSlot` 延迟退役。
 
 ---
 
@@ -82,7 +82,7 @@ Windows x64 Release 构建 ID 为 `3634d4895a39e710ca06ab350569e437c455eb7a2550b
 
 ### 3.3 现象二归因：“管线注册耗时增至 82–143 ms”源于主线程 `ReadProgram` 重复全量校验
 
-跟踪 `LucioraPipeline.register` → [`FrontendResourceRegistry::RegisterPipeline`](../../native/rhi/src/session/frontend_resource_registry.cpp) → `DecodePack` → [`ReadProgram`](../../native/rhi/src/shader/rhi_program.cpp) 调用链确认：
+跟踪 `LucioraPipeline.register` → [`FrontendResourceRegistry::RegisterPipeline`](../../../native/rhi/src/session/frontend_resource_registry.cpp) → `DecodePack` → [`ReadProgram`](../../../native/rhi/src/shader/rhi_program.cpp) 调用链确认：
 - 旧版 `.lcsp` 容器内含已序列化的反射表，主线程注册仅做轻量结构反序列化（118 条管线合计 `~25–27 ms`）。
 - 新版在后台工作线程执行 `CompileProgram` 与 `luciora_gpu_query_shader_interface` 时已完成 SPIR-V 校验、DXIL 生成校验及接口提取；但切回主线程首次解码全部 58 个 `.lcp` 程序包时，`ReadProgram`（`rhi_program.cpp:149-158`）对每个阶段**再次同步调用了 `compiler::ReflectSpirv`（内含 `SPIRV-Tools` 全量 `ValidateSpirv`）**，且在 D3D12 路径**再次调用了 `compiler::ValidateDxil`（`luisa::dxil::Builder::validate` 全量容器与位码校验）**。
 - 58 个程序包在主线程的重复 SPIR-V 校验贡献了 Vulkan 侧约 `+55–60 ms` 增量，叠加重复 DXIL 校验贡献了 D3D12 侧额外约 `+55 ms` 增量（合计 `138.7–143.1 ms`）。
@@ -94,6 +94,6 @@ Windows x64 Release 构建 ID 为 `3634d4895a39e710ca06ab350569e437c455eb7a2550b
 以下各项不影响当前功能正确性或视觉门禁，可作为后续编译器层收尾优化：
 
 1. **消除主线程注册期重复字节码校验**：在 `.lcp` 容器头直接序列化反射元数据，或将已校验解码的 `ProgramSource` 构建前移至后台 `compilePipeline` 准备线程，可将主线程 `registerTotalMs` 压回 `~25 ms` 量级。
-2. **DSL 图形采样与缓冲加载向量化**：[`dsl_rhi_intrinsics.h`](../../native/rhi/include/luciora/shader/dsl_rhi_intrinsics.h) 目前将 `SampleGradTex2D`、`SampleLevelTex2D`、`LoadTex2D` 与 `LoadRawBuffer4` 建模为按通道调用 4 次单标量 `ExternalCallable`（依赖后端 LLVM O3 / `SPIRV-Tools` 对 `ReadOnly` 调用做 CSE 与访存合并）；改为四分量向量返回与单条 128-bit `uint4` `rawBufferLoad` 可减少前端 IR 膨胀并保证向量加载生成。
-3. **精细化浮点禁止收缩范围**：[`xir_dxil_emitter.cpp`](../../native/rhi/src/shader/xir_dxil_emitter.cpp) 当前全局开启 `set_disable_math_refactoring(true)`，[`xir_spirv_emitter.cpp`](../../native/rhi/src/shader/xir_spirv_emitter.cpp) 对所有浮点加减乘除统一附加 `NoContraction`；后续可收敛为仅修饰顶点阶段精确裁剪坐标变换，放开片元阶段 FMA 融合。
-4. **反射缓存槽隔离与遗留许可证清理**：[`gpu.cpp`](../../native/rhi/src/gpu.cpp) 的 `luciora_gpu_query_shader_interface` 当前让内置包（`CreateBuiltins`）与外部字节包共用单个 `reflectionPack` 静态槽，分离为独立缓存可避免交错查询触发内置着色器重编；仓库 `native/rhi/licenses/radray_dxc/` 下未被打包脚本引用的 2 个旧 DXC 许可证文件可移除。
+2. **DSL 图形采样与缓冲加载向量化**：[`dsl_rhi_intrinsics.h`](../../../native/rhi/include/luciora/shader/dsl_rhi_intrinsics.h) 目前将 `SampleGradTex2D`、`SampleLevelTex2D`、`LoadTex2D` 与 `LoadRawBuffer4` 建模为按通道调用 4 次单标量 `ExternalCallable`（依赖后端 LLVM O3 / `SPIRV-Tools` 对 `ReadOnly` 调用做 CSE 与访存合并）；改为四分量向量返回与单条 128-bit `uint4` `rawBufferLoad` 可减少前端 IR 膨胀并保证向量加载生成。
+3. **精细化浮点禁止收缩范围**：[`xir_dxil_emitter.cpp`](../../../native/rhi/src/shader/xir_dxil_emitter.cpp) 当前全局开启 `set_disable_math_refactoring(true)`，[`xir_spirv_emitter.cpp`](../../../native/rhi/src/shader/xir_spirv_emitter.cpp) 对所有浮点加减乘除统一附加 `NoContraction`；后续可收敛为仅修饰顶点阶段精确裁剪坐标变换，放开片元阶段 FMA 融合。
+4. **反射缓存槽隔离与遗留许可证清理**：[`gpu.cpp`](../../../native/rhi/src/gpu.cpp) 的 `luciora_gpu_query_shader_interface` 当前让内置包（`CreateBuiltins`）与外部字节包共用单个 `reflectionPack` 静态槽，分离为独立缓存可避免交错查询触发内置着色器重编；仓库 `native/rhi/licenses/radray_dxc/` 下未被打包脚本引用的 2 个旧 DXC 许可证文件可移除。

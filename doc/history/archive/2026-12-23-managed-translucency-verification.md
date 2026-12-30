@@ -22,7 +22,7 @@
 - 硬件与驱动：i7-13700K · RTX 4080 · NVIDIA 621.47 · Windows x86-64
 - 游戏与模组：Minecraft Java 26.4 · Fabric Loader `0.20.1` · Fabric API `0.169.3+26.4` · Sodium `0.9.4+mc26.4`（仅 Sodium 组合安装）
 - 上游锁：RadRay `57bef5d24e1b2c5b6826273bc1969c24b1b1e902` · LuisaCompute `97b669231ee571858f73f9ef3f3a74a11d54e7a6`
-- 跑图预设：[tideworn.json](../../tools/benchmarks/tideworn.json)，1920×1080，视距 32，模拟距离 8，关闭垂直同步与 OIT；每场独立 JVM 原地加载 `run/saves/§bTideworn_v4.1 1.20+`，预热前通过预设 `commands` 固定关闭天气与时间推进、晴天、正午、旁观模式与同一起点。
+- 跑图预设：[tideworn.json](../../../tools/benchmarks/tideworn.json)，1920×1080，视距 32，模拟距离 8，关闭垂直同步与 OIT；每场独立 JVM 原地加载 `run/saves/§bTideworn_v4.1 1.20+`，预热前通过预设 `commands` 固定关闭天气与时间推进、晴天、正午、旁观模式与同一起点。
 - `p1-final` 与 `205fa8e-fabric-dx-vk-2` 的 `vanilla-*` 场次具有完全相同的 `classes`（`1f553e4c907f4c49c290e1f1f583c6fffa197d689396bf58b25e09e8881579f8`）、`rhiBuildId` 与 `nativeBuildId`。
 
 ## P0–P2 阶段中段飞行对照（15–30 秒）

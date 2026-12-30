@@ -74,15 +74,15 @@
 
 ### 为什么 CPU 工作也增加了
 
-本机解码的 Sodium 0.9.4 `DefaultChunkRenderer.prepare` 先取 `getCachedBatch`，再用 `isFilled` 判断是否需要填命令。[Sodium 适配器](../../src/client/java/dev/luciora/client/terrain/sodium/SodiumTerrainAdapter.java)沿用可见列表，[绘制入口](../../src/client/java/dev/luciora/client/renderpearl/LucioraRenderPassBackend.java)在调用到达 RenderPass 时才省略重复录制。Sodium 上游仍有准备成本。透传和接管都继续走 [v10 场景提交](../../src/client/java/dev/luciora/client/SceneResources.java)。
+本机解码的 Sodium 0.9.4 `DefaultChunkRenderer.prepare` 先取 `getCachedBatch`，再用 `isFilled` 判断是否需要填命令。[Sodium 适配器](../../../src/client/java/dev/luciora/client/terrain/sodium/SodiumTerrainAdapter.java)沿用可见列表，[绘制入口](../../../src/client/java/dev/luciora/client/renderpearl/LucioraRenderPassBackend.java)在调用到达 RenderPass 时才省略重复录制。Sodium 上游仍有准备成本。透传和接管都继续走 [v10 场景提交](../../../src/client/java/dev/luciora/client/SceneResources.java)。
 
-接管另经 [CommandTape.world](../../src/client/java/dev/luciora/client/renderpearl/CommandTape.java) 发送世界快照。[VisibleScene](../../native/rhi/src/world/visible_scene.cpp) 更新驻留项、逐帧生成可见层，[ManagedTerrain::Create 和 Upload](../../native/rhi/src/world/world_renderer.cpp) 每帧按层分组、重排、生成间接参数、实例头和共享索引。存量区段 ID 省下了描述符同步，未省掉这些绘制准备工作。
+接管另经 [CommandTape.world](../../../src/client/java/dev/luciora/client/renderpearl/CommandTape.java) 发送世界快照。[VisibleScene](../../../native/rhi/src/world/visible_scene.cpp) 更新驻留项、逐帧生成可见层，[ManagedTerrain::Create 和 Upload](../../../native/rhi/src/world/world_renderer.cpp) 每帧按层分组、重排、生成间接参数、实例头和共享索引。存量区段 ID 省下了描述符同步，未省掉这些绘制准备工作。
 
 本机接管飞行每帧约 11,055 条子绘制、78 批、982 KiB 动态地形数据。其中 20 B 参数和 48 B 实例头合计约 734 KiB，另约 248 KiB 是生成的共享索引。工作线程准备增加约 1,000 µs，组装占其中约 705 µs，地形录制约 81 µs。额外工作能与 GPU 并行，因此不能承诺删除 705 µs 组装就能省下等量整帧时间。原报告 K=4 的 166.5 µs 只覆盖额外视角剔除和录制，没有覆盖这段主视图准备。
 
 ### 跳读标签的边界
 
-[诊断包](../../tools/tag_control.py)只改变[紧凑地形顶点入口](../../native/rhi/shaders/world/vertex.hlsli)中的读取条件。相机小数非负时绕过逐面读取，仍保留标签生产、上传、分页、描述符、实例头以及条件分支。正常 M2 用保留值检查使读取可观测。此对照不用于材质着色或发布。
+[诊断包](../../../tools/tag_control.py)只改变[紧凑地形顶点入口](../../../native/rhi/shaders/world/vertex.hlsli)中的读取条件。相机小数非负时绕过逐面读取，仍保留标签生产、上传、分页、描述符、实例头以及条件分支。正常 M2 用保留值检查使读取可观测。此对照不用于材质着色或发布。
 
 两轮 D3D12 飞行跳读后，整帧 GPU 分别减少 126 和 8 µs，平均帧时间分别减少 99 和 2 µs。可见页分配和实际批次会变，不能据此确认固定百分比。更稳定的是**跳读后相对透传仍多 393 / 416 µs GPU 时间**，两个方向各 45 个区间全都存在这段差距。原报告的跳读在较早版本、32 MiB 和 K=1 上完成，不能拿它的深度 Pass 收益抵扣最终 K=0 的差距。
 
@@ -104,7 +104,7 @@
 
 ## Vanilla 为什么能转正
 
-[ManagedLayersMixin](../../src/client/java/dev/luciora/client/mixin/terrain/ManagedLayersMixin.java) 在原版构造绘制组时，对已确认受管的 SOLID 和 CUTOUT 各保留一条有效绘制取得绑定，透明层完整保留。[加载条件](../../src/client/java/dev/luciora/client/mixin/TerrainPlugin.java) 排除了 Sodium。这一步发生在创建大量原版绘制对象之前，比在 RenderPass 末端跳过重复录制省下更多 Java 工作。
+[ManagedLayersMixin](../../../src/client/java/dev/luciora/client/mixin/terrain/ManagedLayersMixin.java) 在原版构造绘制组时，对已确认受管的 SOLID 和 CUTOUT 各保留一条有效绘制取得绑定，透明层完整保留。[加载条件](../../../src/client/java/dev/luciora/client/mixin/TerrainPlugin.java) 排除了 Sodium。这一步发生在创建大量原版绘制对象之前，比在 RenderPass 末端跳过重复录制省下更多 Java 工作。
 
 - **4080 历史对照。** 冻结 M2 到首次修正，DX / VK 飞行主线程 CPU 减少 1.62 / 1.63 ms，每帧分配减少 1.83 / 1.83 MB，平均帧时间缩短 1.53 / 1.50 ms。时序、量级和代码作用点吻合。该提交还包含查找和绑定优化，不能把全部收益精确分给一条 Mixin。
 - **3060 反向验证。** 独立资源目录从 M2 配置中只移除了 `terrain.ManagedLayersMixin`。相对本机透传，保留完整原版层的 M2 让飞行 GPU 从 3.74 降到 3.34 ms，主线程却从 7.07 升到 7.28 ms，每帧分配仍约 3.46 MB，前端同步均约 7 µs。单独接管 GPU 绘制没有带来飞行加速。其余收益仍需正常 M2 在此机的配对数据才能量化。
@@ -119,8 +119,8 @@
 
 - 历史机器按委托人说明为 i9-13900K 和 RTX 4080。历史数值只取已归档表格。本机是 i7-11700F、RTX 3060 12 GB、驱动 621.40、Windows x64、Temurin 25.0.4.1、MSVC 19.52 Release。两机的编译器、世界演进、驱动和版本边界都有差异。没有将跨机差值当成硬件单变量实验。
 - 本机所有运行基于 `77d2fea`，渲染代码为 `200a647` 收尾后的源码。按锁文件将独立依赖 RadRay 从 `5ecb173` 对齐到 `d6cef48`。v10 接收器 ID 前缀 `8a1e41ce`，GPU ABI 72 运行库 `35290fbe`，正常着色器包 `65d602c8`，跳读包 `3987bc91`。普通 Release 关闭 profiler、JFR 和图形验证层。已通过本机 `resolveOptionalMods` 的 Sodium 哈希校验、`nativeTestRelease`、`gpu.abi`、`gpu.visible_scene`。本次没有重跑截图门禁，历史 288 对截图只属于原报告的快照。M2 区段淡入等已知差异仍在。
-- 按 [Tideworn 预设](../../tools/benchmarks/tideworn.json)串行启动独立 JVM，原地挂载同一份本机存档，逐场在预热前固定晴天、中午、旁观者和起点。分辨率 1920 × 1080，视距 32，模拟距离 8，关闭改进透明。全视距重编完成后，要求连续 15 秒零构网，有变化则重计，再沿同一折线飞行 45 秒。所有场次 K=0。世界会继续演进，固定时间和天气无法固定每一次构网。
-- 用 [rhi_audit.py](../../tools/rhi_audit.py) 切换 `reference`、`m1-d3d12`、`m2-d3d12`。原生只加载 Harness 和指定地形源，Luciora 两种模式都加载 v10 接收器。透传和接管分别对应 `luciora.world.managed=false/true`，共享[四槽写入环](../../src/client/java/dev/luciora/client/mixin/backend/MappableRingBufferMixin.java)。Sodium 在 Luciora 上强制并验证 VK_INDIRECT。透传用默认 32 MiB 标签页，接管默认 128 MiB。两种模式的总差包含页设置的变化。
-- Sodium 主对照第一轮按原生、DX 透传、DX 接管、DX 跳读运行，第二轮倒序。第二轮和之后各组统一开启 JVM 的 GC 和安全点文件日志，首轮不开。Vanilla 有效样本为原生、DX 透传、DX 接管保留完整层各一次。跳读用 [tag_control.py](../../tools/tag_control.py) 制作独立包。
-- 每场先按 [benchmark.py](../../tools/benchmark.py) 计算 FPS、最近秩 P99 和最慢 1% 帧平均时长的倒数。两轮取各指标中位数，不合并帧。工作线程和 GPU 数据按[已退休记录](../../src/harness/java/dev/luciora/harness/benchmark/BenchmarkTelemetry.java)在窗口内求和、除以 Java 帧数，不能逐行对齐因果。主线程 CPU 用 ThreadMXBean 窗口均值。CPU、等待与 GPU 可重叠。GC 日志按暂停结束时刻减去持续时间定位，帧时间按 `windows.csv` 的起止时刻线性对齐。将 GC 区间平移 ±1、±2 ms 检查敏感性。
+- 按 [Tideworn 预设](../../../tools/benchmarks/tideworn.json)串行启动独立 JVM，原地挂载同一份本机存档，逐场在预热前固定晴天、中午、旁观者和起点。分辨率 1920 × 1080，视距 32，模拟距离 8，关闭改进透明。全视距重编完成后，要求连续 15 秒零构网，有变化则重计，再沿同一折线飞行 45 秒。所有场次 K=0。世界会继续演进，固定时间和天气无法固定每一次构网。
+- 用 [rhi_audit.py](../../../tools/rhi_audit.py) 切换 `reference`、`m1-d3d12`、`m2-d3d12`。原生只加载 Harness 和指定地形源，Luciora 两种模式都加载 v10 接收器。透传和接管分别对应 `luciora.world.managed=false/true`，共享[四槽写入环](../../../src/client/java/dev/luciora/client/mixin/backend/MappableRingBufferMixin.java)。Sodium 在 Luciora 上强制并验证 VK_INDIRECT。透传用默认 32 MiB 标签页，接管默认 128 MiB。两种模式的总差包含页设置的变化。
+- Sodium 主对照第一轮按原生、DX 透传、DX 接管、DX 跳读运行，第二轮倒序。第二轮和之后各组统一开启 JVM 的 GC 和安全点文件日志，首轮不开。Vanilla 有效样本为原生、DX 透传、DX 接管保留完整层各一次。跳读用 [tag_control.py](../../../tools/tag_control.py) 制作独立包。
+- 每场先按 [benchmark.py](../../../tools/benchmark.py) 计算 FPS、最近秩 P99 和最慢 1% 帧平均时长的倒数。两轮取各指标中位数，不合并帧。工作线程和 GPU 数据按[已退休记录](../../../src/harness/java/dev/luciora/harness/benchmark/BenchmarkTelemetry.java)在窗口内求和、除以 Java 帧数，不能逐行对齐因果。主线程 CPU 用 ThreadMXBean 窗口均值。CPU、等待与 GPU 可重叠。GC 日志按暂停结束时刻减去持续时间定位，帧时间按 `windows.csv` 的起止时刻线性对齐。将 GC 区间平移 ±1、±2 ms 检查敏感性。
 - [逐场精简表](2026-12-22-m2-performance-attribution.csv) 每个窗口一行。空白表示不适用或未观测。每帧分配使用十进制 kB，上传字节只覆盖受管地形的参数、实例头和共享索引。完整本机数据在 `build/benchmarks/attrib-*`，证据包在 `build/attribution/m2-attribution.zip`。只纳入通过启动、计时、接收器与相应后端检查并生成 `verified.json` 的场次。

@@ -49,7 +49,7 @@ D3D12 关闭 OIT 的结束帧保有 1,063 个驻留区段，主视图提交 484 
 | Python | 18 项工具单测通过，含两种管线的正反顺序与画布证据检查 |
 | 平台包 | 离线构建、Schema 5 包结构和哈希校验通过。无开发库目录覆盖，载入场景库、运行时和 6 个 Luisa 伴生库 |
 
-首轮发布包探针发现部分审计仍依赖开发目录参数，已统一测试驱动的原生模式判断。最终发布包验证使用空的 `runs/scene-package-async`，测试驱动仅来自独立 Harness。设备和管线由 `config/luciora.json` 指定，未传 `luciora.native.dir`、`luciora.rhi.dir`、后端或管线覆盖。日志确认 D3D12 验证开启、现代管线、完整 Fabric API L3、0A 和场景审计 1,635/1,635。场景库随 FFM 生命周期释放，运行时与伴生库使用内容缓存。测试启动方式见 [README](../../README.md#打包)。发布包 `luciora-0.1.0-windows-x86_64.jar` 的 SHA-256 为 `8241131c13dd076620f56dbd1c7b483a82a40f102a5aa30fbc3b9298d1b07e9d`。
+首轮发布包探针发现部分审计仍依赖开发目录参数，已统一测试驱动的原生模式判断。最终发布包验证使用空的 `runs/scene-package-async`，测试驱动仅来自独立 Harness。设备和管线由 `config/luciora.json` 指定，未传 `luciora.native.dir`、`luciora.rhi.dir`、后端或管线覆盖。日志确认 D3D12 验证开启、现代管线、完整 Fabric API L3、0A 和场景审计 1,635/1,635。场景库随 FFM 生命周期释放，运行时与伴生库使用内容缓存。测试启动方式见 [README](../../../README.md#打包)。发布包 `luciora-0.1.0-windows-x86_64.jar` 的 SHA-256 为 `8241131c13dd076620f56dbd1c7b483a82a40f102a5aa30fbc3b9298d1b07e9d`。
 
 ## 视觉和驱动验证
 
@@ -83,7 +83,7 @@ D3D12 关闭 OIT 的结束帧保有 1,063 个驻留区段，主视图提交 484 
 
 ## Tideworn 原版性能
 
-D3D12 Release，关闭 profiler 和驱动验证。原地使用同一个 Tideworn 存档，每场预热前执行[同一预设](../../tools/benchmarks/tideworn.json)中的晴天、正午、旁观者与定位指令。分辨率 1920×1080，视距 32，模拟距离 8，关闭 OIT。每场静止 15 秒，飞行 45 秒，独立 JVM 串行采样。结果见[分场 CSV](2026-12-23-pre-m3-foundation-hardening-verification.csv)。
+D3D12 Release，关闭 profiler 和驱动验证。原地使用同一个 Tideworn 存档，每场预热前执行[同一预设](../../../tools/benchmarks/tideworn.json)中的晴天、正午、旁观者与定位指令。分辨率 1920×1080，视距 32，模拟距离 8，关闭 OIT。每场静止 15 秒，飞行 45 秒，独立 JVM 串行采样。结果见[分场 CSV](2026-12-23-pre-m3-foundation-hardening-verification.csv)。
 
 [历史记录](2026-12-23-capability-decoupling-and-flagship-vanilla-verification.md)使用 RTX 4080。本次从 `71648af` 导出旧代码，在 RTX 3060 上重新构建旧场景库、GPU ABI 75 运行时及客户端。两版使用相同依赖锁、精简原版类路径和 L3，顺序为旧版、直通、现代、现代、直通、旧版。旧版 M2 和新版现代管线均从日志确认实际进入 0A。表内是两场算术平均，专用显存按进程采样。窗口均值以 `windows.csv` 的起止时间筛选 `memory.csv`，全场峰值包含加载与预热。
 

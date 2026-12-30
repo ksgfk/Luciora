@@ -35,12 +35,12 @@
 
 ## 2. 路线重审动因：当前“原版与 Sodium 强行双源对称”的两端症结
 
-在 M0 → M2 阶段，工程曾将原版（`VANILLA_PACKED`）与 Sodium 0.9.4（`SODIUM_COMPACT`）置于强行对称的地位：两端均采集逐面细标签送入同一套 C++ [`WorldRenderer` / `ManagedTerrain`](../../native/rhi/src/world/world_renderer.cpp) 每帧在 CPU 上重拼 MDI，并以“接管后吞吐不低于透传”作为解冻 M3 的统一门槛。
+在 M0 → M2 阶段，工程曾将原版（`VANILLA_PACKED`）与 Sodium 0.9.4（`SODIUM_COMPACT`）置于强行对称的地位：两端均采集逐面细标签送入同一套 C++ [`WorldRenderer` / `ManagedTerrain`](../../../native/rhi/src/world/world_renderer.cpp) 每帧在 CPU 上重拼 MDI，并以“接管后吞吐不低于透传”作为解冻 M3 的统一门槛。
 
 经实测复盘，这种强行对称同时违背了守则一、二、三，在两端造成了方向相反的结构性代价：
 
 ### 2.1 纯原版端：过度保守，未兑现旗舰主场上限
-- 仅凭 [`ManagedLayersMixin`](../../src/client/java/dev/luciora/client/mixin/terrain/ManagedLayersMixin.java) 省去已接管 `SOLID` / `CUTOUT` 层的原版绘制组重复构造，RTX 4080 上 Vanilla 飞行帧率已从原生 `420.3 FPS` 提升至 **`685–698 FPS`（+66%）**，证实旗舰路径潜力巨大。
+- 仅凭 [`ManagedLayersMixin`](../../../src/client/java/dev/luciora/client/mixin/terrain/ManagedLayersMixin.java) 省去已接管 `SOLID` / `CUTOUT` 层的原版绘制组重复构造，RTX 4080 上 Vanilla 飞行帧率已从原生 `420.3 FPS` 提升至 **`685–698 FPS`（+66%）**，证实旗舰路径潜力巨大。
 - 但受对称旁路模型束缚，纯原版仍留有显著包袱：① 主线程每帧仍有 `~735–745 KB` 分配（`extractSectionDrawGroups` 占主导），主线程 CPU 比 Sodium 高约 `0.5 ms`；② `CUTOUT` 未做 7 朝向分桶（多约 45% 背面 VS），`TRANSLUCENT` 未收编；③ Native 仅收到主视锥可见集，缺少 **360° GPU 常驻几何场**（`Audit-2` 实测 4 遍空片元深度已占 GPU `2.50–4.19 ms`，且存在视锥外太阳阴影漏影隐患）；④ 刚体模型仍在 CPU 空跑 `ModelPart.compile` 写顶点。
 
 ### 2.2 Sodium 端：过度侵入私有构网器，且陷入“双倍准备 + 洗牌破序”悖论
@@ -95,7 +95,7 @@
 ### 4.2 外部地形引擎路径（`ExternalRhiProvider`）：彻底清退构网寄生，走 `AtlasMaterialLut` + 原生批次复用
 - 遵循**守则二**，**彻底删除侵入 Sodium 构网内部的 15 个 Mixin 与 385.6 MiB `TagHeap`（`SODIUM_COMPACT`）**：
   1. **100% 尊重并复用 Sodium 既有成果**：仅保留经字节码探针保护的 `VK_INDIRECT` 后端能力引导，直接重放 Sodium 跨帧缓存的 `VKIndirectDrawBatch`（完整保留其由近及远的 Early-Z 遮挡顺序、零 CPU 重拼开销，立省 `~385 MiB` 显存）；
-  2. **`AtlasMaterialLut` 零构网侵入恢复材质语义**：核对 [`vanilla.json`](../../src/client/resources/assets/luciora/materials/vanilla.json) 可知，95%+ 光学与动态材质区分（水 vs 染色玻璃、树叶/草风摆、金属氧化阶段、矿石、发光块及红石灯/熔炉/铜灯点亮前后的独立精灵）在方块图集中天然对应不同 `TextureAtlasSprite`。在 `MaterialTable.reload` 时结合图集精灵矩形烘焙一张 `R16_UINT` `AtlasMaterialLut`（`128 KiB ～ 2 MiB`）：独占精灵映射精确状态材质，多状态共享精灵取 `defaultBlockState()` 基础材质；着色器以 `uv` 点采样取 `MaterialID`，并由几何面法线逆除原版固定方向暗化常数（`1.0 / 0.8 / 0.6 / 0.5`）。
+  2. **`AtlasMaterialLut` 零构网侵入恢复材质语义**：核对 [`vanilla.json`](../../../src/client/resources/assets/luciora/materials/vanilla.json) 可知，95%+ 光学与动态材质区分（水 vs 染色玻璃、树叶/草风摆、金属氧化阶段、矿石、发光块及红石灯/熔炉/铜灯点亮前后的独立精灵）在方块图集中天然对应不同 `TextureAtlasSprite`。在 `MaterialTable.reload` 时结合图集精灵矩形烘焙一张 `R16_UINT` `AtlasMaterialLut`（`128 KiB ～ 2 MiB`）：独占精灵映射精确状态材质，多状态共享精灵取 `defaultBlockState()` 基础材质；着色器以 `uv` 点采样取 `MaterialID`，并由几何面法线逆除原版固定方向暗化常数（`1.0 / 0.8 / 0.6 / 0.5`）。
   3. **在无需自定义光照替换的等价原版画质阶段（`luciora:vanilla`）**：遵循守则二与守则四，甚至无需替换 Sodium 自身的区块着色器，直接零改写重放其原生批次即可获满血帧率；仅当启用现代光照管线（M3）且 Sodium 管线通过闭世界纯净指纹核验（具备 `CAP_SHADER_REPLACEABLE`）时，才绑定消费 `AtlasMaterialLut` + `_n`/`_s` 的光照着色器。
 
 ---
@@ -119,10 +119,10 @@ flowchart TD
 ```
 
 ### 5.1 启动期 ASM 原子注入组熔断（拦截类加载崩溃）
-- 在 [`TerrainPlugin`](../../src/client/java/dev/luciora/client/mixin/TerrainPlugin.java) `shouldApplyMixin` 中使用只读 ASM `ClassNode` 核验目标方法描述符与锚点指令（绝不触发类早加载）。凡触及非公开类的钩子均归入原子注入组：组内任一锚点被其他 Coremod/Mixin 改写或缺失时，**整组归零不注入**，记录明确降级证据并退回标准 RHI 路径。
+- 在 [`TerrainPlugin`](../../../src/client/java/dev/luciora/client/mixin/TerrainPlugin.java) `shouldApplyMixin` 中使用只读 ASM `ClassNode` 核验目标方法描述符与锚点指令（绝不触发类早加载）。凡触及非公开类的钩子均归入原子注入组：组内任一锚点被其他 Coremod/Mixin 改写或缺失时，**整组归零不注入**，记录明确降级证据并退回标准 RHI 路径。
 
 ### 5.2 编译/重载期闭世界末端产物指纹门禁（拦截运行期静默语义损坏）
-- 将 [`ShaderOrigins`](../../src/client/java/dev/luciora/client/world/ShaderOrigins.java) + [`Pipelines`](../../src/client/java/dev/luciora/client/world/Pipelines.java) 闭世界验证扩展至全部地形、世界管线以及 [`GlslTranslator`](../../src/client/java/dev/luciora/client/renderpearl/GlslTranslator.java) 的 D3D12 零基顶点特判（仅当确证 `core/terrain.vsh` 源自未经篡改的 `"vanilla"` 包时才跳过 `drawBase` 适配）。
+- 将 [`ShaderOrigins`](../../../src/client/java/dev/luciora/client/world/ShaderOrigins.java) + [`Pipelines`](../../../src/client/java/dev/luciora/client/world/Pipelines.java) 闭世界验证扩展至全部地形、世界管线以及 [`GlslTranslator`](../../../src/client/java/dev/luciora/client/renderpearl/GlslTranslator.java) 的 D3D12 零基顶点特判（仅当确证 `core/terrain.vsh` 源自未经篡改的 `"vanilla"` 包时才跳过 `drawBase` 适配）。
 - 核验最终送入 `compilePipeline` 的 `(GLSL 来源包闭世界信任 / 展开后 SPIR-V 归一化哈希, VertexFormat 槽位步长偏移签名, Blend/Depth 状态)`：一旦**任何已知或未知模组、资源包**改动了着色器或顶点定义，立即撤回 `CAP_SHADER_REPLACEABLE`（及视情况撤回 `CAP_VERTEX_POSITION_KNOWN`），绝不强行解释未知顶点位。
 
 ### 5.3 严守守则四：区分 `Tier 0A`（可证安全包装）与 `Tier 0B`（零改写保底态）

@@ -1,7 +1,7 @@
 # M3 前基座加固、管线契约归位与跨层数据直通实施计划
 
 - **制定日期**：2026-12-23
-- **代码基线**：Luciora `cef44f6`（[场景 ABI v11](../../native/include/luciora/bridge.h) + [GPU ABI 75](../../native/rhi/include/luciora/gpu.h)，[RadRay `57bef5d`](../../native/radray.lock.json)，[LuisaCompute `97b6692`](../../native/luisa.lock.json)）
+- **代码基线**：Luciora `cef44f6`（[场景 ABI v11](../../../native/include/luciora/bridge.h) + [GPU ABI 75](../../../native/rhi/include/luciora/gpu.h)，[RadRay `57bef5d`](../../../native/radray.lock.json)，[LuisaCompute `97b6692`](../../../native/luisa.lock.json)）
 - **关联背景**：[M3 前阶段性总结与代码基座现状审计](2026-12-23-pre-m3-stage-summary-and-codebase-audit.md) · [正交能力解耦、原版 L3 与双层画布验收](2026-12-23-capability-decoupling-and-flagship-vanilla-verification.md)
 - **文档性质**：在正式展开 M3（PBR 光照、风摆、水体分层、多级太阳阴影）与 M4（TAAU）功能开发前，把跨层数据接线、管线主动建图骨架、画布契约归属、常规 Fabric 环境 `L3` 准入以及清理后性能基线彻底做踏实的专项实施计划。**归档时尚未实施代码变更，文中所有检查与指标均为待执行验收门禁。**
 
@@ -32,14 +32,14 @@
 
 ### 1.2 明确非目标（延后项）
 
-- **不接通物理 HDR 显示交换链**：本阶段保持 [`Renderer::_worldHdr = false`](../../native/rhi/include/luciora/session/renderer.h)（交换链固定使用 `BT709_G22_8BIT` SDR 呈现，不开发游戏内 HDR 亮度标定 UI）；物理 HDR10 / scRGB 上屏交换链留待现代画质管线后期再行点亮。
+- **不接通物理 HDR 显示交换链**：本阶段保持 [`Renderer::_worldHdr = false`](../../../native/rhi/include/luciora/session/renderer.h)（交换链固定使用 `BT709_G22_8BIT` SDR 呈现，不开发游戏内 HDR 亮度标定 UI）；物理 HDR10 / scRGB 上屏交换链留待现代画质管线后期再行点亮。
 - **不编写 M3 / M4 画质算术**：本阶段不在着色器中启用 PBR BRDF、法线贴图凹凸照明、植物风摆顶点位移、水波折射、真实太阳 CSM 阴影采样或 TAAU 时域累积。
 
 ---
 
 ## 2. 工程硬约束回顾
 
-一切变更严格遵守 [`AGENTS.md`](../../AGENTS.md)：
+一切变更严格遵守 [`AGENTS.md`](../../../AGENTS.md)：
 
 - **四条架构守则**：纯原版旗舰自由度；尊重外部渲染器数据所有权并复用其批次；下层引擎（及字节码门禁）仅依赖正交数据能力与物理契约，**严禁硬编码第三方模组类名白名单**；无法证明可安全修改时 100% 保留原始绘制语义并放弃依赖假设的优化。
 - **模块与代码规范**：
@@ -65,7 +65,7 @@
 
 针对 [12-23 单轮记录](2026-12-23-capability-decoupling-and-flagship-vanilla-verification.md) 中 Sodium D3D12 飞行追平/微超 M1、唯独 15 秒静止窗口 1% Low 从 `502.0` 降至 `398.9 FPS`（0 次 GC，P99 仅 `1.55 → 1.59 ms`）的现象：
 
-1. 使用 [`tools/rhi_audit.py`](../../tools/rhi_audit.py) 在 Tideworn 原存档对 `--source sodium` 执行 **D3D12 与 Vulkan 各至少 2 轮（正序 + 反序）** `m1` vs `m2` 配对采样，统一记录逐帧 `frameNs`、GC/安全点日志、后台 `0A` 变体异步编译完成时间戳、主线程封包/同步耗时与已退休 GPU 批次时间戳。
+1. 使用 [`tools/rhi_audit.py`](../../../tools/rhi_audit.py) 在 Tideworn 原存档对 `--source sodium` 执行 **D3D12 与 Vulkan 各至少 2 轮（正序 + 反序）** `m1` vs `m2` 配对采样，统一记录逐帧 `frameNs`、GC/安全点日志、后台 `0A` 变体异步编译完成时间戳、主线程封包/同步耗时与已退休 GPU 批次时间戳。
 2. 对最慢 1% 帧（约 120 帧）按时间轴逐帧定性：
    - 若多轮中位数下差距消失，确认为单轮系统抢占噪声并归档多轮分布；
    - 若差距稳定复现且集中在预热刚结束后的前数秒，定位是否为 `LucioraPipeline.linear(...)` 后台异步编译完成切入 `0A` 首帧时的驱动 PSO 编译/描述符突刺（若是，将已注册世界管线的 `0A` 画布变体并入进世界预热期或 `Warmup` 队列）；
@@ -77,7 +77,7 @@
 
 ### F2.1 零模组身份耦合的 `LevelRenderer` 方法级字节码门禁
 
-当前 [`TerrainPlugin.java:115-130`](../../src/client/java/dev/luciora/client/mixin/TerrainPlugin.java) 对巨型聚合类 `LevelRenderer` 采用整类排他检查，导致完整版 `fabric-api` 中仅挂载在世界事件/特效阶段的官方 Mixin 也会触发 `TerrainGate.veto` 封死 `L3` 与 `L2`。
+当前 [`TerrainPlugin.java:115-130`](../../../src/client/java/dev/luciora/client/mixin/TerrainPlugin.java) 对巨型聚合类 `LevelRenderer` 采用整类排他检查，导致完整版 `fabric-api` 中仅挂载在世界事件/特效阶段的官方 Mixin 也会触发 `TerrainGate.veto` 封死 `L3` 与 `L2`。
 
 遵循守则三与守则四，**不维护任何第三方模组名或 Mixin 类名字符串白名单**，改为按**物理职责与合并后字节码契约**分级核验：
 
@@ -94,7 +94,7 @@
 
 ### F2.2 `LucioraConfig`（`<gameDir>/config/luciora.json`）统一收口
 
-扩展 [`LucioraConfig`](../../src/client/java/dev/luciora/client/config/LucioraConfig.java)（使用纯 Gson 序列化，缺省自动使用安全默认值，非法字段回退并记录诊断；同名 `-Dluciora.*` JVM 系统属性保留最高覆盖优先级以兼容现有 Harness 与 CLI 脚本）：
+扩展 [`LucioraConfig`](../../../src/client/java/dev/luciora/client/config/LucioraConfig.java)（使用纯 Gson 序列化，缺省自动使用安全默认值，非法字段回退并记录诊断；同名 `-Dluciora.*` JVM 系统属性保留最高覆盖优先级以兼容现有 Harness 与 CLI 脚本）：
 
 | 配置键 | 类型与可选值 | 默认值 | 对应现有 JVM 覆盖属性 |
 | --- | --- | --- | --- |
@@ -114,7 +114,7 @@
 
 ### F3.1 管线自决画布契约（Pipeline Canvas Contract）
 
-消除 [`WorldScene.java:276`](../../src/client/java/dev/luciora/client/WorldScene.java) 无条件开启 `CanvasPolicy` 的越位硬编码，改为**由当前激活的 `WorldPipeline` 决定画布模式**：
+消除 [`WorldScene.java:276`](../../../src/client/java/dev/luciora/client/WorldScene.java) 无条件开启 `CanvasPolicy` 的越位硬编码，改为**由当前激活的 `WorldPipeline` 决定画布模式**：
 
 1. 在 Native RHI `native/rhi/include/luciora/world/` 与 `src/world/` 新增 1:1 配对的管线基座（如 `world_pipeline.{h,cpp}`、`vanilla_world_pipeline.{h,cpp}`、`modern_world_pipeline.{h,cpp}`），激活 `Renderer::SetActiveWorldRenderer` 与 `ConfigureWorldRenderer`：
    - **`luciora:vanilla`（`VanillaWorldPipeline`）**：
@@ -135,7 +135,7 @@
 ### F4.1 材质表、伴生图集、`AtlasMaterialLut` 与能力位直通 RHI
 
 1. **GPU 常驻材质表（`GpuMaterialTable`）**：
-   - 在 [`MaterialTable`](../../src/client/java/dev/luciora/client/material/MaterialTable.java) 编译或 `/luciora materials reload` 成功后，若当前设备为 `LucioraGpuDevice`，将最多 65,535 项 `luciora_material_desc` 紧凑打包为 16B 对齐的设备端只读 `ByteAddressBuffer`（通过 `Renderer` 资源更新通道上传，旧缓冲随 `FrameSlot` 围栏安全退役；未加载时提供 1 项默认材质保底缓冲）。
+   - 在 [`MaterialTable`](../../../src/client/java/dev/luciora/client/material/MaterialTable.java) 编译或 `/luciora materials reload` 成功后，若当前设备为 `LucioraGpuDevice`，将最多 65,535 项 `luciora_material_desc` 紧凑打包为 16B 对齐的设备端只读 `ByteAddressBuffer`（通过 `Renderer` 资源更新通道上传，旧缓冲随 `FrameSlot` 围栏安全退役；未加载时提供 1 项默认材质保底缓冲）。
 2. **世界帧图集与能力集描述符补全**：
    - 扩展 `CommandTape.world(...)` → Native `WorldFrameContext`，除既有地形缓冲映射、区段增量和 `luciora_world_view_desc` 外，完整传入：
      - `block_atlas`、`lightmap`、可选 `normal_atlas`（`_n`）、可选 `specular_atlas`（`_s`）、可选 `material_lut_atlas`（`R16_UINT` 及 `lut_width` / `lut_height`）原生 `luciora_gpu_texture*` 句柄；

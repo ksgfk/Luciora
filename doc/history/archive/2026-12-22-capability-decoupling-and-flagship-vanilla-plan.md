@@ -19,16 +19,16 @@
 
 ## 1. 设计守则与全局硬工程约束
 
-### 1.1 必须长期坚守的四条架构设计守则（随 Checkpoint 1 同步写入 [`AGENTS.md`](../../AGENTS.md)）
+### 1.1 必须长期坚守的四条架构设计守则（随 Checkpoint 1 同步写入 [`AGENTS.md`](../../../AGENTS.md)）
 
 1. **纯原版旗舰自由度**：纯原版是 Luciora 的旗舰路径，拥有最大的优化自由度。
 2. **外部所有权与成果复用**：外部渲染器（如 Sodium）享有其自身的数据所有权，Luciora 不侵入其私有构网内部，尽可能直接复用其已构建的几何池、可见性与间接绘制批次。
 3. **正交能力契约解耦**：下层渲染引擎仅依赖正交的数据能力和物理契约，严禁依赖具体第三方模组身份。
 4. **可证安全方可接管（保底零改写准则）**：整套架构显式容许并一等支持**“已知这段绘制必须执行，但无法证明自己能够安全修改它”**的状态；在此状态下，系统必须 **100% 保留其原有绘制语义与行为，并主动放弃一切依赖相关假设的优化**。
 
-### 1.2 代码与上游协同硬约束（遵循 [`AGENTS.md`](../../AGENTS.md)）
+### 1.2 代码与上游协同硬约束（遵循 [`AGENTS.md`](../../../AGENTS.md)）
 
-- **上游协同边界**：本地 `LuisaCompute` 保持 [`luisa.lock.json`](../../native/luisa.lock.json) 干净检出；上游 `RadRay` **不设人为锁死限制**——当推进至 `DrawIndexedIndirectCount` 等通用 RHI 能力需求时，直接在上游 `RadRay` 仓库正交实现、通过测试并推送，随后更新 [`native/radray.lock.json`](../../native/radray.lock.json) 指向新提交，保持 `external/RadRay` 工作树干净零本地未推送补丁。
+- **上游协同边界**：本地 `LuisaCompute` 保持 [`luisa.lock.json`](../../../native/luisa.lock.json) 干净检出；上游 `RadRay` **不设人为锁死限制**——当推进至 `DrawIndexedIndirectCount` 等通用 RHI 能力需求时，直接在上游 `RadRay` 仓库正交实现、通过测试并推送，随后更新 [`native/radray.lock.json`](../../../native/radray.lock.json) 指向新提交，保持 `external/RadRay` 工作树干净零本地未推送补丁。
 - **Native C++20 规范**：严格保持 `.h` / `.cpp` 同名 1:1 配对（纯头 `platform.h` 除外）、头文件自包含、非模板/非 `constexpr`/非 `= default` 实现外提至 `.cpp`；禁止二段式 `Init` 构造（可失败创建统一使用 `static Create(...)` + 局部 RAII）；全仓（含工具与测试）**严禁 `using namespace`**。
 - **Java 25 与模块隔离规范**：严守 `dev.luciora.diagnostics → dev.luciora.bridge → dev.luciora.client` 单向无环依赖，禁止通配符导入；基准测试、视觉探针与合成冲突对抗夹具严格物理隔离在 `src/harness`（绝不打入发布 JAR）。
 
@@ -36,7 +36,7 @@
 
 ## 2. 一步到位的终局正交能力 ABI 设计（场景 ABI v11 + GPU ABI 75）
 
-为避免在 Checkpoint 1～3 之间反复拆改跨语言协议，在 Checkpoint 1 一次性将 [`native/include/luciora/bridge.h`](../../native/include/luciora/bridge.h) 升级至 **`LUCIORA_ABI_VERSION 11u`**，将 [`native/rhi/include/luciora/gpu.h`](../../native/rhi/include/luciora/gpu.h) 升级至 **`LUCIORA_GPU_ABI_VERSION 75u`**：
+为避免在 Checkpoint 1～3 之间反复拆改跨语言协议，在 Checkpoint 1 一次性将 [`native/include/luciora/bridge.h`](../../../native/include/luciora/bridge.h) 升级至 **`LUCIORA_ABI_VERSION 11u`**，将 [`native/rhi/include/luciora/gpu.h`](../../../native/rhi/include/luciora/gpu.h) 升级至 **`LUCIORA_GPU_ABI_VERSION 75u`**：
 
 1. **正交原子能力位掩码（`luciora_capability_flags`，取代顺序阶梯枚举）**：
    - 执行与画布位：
@@ -71,26 +71,26 @@
 
 ### C1.1 Luisa 着色器栈浅层收尾优化
 1. **`.lcp` 容器预序列化反射表（缓存升至 `.luciora/shader-cache/v8/`）**：
-   - 修改 [`rhi_program.{h,cpp}`](../../native/rhi/src/shader/rhi_program.cpp)（容器魔数升为 `LPC8`）：在后台线程 `CompileProgram` 完成 `ValidateSpirv` 与 `TranslateDxil`（含 `ValidateDxilContainer`）后，将反射元数据（阶段、入口、顶点 `Location`/标量类型/宽度、绑定槽位/字节数、PushConstant、`UsesD3D12DrawBases`）直接序列化入容器头；
-   - 主线程 `LucioraPipeline.register` → [`FrontendResourceRegistry::DecodePack`](../../native/rhi/src/session/frontend_resource_registry.cpp) → `ReadProgram` 仅做魔数、偏移与边界校验并直接反序列化反射表，**彻底消除主线程对 58 个程序包的重复 `ValidateSpirv` 与 `ValidateDxil` 调用**。
+   - 修改 [`rhi_program.{h,cpp}`](../../../native/rhi/src/shader/rhi_program.cpp)（容器魔数升为 `LPC8`）：在后台线程 `CompileProgram` 完成 `ValidateSpirv` 与 `TranslateDxil`（含 `ValidateDxilContainer`）后，将反射元数据（阶段、入口、顶点 `Location`/标量类型/宽度、绑定槽位/字节数、PushConstant、`UsesD3D12DrawBases`）直接序列化入容器头；
+   - 主线程 `LucioraPipeline.register` → [`FrontendResourceRegistry::DecodePack`](../../../native/rhi/src/session/frontend_resource_registry.cpp) → `ReadProgram` 仅做魔数、偏移与边界校验并直接反序列化反射表，**彻底消除主线程对 58 个程序包的重复 `ValidateSpirv` 与 `ValidateDxil` 调用**。
 2. **DSL 向量化、精确浮点修饰与缓存槽隔离**：
-   - 升级 [`dsl_rhi_intrinsics.{h,cpp}`](../../native/rhi/include/luciora/shader/dsl_rhi_intrinsics.h)、[`xir_dxil_emitter.cpp`](../../native/rhi/src/shader/xir_dxil_emitter.cpp)、[`xir_spirv_emitter.cpp`](../../native/rhi/src/shader/xir_spirv_emitter.cpp)：提供四分量向量纹理采样/加载（单次发射 `SampleGrad` / `SampleLevel` / `TextureLoad` 提取 `float4`）与单条 128-bit `uint4` `LoadRawBuffer4`（`mask = 0xF`），同步更新 [`builtin_output_shaders.cpp`](../../native/rhi/src/shader/builtin_output_shaders.cpp) 与 [`builtin_terrain_shaders.cpp`](../../native/rhi/src/shader/builtin_terrain_shaders.cpp)；
+   - 升级 [`dsl_rhi_intrinsics.{h,cpp}`](../../../native/rhi/include/luciora/shader/dsl_rhi_intrinsics.h)、[`xir_dxil_emitter.cpp`](../../../native/rhi/src/shader/xir_dxil_emitter.cpp)、[`xir_spirv_emitter.cpp`](../../../native/rhi/src/shader/xir_spirv_emitter.cpp)：提供四分量向量纹理采样/加载（单次发射 `SampleGrad` / `SampleLevel` / `TextureLoad` 提取 `float4`）与单条 128-bit `uint4` `LoadRawBuffer4`（`mask = 0xF`），同步更新 [`builtin_output_shaders.cpp`](../../../native/rhi/src/shader/builtin_output_shaders.cpp) 与 [`builtin_terrain_shaders.cpp`](../../../native/rhi/src/shader/builtin_terrain_shaders.cpp)；
    - 为 `RasterStage` 增加 `PreciseMath` 字段，仅在顶点阶段开启 `set_disable_math_refactoring(true)` / `NoContraction`，释放片元阶段 FMA 融合；
-   - 将 [`gpu.cpp`](../../native/rhi/src/gpu.cpp) 中 `CreateBuiltins` 内置包与外部 `.lcp` 包的静态反射缓存槽分离；删除仓库遗留未引用的 `native/rhi/licenses/radray_dxc/`。
+   - 将 [`gpu.cpp`](../../../native/rhi/src/gpu.cpp) 中 `CreateBuiltins` 内置包与外部 `.lcp` 包的静态反射缓存槽分离；删除仓库遗留未引用的 `native/rhi/licenses/radray_dxc/`。
 
 ### C1.2 清退 15 个 Sodium 构网 Mixin 与 `TagHeap`，落地外部渲染器成果复用（`ExternalRhiProvider`）
 1. **删除构网寄生层**：
-   - 删除 `src/client/java/dev/luciora/client/mixin/terrain/` 下全部 15 个 `Sodium*` 类及 [`luciora.client.mixins.json`](../../src/client/resources/luciora.client.mixins.json) 对应注册项；删除 `src/client/java/dev/luciora/client/terrain/sodium/` 整包（`TagHeap`、`CompactTags`、`SodiumBuild`、`RegionSections`、`SodiumTerrainAdapter`）及对应 `TagHeapTest`、`CompactTagsTest` 与 `tools/tag_control.py`；
-   - 仅保留后端层的 [`SodiumDrawBackendMixin`](../../src/client/java/dev/luciora/client/mixin/backend/SodiumDrawBackendMixin.java)（当 `LucioraGpuDevice` 激活时引导 `DrawBackend.VK_INDIRECT`）；
-   - 移除 Native RHI 中 `compact` / `compact_pages` 6 个地形变体与 [`world_renderer.cpp`](../../native/rhi/src/world/world_renderer.cpp) 的跨页标签洗牌逻辑，内置受管地形收敛为纯净 `packed` 路径。
+   - 删除 `src/client/java/dev/luciora/client/mixin/terrain/` 下全部 15 个 `Sodium*` 类及 [`luciora.client.mixins.json`](../../../src/client/resources/luciora.client.mixins.json) 对应注册项；删除 `src/client/java/dev/luciora/client/terrain/sodium/` 整包（`TagHeap`、`CompactTags`、`SodiumBuild`、`RegionSections`、`SodiumTerrainAdapter`）及对应 `TagHeapTest`、`CompactTagsTest` 与 `tools/tag_control.py`；
+   - 仅保留后端层的 [`SodiumDrawBackendMixin`](../../../src/client/java/dev/luciora/client/mixin/backend/SodiumDrawBackendMixin.java)（当 `LucioraGpuDevice` 激活时引导 `DrawBackend.VK_INDIRECT`）；
+   - 移除 Native RHI 中 `compact` / `compact_pages` 6 个地形变体与 [`world_renderer.cpp`](../../../native/rhi/src/world/world_renderer.cpp) 的跨页标签洗牌逻辑，内置受管地形收敛为纯净 `packed` 路径。
 2. **模组无关的世界相位切换与原生批次直通**：
-   - 在 [`LevelRendererMixin`](../../src/client/java/dev/luciora/client/mixin/world/LevelRendererMixin.java) 的 `LevelRenderer.render` 主世界通道入口增加幂等兜底：若外部模组跳过了原版 `extractSectionDrawGroups`，在此处自动触发 `WorldScene.extract()` 完成 `PRE_WORLD → WORLD` 相位切换（无需注入任何外部模组类）；
-   - 当检测到外部地形引擎（如 Sodium）或原版未进入受管驻留时，激活 `ExternalRhiProvider`：向 `SceneSink` 提交 `0` 驻留区段 + 完整图集句柄，并在 [`TerrainScopeMixin`](../../src/client/java/dev/luciora/client/mixin/world/TerrainScopeMixin.java) `Scope.TERRAIN` 作用域内**零重排直通重放外部引擎的原生 `VKIndirectDrawBatch`**（在同画质阶段遵循守则二与守则四，不强行替换 Sodium 自身的区块 Shader，直接拿满原生缓存批次吞吐并立省 `~385 MiB` 显存）。
+   - 在 [`LevelRendererMixin`](../../../src/client/java/dev/luciora/client/mixin/world/LevelRendererMixin.java) 的 `LevelRenderer.render` 主世界通道入口增加幂等兜底：若外部模组跳过了原版 `extractSectionDrawGroups`，在此处自动触发 `WorldScene.extract()` 完成 `PRE_WORLD → WORLD` 相位切换（无需注入任何外部模组类）；
+   - 当检测到外部地形引擎（如 Sodium）或原版未进入受管驻留时，激活 `ExternalRhiProvider`：向 `SceneSink` 提交 `0` 驻留区段 + 完整图集句柄，并在 [`TerrainScopeMixin`](../../../src/client/java/dev/luciora/client/mixin/world/TerrainScopeMixin.java) `Scope.TERRAIN` 作用域内**零重排直通重放外部引擎的原生 `VKIndirectDrawBatch`**（在同画质阶段遵循守则二与守则四，不强行替换 Sodium 自身的区块 Shader，直接拿满原生缓存批次吞吐并立省 `~385 MiB` 显存）。
 
 ### C1.3 `AtlasMaterialLut` 图集空间材质烘焙与实验参数化
 1. **双时机刷新与确定性共享贴图消歧**：
-   - [`PbrAtlases`](../../src/client/java/dev/luciora/client/material/PbrAtlases.java) 在 `AtlasIds.BLOCKS` 拼接上传时保存各 `TextureAtlasSprite` 的像素矩形 `(x, y, width, height)`；
-   - 在 [`MaterialTable.reload`](../../src/client/java/dev/luciora/client/material/MaterialTable.java)（覆盖进世界 `setLevel`、`F3+T` 资源重载与 `/luciora materials reload`）时遍历当前 `ModelManager` 方块/流体精灵引用，生成或更新 `R16_UINT` `AtlasMaterialLut` GPU 纹理；
+   - [`PbrAtlases`](../../../src/client/java/dev/luciora/client/material/PbrAtlases.java) 在 `AtlasIds.BLOCKS` 拼接上传时保存各 `TextureAtlasSprite` 的像素矩形 `(x, y, width, height)`；
+   - 在 [`MaterialTable.reload`](../../../src/client/java/dev/luciora/client/material/MaterialTable.java)（覆盖进世界 `setLevel`、`F3+T` 资源重载与 `/luciora materials reload`）时遍历当前 `ModelManager` 方块/流体精灵引用，生成或更新 `R16_UINT` `AtlasMaterialLut` GPU 纹理；
    - **共享精灵确定性消歧**：流体精灵与单一材质精灵 1:1 写入精确 `MaterialID`；多状态共用同一精灵且材质不同时（如 `furnace[lit=true]` 与 `lit=false` 共用石头顶面/侧面），优先取 `block.defaultBlockState()` 基础非激活态材质，状态独占精灵（如 `furnace_front_on`、`redstone_lamp_on`、`copper_bulb_lit`）自然获得激活态发光材质，并在诊断日志记录共享消歧项数。
 2. **分辨率/网格步长实验参数化**：
    - 支持通过配置参数切换 `AtlasMaterialLut` 生成粒度（`1:1` 主图集 Mip 0 全分辨率 vs 按全部精灵矩形坐标最大公约数 `GCD` 自动降采样网格，遇到奇数偏移/`1×1` 模组精灵自动退回 `1:1`）；
@@ -98,12 +98,12 @@
 
 ### C1.4 零信任末端门禁、`L1 / L2` 保守准入、`/luciora status` 与对抗测试
 1. **启动期 ASM 原子注入组熔断**：
-   - 升级 [`TerrainPlugin.java`](../../src/client/java/dev/luciora/client/mixin/TerrainPlugin.java)：利用只读 ASM `ClassNode` 核验所有非公开注入目标（原版构网注入组、`SodiumDrawBackendMixin` 等）的方法描述符与关键指令特征，并探测是否有第三方 Mixin 触碰了 `LevelRenderer` / `SectionRenderDispatcher` / `ChunkSectionsToRender`。组内任一锚点异常即**整组原子熔断不注入**，记录明确原因。
+   - 升级 [`TerrainPlugin.java`](../../../src/client/java/dev/luciora/client/mixin/TerrainPlugin.java)：利用只读 ASM `ClassNode` 核验所有非公开注入目标（原版构网注入组、`SodiumDrawBackendMixin` 等）的方法描述符与关键指令特征，并探测是否有第三方 Mixin 触碰了 `LevelRenderer` / `SectionRenderDispatcher` / `ChunkSectionsToRender`。组内任一锚点异常即**整组原子熔断不注入**，记录明确原因。
 2. **编译/重载期闭世界管线指纹门禁**：
-   - 扩展 [`ShaderOrigins`](../../src/client/java/dev/luciora/client/world/ShaderOrigins.java) + [`Pipelines`](../../src/client/java/dev/luciora/client/world/Pipelines.java) 至全部世界与地形管线，校验 `(GLSL 来源包闭世界信任 / 展开后 SPIR-V 归一化摘要, VertexFormat 槽位步长偏移签名, Blend/Depth 状态)`；
-   - **修正 [`GlslTranslator.java:81`](../../src/client/java/dev/luciora/client/renderpearl/GlslTranslator.java) 的 D3D12 零基特判漏洞**：仅当 `ShaderOrigins` 证明 `minecraft:core/terrain` 及其全部 `#moj_import` 源自未经篡改的 `"vanilla"` 包时，才允许启用 `packedMultiDraw` 省略 D3D12 `drawBase` 注入；一旦被资源包/模组覆盖，完整保留 `drawBase` 原始语义。
+   - 扩展 [`ShaderOrigins`](../../../src/client/java/dev/luciora/client/world/ShaderOrigins.java) + [`Pipelines`](../../../src/client/java/dev/luciora/client/world/Pipelines.java) 至全部世界与地形管线，校验 `(GLSL 来源包闭世界信任 / 展开后 SPIR-V 归一化摘要, VertexFormat 槽位步长偏移签名, Blend/Depth 状态)`；
+   - **修正 [`GlslTranslator.java:81`](../../../src/client/java/dev/luciora/client/renderpearl/GlslTranslator.java) 的 D3D12 零基特判漏洞**：仅当 `ShaderOrigins` 证明 `minecraft:core/terrain` 及其全部 `#moj_import` 源自未经篡改的 `"vanilla"` 包时，才允许启用 `packedMultiDraw` 省略 D3D12 `drawBase` 注入；一旦被资源包/模组覆盖，完整保留 `drawBase` 原始语义。
 3. **`L2` 帧准备省略的一票否决保守准入（严格执行守则四）**：
-   - 重构 [`WorldScene`](../../src/client/java/dev/luciora/client/WorldScene.java) 与 [`ManagedLayersMixin`](../../src/client/java/dev/luciora/client/mixin/terrain/ManagedLayersMixin.java)：首帧与资源重载首帧固定处于观测态不省略；
+   - 重构 [`WorldScene`](../../../src/client/java/dev/luciora/client/WorldScene.java) 与 [`ManagedLayersMixin`](../../../src/client/java/dev/luciora/client/mixin/terrain/ManagedLayersMixin.java)：首帧与资源重载首帧固定处于观测态不省略；
    - 只要启动期检测到第三方钩子触碰地形提取/绘制调度类，**或** `compilePipeline` 注册过任何消费地形布局（`BLOCK` 顶点/区块绑定）但未通过纯净指纹核验的自定义管线，**直接一票否决关闭该会话的 `L2` 省略**（完整保留每帧原版间接列表构建，绝不用 Native 切片猜测代画未知管线，确保任意时刻动态热切 100% 维持原版行为）。
 4. **证据级诊断与合成冲突对抗门禁**：
    - 新增客户端命令 **`/luciora status`** 并在进世界/重载时输出契约诊断报告（展示后端、地形提供器、各域 `LUCIORA_CAP_*` 能力位与档案标签、`L1/L2` 接管状态及任何触发熔断或放弃优化的精确管线/资源包证据）；
@@ -143,7 +143,7 @@
 - 在 Native RDG 中建立世界阶段瞬态线性 `RGBA16F HdrSceneColor`、`R8_UNORM ReactiveMask` 与共享硬件 `MainDepth`，将 2D `SCREEN_GUI` 隔离至独立 `UiLayer`，由 `OutputPass` 统一执行色调映射、HDR/SDR 显示传输编码与 UI 合成（保持 `MainTarget` 4B/px 截图回读兼容）。
 
 ### C3.2 四条件机械准入的受控画布转接（`CAP_SAFE_CANVAS_WRAP`，即 `0A`）
-- 对未获 `CAP_SHADER_REPLACEABLE`（必须运行模组自带 Shader）、但**同时通过以下全部 4 项机械证明**的世界绘制，授予 `CAP_SAFE_CANVAS_WRAP`，由 [`SpirvPipelineTransformer`](../../src/client/java/dev/luciora/client/renderpearl/spirv/SpirvPipelineTransformer.java) 自动派生轻量画布转接变体：
+- 对未获 `CAP_SHADER_REPLACEABLE`（必须运行模组自带 Shader）、但**同时通过以下全部 4 项机械证明**的世界绘制，授予 `CAP_SAFE_CANVAS_WRAP`，由 [`SpirvPipelineTransformer`](../../../src/client/java/dev/luciora/client/renderpearl/spirv/SpirvPipelineTransformer.java) 自动派生轻量画布转接变体：
   1. 当前 `RenderPass` 渲染目标确认为主世界颜色+主深度画布（**绝非**模组自建的私有离屏 RTT）；
   2. 片元着色器为标准单颜色 `vec4` 输出（或标准原版 OIT 子通道签名）；
   3. 混合状态仅限 `BLEND_NONE`、`BLEND_ALPHA` 或 `BLEND_ADDITIVE`（排除反色 `ONE_MINUS_DST_COLOR`、乘法等依赖 `[0, 1]` 伽马上界的非线性混合）；

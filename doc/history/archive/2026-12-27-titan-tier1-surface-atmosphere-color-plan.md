@@ -8,13 +8,13 @@
 
 - **核心交付物**：
   1. 将过渡实验管线 `luciora:modern` 全栈更名为 **`luciora:titan`**（`TitanWorldPipeline`，GPU ABI 82），并按需接通 Luisa `Volume3D` / `RWVolume3D` 三维纹理绑定；
-  2. 在 [terrain_packer.h](../../native/src/core/terrain_packer.h) 一步到位落地无需后续推倒重来的 **`TITAN_CLUSTER_SOA` 64-Quad 定长簇热冷双流打包**（单跳几何热流 + 零 UV 量化损失去重字典 + `< 50 B/Quad` 低显存占用）；
+  2. 在 [terrain_packer.h](../../../native/src/core/terrain_packer.h) 一步到位落地无需后续推倒重来的 **`TITAN_CLUSTER_SOA` 64-Quad 定长簇热冷双流打包**（单跳几何热流 + 零 UV 量化损失去重字典 + `< 50 B/Quad` 低显存占用）；
   3. 建成按正交能力自动分流的**双前端汇一表面层**（纯原版 L3 `R32_UINT VisBuffer` 零过绘制 Compute 解析 + 可替换刚体 `Direct G-Buffer` 含部件运动矢量 + 未声明可替换的 `0A` 保底前向汇合）与 **`8×8` Compute Tile 材质位掩码分流**；
   4. 点亮 **Turquin 多散射能量补偿基础分层 PBR**、**Hillaire 四级多重散射物理大气**（含臭氧层晚霞吸收带、`32³` 三维空气透视体、物理日月相与黑体星空及三维度介质参数），以及**跨帧对数亮度直方图自动曝光、能量守恒物理泛光、AgX / TonyMcMapface / Khronos PBR Neutral 现代视图变换与 13 项逐像素真世界表面 AOV**。
 - **硬性边界**：
   - `external/LuisaCompute` 与 `external/RadRay` 保持 **0 改动**；
   - `luciora:vanilla` 与 `luciora:passthrough` 的几何布局、按需提取门控与帧率保持 **0 变动**；
-  - 严守 [AGENTS.md](../../AGENTS.md)：C++ 新增单元保持 `.h`/`.cpp` 同名 1:1 配对、无二段式 `Init`（可失败资源统一 `static Create(...)` + 局部 RAII）、除 `native/src/shader/*_shaders.cpp` 等授权单元外禁止 `using namespace`、适配器边界头 `*_shaders.h` 保持零 `<luisa/...>` 依赖；下层渲染逻辑仅消费正交能力位（`LUCIORA_CAP_*`），绝不判断第三方模组身份。
+  - 严守 [AGENTS.md](../../../AGENTS.md)：C++ 新增单元保持 `.h`/`.cpp` 同名 1:1 配对、无二段式 `Init`（可失败资源统一 `static Create(...)` + 局部 RAII）、除 `native/src/shader/*_shaders.cpp` 等授权单元外禁止 `using namespace`、适配器边界头 `*_shaders.h` 保持零 `<luisa/...>` 依赖；下层渲染逻辑仅消费正交能力位（`LUCIORA_CAP_*`），绝不判断第三方模组身份。
 
 ```mermaid
 flowchart LR
@@ -50,7 +50,7 @@ flowchart LR
 
 ### Step 0：封板 `luciora:vanilla` 与 LuisaCompute `70ab8066b` 基线
 
-1. 将工作树已实测通过的 [dependencies.lock.json](../../dependencies.lock.json)（对齐 LuisaCompute `70ab8066bdd34ae943710462ec6563130eae50e3`）与 `luciora:titan` 历史设计文档先行独立提交封板，锁定 `luciora:vanilla` 性能基线，确保 Tier 1 代码变更清晰隔离。
+1. 将工作树已实测通过的 [dependencies.lock.json](../../../dependencies.lock.json)（对齐 LuisaCompute `70ab8066bdd34ae943710462ec6563130eae50e3`）与 `luciora:titan` 历史设计文档先行独立提交封板，锁定 `luciora:vanilla` 性能基线，确保 Tier 1 代码变更清晰隔离。
 
 ---
 
@@ -58,28 +58,28 @@ flowchart LR
 
 #### 1.1 管线重命名与 ABI 对齐
 - **C ABI 头与校验**：
-  - [gpu.h](../../native/include/luciora/gpu.h)：推进 `LUCIORA_GPU_ABI_VERSION` `81u → 82u`；将 `LUCIORA_GPU_TERRAIN_LAYOUT_MODERN_CLUSTER_SOA` 更名为 `LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA = 2u`；
-  - [bridge.h](../../native/include/luciora/bridge.h)：在 `luciora_terrain_format` 枚举末尾新增 `LUCIORA_TERRAIN_TITAN_CLUSTER_SOA = 2u`（保持场景 ABI v12 全部结构体尺寸与字段偏移不变）；
-  - 同步更新 [gpu_abi.c](../../native/tests/gpu_abi.c)（校验 `renderers[2].id == "luciora:titan"` 及版本号 `82`）、[NativeManifest.java](../../src/client/java/dev/luciora/bridge/NativeManifest.java) 与 [ExtractionProfile.java](../../src/client/java/dev/luciora/diagnostics/ExtractionProfile.java)（`TERRAIN_LAYOUT_TITAN_CLUSTER_SOA`）。
+  - [gpu.h](../../../native/include/luciora/gpu.h)：推进 `LUCIORA_GPU_ABI_VERSION` `81u → 82u`；将 `LUCIORA_GPU_TERRAIN_LAYOUT_MODERN_CLUSTER_SOA` 更名为 `LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA = 2u`；
+  - [bridge.h](../../../native/include/luciora/bridge.h)：在 `luciora_terrain_format` 枚举末尾新增 `LUCIORA_TERRAIN_TITAN_CLUSTER_SOA = 2u`（保持场景 ABI v12 全部结构体尺寸与字段偏移不变）；
+  - 同步更新 [gpu_abi.c](../../../native/tests/gpu_abi.c)（校验 `renderers[2].id == "luciora:titan"` 及版本号 `82`）、[NativeManifest.java](../../../src/client/java/dev/luciora/bridge/NativeManifest.java) 与 [ExtractionProfile.java](../../../src/client/java/dev/luciora/diagnostics/ExtractionProfile.java)（`TERRAIN_LAYOUT_TITAN_CLUSTER_SOA`）。
 - **Native 管线与着色器单元迁移（严守 `.h`/`.cpp` 1:1 配对）**：
-  - 将 [modern_world_pipeline.h](../../native/src/world/modern_world_pipeline.h) / [modern_world_pipeline.cpp](../../native/src/world/modern_world_pipeline.cpp) 迁移为 `native/src/world/titan_world_pipeline.{h,cpp}`（`TitanWorldPipeline`）；
-  - 将 [modern_pipeline_shaders.h](../../native/src/shader/modern_pipeline_shaders.h) / [modern_pipeline_shaders.cpp](../../native/src/shader/modern_pipeline_shaders.cpp) 迁移为 `native/src/shader/titan_pipeline_shaders.{h,cpp}`（着色器 ID 统一迁至 `"luciora:titan/*"`），同步更新 [rhi.cmake](../../native/cmake/rhi.cmake)、[world_pipeline_registry.cpp](../../native/src/world/world_pipeline_registry.cpp) 与 [AGENTS.md](../../AGENTS.md) 中的适配器边界头列表。
+  - 将 [modern_world_pipeline.h](../../../native/src/world/modern_world_pipeline.h) / [modern_world_pipeline.cpp](../../../native/src/world/modern_world_pipeline.cpp) 迁移为 `native/src/world/titan_world_pipeline.{h,cpp}`（`TitanWorldPipeline`）；
+  - 将 [modern_pipeline_shaders.h](../../../native/src/shader/modern_pipeline_shaders.h) / [modern_pipeline_shaders.cpp](../../../native/src/shader/modern_pipeline_shaders.cpp) 迁移为 `native/src/shader/titan_pipeline_shaders.{h,cpp}`（着色器 ID 统一迁至 `"luciora:titan/*"`），同步更新 [rhi.cmake](../../../native/cmake/rhi.cmake)、[world_pipeline_registry.cpp](../../../native/src/world/world_pipeline_registry.cpp) 与 [AGENTS.md](../../../AGENTS.md) 中的适配器边界头列表。
 - **Java 配置单测与 Python 工具链同步**：
-  - 更新 [LucioraConfigTest.java](../../src/test/java/dev/luciora/client/config/LucioraConfigTest.java) 与 [PipelineConfigsTest.java](../../src/test/java/dev/luciora/client/config/PipelineConfigsTest.java)；
-  - 更新 [rhi_audit.py](../../tools/rhi_audit.py)、[scene_gate.py](../../tools/scene_gate.py) 及 [test_benchmark.py](../../tools/tests/test_benchmark.py)、[test_tooling_guards.py](../../tools/tests/test_tooling_guards.py)、[test_clean_temp.py](../../tools/tests/test_clean_temp.py) 中的 `"modern"` 管线标识为 `"titan"`。
+  - 更新 [LucioraConfigTest.java](../../../src/test/java/dev/luciora/client/config/LucioraConfigTest.java) 与 [PipelineConfigsTest.java](../../../src/test/java/dev/luciora/client/config/PipelineConfigsTest.java)；
+  - 更新 [rhi_audit.py](../../../tools/rhi_audit.py)、[scene_gate.py](../../../tools/scene_gate.py) 及 [test_benchmark.py](../../../tools/tests/test_benchmark.py)、[test_tooling_guards.py](../../../tools/tests/test_tooling_guards.py)、[test_clean_temp.py](../../../tools/tests/test_clean_temp.py) 中的 `"modern"` 管线标识为 `"titan"`。
 
 #### 1.2 Pull-Only 接通 `Volume3D` / `RWVolume3D` 三维纹理绑定
 为支撑 Step 4 的 Hillaire `32×32×32` 三维空气透视体（以及后续 Tier 4–6 的体素锥、体积云、Froxel 雾与 3D 风场），在现有编译器绑定层做最小正交扩展：
-- [luisa_compiler.h](../../native/src/shader/luisa_compiler.h) / [luisa_compiler.cpp](../../native/src/shader/luisa_compiler.cpp)：新增 `LuisaParamKind::{Volume3D, RWVolume3D}`、`LuisaBindingRole::{Texture3D, RWTexture3D}` 与 `LuisaVolume3DTag<T>` / `LuisaRWVolume3DTag<T>`，递增 `kLuisaCacheFormatVersion`（`3u → 4u`）；
-- [luisa_dsl_compile.h](../../native/src/shader/luisa_dsl_compile.h) / [luisa_dsl_compile.cpp](../../native/src/shader/luisa_dsl_compile.cpp)：接通 `luisa::compute::Volume<T>` / `VolumeVar<T>` 的只读采样与 `write`；
-- [luisa_program.h](../../native/src/program/luisa_program.h) / [luisa_program.cpp](../../native/src/program/luisa_program.cpp) 与 [luisa_pass.h](../../native/src/pipeline/luisa_pass.h) / [luisa_pass.cpp](../../native/src/pipeline/luisa_pass.cpp)：支持 `TextureDimension::Dim3D` 的 RDG 读写资源声明与 `ShaderParameterSet` 绑定；
-- [luisa_rhi.cpp](../../native/tests/luisa_rhi.cpp)：新增 3D Compute 写入 + 3D 三线性采样内核的 DXIL 与 SPIR-V 双端官方校验器单测。
+- [luisa_compiler.h](../../../native/src/shader/luisa_compiler.h) / [luisa_compiler.cpp](../../../native/src/shader/luisa_compiler.cpp)：新增 `LuisaParamKind::{Volume3D, RWVolume3D}`、`LuisaBindingRole::{Texture3D, RWTexture3D}` 与 `LuisaVolume3DTag<T>` / `LuisaRWVolume3DTag<T>`，递增 `kLuisaCacheFormatVersion`（`3u → 4u`）；
+- [luisa_dsl_compile.h](../../../native/src/shader/luisa_dsl_compile.h) / [luisa_dsl_compile.cpp](../../../native/src/shader/luisa_dsl_compile.cpp)：接通 `luisa::compute::Volume<T>` / `VolumeVar<T>` 的只读采样与 `write`；
+- [luisa_program.h](../../../native/src/program/luisa_program.h) / [luisa_program.cpp](../../../native/src/program/luisa_program.cpp) 与 [luisa_pass.h](../../../native/src/pipeline/luisa_pass.h) / [luisa_pass.cpp](../../../native/src/pipeline/luisa_pass.cpp)：支持 `TextureDimension::Dim3D` 的 RDG 读写资源声明与 `ShaderParameterSet` 绑定；
+- [luisa_rhi.cpp](../../../native/tests/luisa_rhi.cpp)：新增 3D Compute 写入 + 3D 三线性采样内核的 DXIL 与 SPIR-V 双端官方校验器单测。
 
 ---
 
 ### Step 2：`TITAN_CLUSTER_SOA` 64-Quad 定长簇热冷双流打包
 
-在 [terrain_packer.h](../../native/src/core/terrain_packer.h) / [terrain_packer.cpp](../../native/src/core/terrain_packer.cpp) 中实现 `LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA`（零 Java 构网改动，直接复用后台 FFM `PackTerrainLayer` 封口通道）：
+在 [terrain_packer.h](../../../native/src/core/terrain_packer.h) / [terrain_packer.cpp](../../../native/src/core/terrain_packer.cpp) 中实现 `LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA`（零 Java 构网改动，直接复用后台 FFM `PackTerrainLayer` 封口通道）：
 
 #### 2.1 兼顾“单跳几何热流 + 零 UV 精度损失 + 低显存占用”的混合 SoA 区段布局
 吸取此前平铺 `80 B/Quad` 导致显存翻倍的教训，采用 **平铺单跳热冷流 + 区段级去重全精度 UV 字典 + 64-Quad 簇表** 的 `16B (uint4)` 对齐四段式连续切片（32 视距均摊总体积仅 **`~49.8 Bytes/Quad`**）：
@@ -93,9 +93,9 @@ flowchart LR
 
 - **半透明零改动兼容**：`LUCIORA_TRANSLUCENT` 层严格保持输入 `0..N-1` 的 Quad 槽位序号不变，天然兼容原版后台线程 `Index-Only Resort`。
 - **同步校验与单测**：
-  - 更新 [visible_scene.cpp](../../native/src/core/visible_scene.cpp) `Valid()` 与 [scene_sink.cpp](../../native/src/scene/scene_sink.cpp) `DecodeLayer()` 精确校验 `LUCIORA_TERRAIN_TITAN_CLUSTER_SOA` 字节尺寸与 `16B` 偏移不变量；
-  - 在 [visible_scene_test.cpp](../../native/tests/visible_scene_test.cpp) 新增 `TITAN_CLUSTER_SOA` 打包/解包精度、纯净去 `brightness` 基色还原、64-Quad 跨桶切分及异常尺寸拒绝单测；
-  - 在 [world_pipeline_registry.cpp](../../native/src/world/world_pipeline_registry.cpp) 将 `"luciora:titan"` 切换至 `LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA`。
+  - 更新 [visible_scene.cpp](../../../native/src/core/visible_scene.cpp) `Valid()` 与 [scene_sink.cpp](../../../native/src/scene/scene_sink.cpp) `DecodeLayer()` 精确校验 `LUCIORA_TERRAIN_TITAN_CLUSTER_SOA` 字节尺寸与 `16B` 偏移不变量；
+  - 在 [visible_scene_test.cpp](../../../native/tests/visible_scene_test.cpp) 新增 `TITAN_CLUSTER_SOA` 打包/解包精度、纯净去 `brightness` 基色还原、64-Quad 跨桶切分及异常尺寸拒绝单测；
+  - 在 [world_pipeline_registry.cpp](../../../native/src/world/world_pipeline_registry.cpp) 将 `"luciora:titan"` 切换至 `LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA`。
 
 ---
 
@@ -114,18 +114,18 @@ flowchart LR
 
 #### 3.2 四路正交几何路由与 Compute 解析
 1. **路径 1 —— 纯原版 L3 不透明地形（`ManagedTerrain` `SOLID` / `CUTOUT`，具备 `CAP_RESIDENT_360_SCENE & CAP_SHADER_REPLACEABLE`）**：
-   - 扩展 [world_renderer.h](../../native/src/world/world_renderer.h) / [world_renderer.cpp](../../native/src/world/world_renderer.cpp) 提供 `TitanClusterInstance`（记录每 64-Quad 活跃簇的相对相机原点、Bindless 页槽、`Hot/Cold/Dict` 偏移与淡入系数）及单次 Bindless MDI **VisBuffer 光栅入口**：
+   - 扩展 [world_renderer.h](../../../native/src/world/world_renderer.h) / [world_renderer.cpp](../../../native/src/world/world_renderer.cpp) 提供 `TitanClusterInstance`（记录每 64-Quad 活跃簇的相对相机原点、Bindless 页槽、`Hot/Cold/Dict` 偏移与淡入系数）及单次 Bindless MDI **VisBuffer 光栅入口**：
      - `SOLID`：VS 仅单跳读 `HotGeometryStream`，PS 零纹理采样直写 `R32_UINT VisBuffer` + `MainDepth`；
      - `CUTOUT`：PS 仅采样 `BlockAtlas.a`（支持 RGSS 亚纹素裁剪）通过后写 `R32_UINT VisBuffer` + `MainDepth`，被遮挡叶片零法线/高光贴图带宽开销。
    - **`Titan.VisBufferResolve`（Compute Pass，`[numthreads(8, 8, 1)]`）**：
-     - 对 `vis != 0` 的存活像素，读取对应簇与 Quad 的 4 个热流角点，投影至裁剪空间并在共享对角线 `c0 → c2`（与 [quad_indices.cpp](../../native/src/core/quad_indices.cpp) `(0,1,2)/(2,3,0)` 严格一致）两侧求解**透视校正解析重心坐标 `(λ0, λ1, λ2)` 与屏幕空间解析偏导数 `(duv/dx, duv/dy)`**；
+     - 对 `vis != 0` 的存活像素，读取对应簇与 Quad 的 4 个热流角点，投影至裁剪空间并在共享对角线 `c0 → c2`（与 [quad_indices.cpp](../../../native/src/core/quad_indices.cpp) `(0,1,2)/(2,3,0)` 严格一致）两侧求解**透视校正解析重心坐标 `(λ0, λ1, λ2)` 与屏幕空间解析偏导数 `(duv/dx, duv/dy)`**；
      - 用双对角线叉乘 `normalize(cross(p2 - p0, p3 - p1))` 求精确几何面法线，结合 `GpuMaterialTable` 的 `upward_normal_weight` 修正十字草法线，构建解析切线基 TBN；
      - 拉取 `ColdShadingStream` 与 `UVTintDict`，以 `SampleGrad` 采样 `BlockAtlas`、`_n`（LabPBR/OldPBR 切线法线 XY + 贴图 AO）与 `_s`（粗糙度、金属度/`F0`、孔隙/次表面、自发光），合并 `GpuMaterialTable` 回退默认值写出 `GBufferA/B/C`、`VelocityBuffer` 与 `ReactiveMask`。
 2. **路径 2 —— 可替换刚体实体（`SemanticKind::Rigid`，具备 `CAP_SHADER_REPLACEABLE & CAP_VERTEX_POSITION_KNOWN`）**：
-   - 在 [immediate_draw.h](../../native/src/pipeline/immediate_draw.h) / [immediate_draw.cpp](../../native/src/pipeline/immediate_draw.cpp) 增加只读纹理路由访问器（按 `WorldDraw` 记录的 `Atlas` / `Overlay` / `Light` 路由槽提取源纹理句柄与采样器参数，不破坏原始 `Record` 回放能力）；
+   - 在 [immediate_draw.h](../../../native/src/pipeline/immediate_draw.h) / [immediate_draw.cpp](../../../native/src/pipeline/immediate_draw.cpp) 增加只读纹理路由访问器（按 `WorldDraw` 记录的 `Atlas` / `Overlay` / `Light` 路由槽提取源纹理句柄与采样器参数，不破坏原始 `Record` 回放能力）；
    - 新增 `native/src/world/titan_rigid_gbuffer.{h,cpp}`：在 `VisBuffer` 光栅完成后，借 `MainDepth`（`GreaterEqual` Early-Z 深度测试与写入）将可替换刚体批次直接光栅化写入 `GBufferA/B/C` + `VelocityBuffer`（利用 `luciora_rigid_instance_desc` 的 `world_rel_matrix` 与 `prev_world_rel_matrix` 输出部件级精确动态运动矢量，并完整保留受击变红/闪烁 `packed_overlay` 与 `alphaCutoff` 语义）。
 3. **路径 3 —— 未声明 `CAP_SHADER_REPLACEABLE` 但满足 `0A` 的不透明绘制（含 Sodium `VK_INDIRECT` 外部地形与第三方自定义着色器模组方块/实体）**：
-   - 核查 [WorldScene.java](../../src/client/java/dev/luciora/client/WorldScene.java) 与 [LucioraPipeline.java](../../src/client/java/dev/luciora/client/renderpearl/LucioraPipeline.java)，外部地形使用其自有顶点着色器解压私有 20B 顶点，正交能力位为 `CAP_SAFE_CANVAS_WRAP`（`0A`）。严守 [AGENTS.md](../../AGENTS.md) 守则二与守则四（不逆向猜测外部私有构网与 VS 插值槽），保持 `0A` 线性画布包装直接重放至 `(HdrSceneColor, ReactiveMask, MainDepth)`；
+   - 核查 [WorldScene.java](../../../src/client/java/dev/luciora/client/WorldScene.java) 与 [LucioraPipeline.java](../../../src/client/java/dev/luciora/client/renderpearl/LucioraPipeline.java)，外部地形使用其自有顶点着色器解压私有 20B 顶点，正交能力位为 `CAP_SAFE_CANVAS_WRAP`（`0A`）。严守 [AGENTS.md](../../../AGENTS.md) 守则二与守则四（不逆向猜测外部私有构网与 VS 插值槽），保持 `0A` 线性画布包装直接重放至 `(HdrSceneColor, ReactiveMask, MainDepth)`；
    - 由于此类像素 `MainDepth > 0`（Reverse-Z 非天空）且 `GBufferC` 中 `ValidSurface == 0`，后续 `TileClassify` 自动将其识别为 `BIT_PRELIT_0A`：延迟光照阶段保留其原着色辐射度不重复打光，同时按其真实 `MainDepth` 正常叠加 **Hillaire 3D 空气透视大气散射、自动曝光、物理泛光与 AgX 色调映射**。
 4. **路径 4 —— `0B` 冲突帧（`!frame.HasClaimableCanvas()`）**：
    - 维持整帧 `Mirror` 原样 LDR 无损直通保底。
@@ -179,8 +179,8 @@ flowchart LR
 
 | 验收维度 | 待执行检查与通过标准 |
 | --- | --- |
-| **静态规范与架构边界** | `.clang-format`、`.clang-tidy`、Checkstyle（零通配符导入）、[LayeringTest.java](../../src/test/java/dev/luciora/architecture/LayeringTest.java) 单向包依赖与 `pytest tools/tests` 全绿；所有新增 Native 模块满足 `.h`/`.cpp` 1:1 配对且适配器边界 `.h` 零 `<luisa/...>` 依赖。 |
+| **静态规范与架构边界** | `.clang-format`、`.clang-tidy`、Checkstyle（零通配符导入）、[LayeringTest.java](../../../src/test/java/dev/luciora/architecture/LayeringTest.java) 单向包依赖与 `pytest tools/tests` 全绿；所有新增 Native 模块满足 `.h`/`.cpp` 1:1 配对且适配器边界 `.h` 零 `<luisa/...>` 依赖。 |
 | **Native 编译器与打包单测** | Debug / Release CTest `gpu.abi`（v82）、`gpu.visible_scene`（含 `TITAN_CLUSTER_SOA` 正负例与精度）、`gpu.luisa_rhi`（含 `Volume3D/RWVolume3D` 及全部 `luciora:titan/*` 着色器双后端 DXIL/SPIR-V 官方校验器）、`gpu.spirv_dxil` 4/4 全过。 |
 | **无 GPU 契约与打包自检** | Gradle `--offline check nativeTestDebug nativeTestRelease` 与发布包验证 `packageNativeMod verifyNativePackage` 通过。 |
-| **双后端视觉、回退与验证层门禁** | 开启 D3D12 Debug Layer 与 Vulkan Validation Layer 运行 [scene_gate.py](../../tools/scene_gate.py)：`0` 验证层错误/警告；`luciora:vanilla` 与 `luciora:passthrough` 保持既有黄金参考图 `MAE < 3.0`；`luciora:titan` 下 [ConflictProbe.java](../../src/harness/java/dev/luciora/harness/ConflictProbe.java)（10 项含 `hot` 与 `blend` `0B` 回退）、刚体受击/半透明叠加、三维度切换及 `/luciora pipeline config` 切换全部 6 种色彩变换与 13 项世界 AOV 均即时生效无泄漏。 |
-| **Tideworn 原地实测审计** | 在同一 [tideworn.json](../../tools/benchmarks/tideworn.json) 原存档（严禁复制地图，固定同一预设命令）正反序复测：`luciora:vanilla` 对比 LC `70ab8066b` 基线零性能退化；采集并记录 `luciora:titan` Tier 1 在 D3D12 / Vulkan × 纯原版 L3（VisBuffer 路径）与 +Sodium（`0A` 兼容路径）下的分 Pass GPU 耗时与显存峰值基线。 |
+| **双后端视觉、回退与验证层门禁** | 开启 D3D12 Debug Layer 与 Vulkan Validation Layer 运行 [scene_gate.py](../../../tools/scene_gate.py)：`0` 验证层错误/警告；`luciora:vanilla` 与 `luciora:passthrough` 保持既有黄金参考图 `MAE < 3.0`；`luciora:titan` 下 [ConflictProbe.java](../../../src/harness/java/dev/luciora/harness/ConflictProbe.java)（10 项含 `hot` 与 `blend` `0B` 回退）、刚体受击/半透明叠加、三维度切换及 `/luciora pipeline config` 切换全部 6 种色彩变换与 13 项世界 AOV 均即时生效无泄漏。 |
+| **Tideworn 原地实测审计** | 在同一 [tideworn.json](../../../tools/benchmarks/tideworn.json) 原存档（严禁复制地图，固定同一预设命令）正反序复测：`luciora:vanilla` 对比 LC `70ab8066b` 基线零性能退化；采集并记录 `luciora:titan` Tier 1 在 D3D12 / Vulkan × 纯原版 L3（VisBuffer 路径）与 +Sodium（`0A` 兼容路径）下的分 Pass GPU 耗时与显存峰值基线。 |

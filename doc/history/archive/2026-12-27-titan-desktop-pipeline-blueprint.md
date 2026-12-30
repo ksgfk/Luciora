@@ -1,6 +1,6 @@
 # `luciora:titan` —— 纯桌面级重装光栅与通用计算渲染管线总蓝图
 
-2026 年 12 月 27 日，随着 [dependencies.lock.json](../../dependencies.lock.json) 对齐至 LuisaCompute `70ab8066bdd34ae943710462ec6563130eae50e3`（消除 Vulkan Bindless 标量读取退化），`luciora:vanilla` 在 `6ed5fa8`（GPU ABI 81 · RadRay `0d016c87`）底座上完成了 [tideworn.json](../../tools/benchmarks/tideworn.json)（1080p、32 视距、8 模拟距离、原地存档正反序 2 轮共 8 个独立 JVM）的最终性能验收：
+2026 年 12 月 27 日，随着 [dependencies.lock.json](../../../dependencies.lock.json) 对齐至 LuisaCompute `70ab8066bdd34ae943710462ec6563130eae50e3`（消除 Vulkan Bindless 标量读取退化），`luciora:vanilla` 在 `6ed5fa8`（GPU ABI 81 · RadRay `0d016c87`）底座上完成了 [tideworn.json](../../../tools/benchmarks/tideworn.json)（1080p、32 视距、8 模拟距离、原地存档正反序 2 轮共 8 个独立 JVM）的最终性能验收：
 
 | 运行组合（RTX 4080 / i7-13700K，两轮中位数） | 飞行 45s FPS | 相对同源原版 VK | 飞行 1% Low | 飞行 GPU (ms) | 静止 15s FPS | 静止 1% Low | 静止 GPU (ms) | 显存峰值 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -11,7 +11,7 @@
 | Vanilla+Sodium · Luciora DX | **930.4** | +7.7% | 193.8 | 0.961 | **802.0** | 597.7 | 1.235 | — |
 | Vanilla+Sodium · Luciora VK | **874.9** | +1.3% | 200.2 | 1.048 | **768.0** | 557.0 | 1.278 | — |
 
-这组数据标志着**原版等价管线性能正式达标封板**，前期铺设的跨语言提取门控、启动期锁定生命周期、C++ 构网封口（[terrain_packer.h](../../native/src/core/terrain_packer.h)）、上游 Luisa 原生代码生成栈以及 SM 6.5 / Vulkan 1.2 全视距单次 Bindless MDI（[world_renderer.h](../../native/src/world/world_renderer.h)）全部就位。
+这组数据标志着**原版等价管线性能正式达标封板**，前期铺设的跨语言提取门控、启动期锁定生命周期、C++ 构网封口（[terrain_packer.h](../../../native/src/core/terrain_packer.h)）、上游 Luisa 原生代码生成栈以及 SM 6.5 / Vulkan 1.2 全视距单次 Bindless MDI（[world_renderer.h](../../../native/src/world/world_renderer.h)）全部就位。
 
 以此为分水岭，工程重心转向打造一条**彻底抛弃历史包袱与移动端妥协的桌面级重装画质管线**。原有的过渡实验代号 `luciora:modern` 将正式更名为 **`luciora:titan`**（`TitanWorldPipeline`）。本文记录截至目前围绕 `luciora:titan` 确立的硬件宣言、核心架构破局决策、2020–2026 GDC / SIGGRAPH / 3A 纯光栅+Compute 技术全集及由底向上的六级推进路线（下文 `luciora:titan` 各特性均处于蓝图规划态，尚未实施）。
 
@@ -33,7 +33,7 @@
 
 ## 2. 三个决定全局上限的架构破局点
 
-在梳理近六年工业界前沿工作并与 Luciora 架构守则（[AGENTS.md](../../AGENTS.md)）交叉推演后，以下三项核心设计将串联整条 `luciora:titan` 管线：
+在梳理近六年工业界前沿工作并与 Luciora 架构守则（[AGENTS.md](../../../AGENTS.md)）交叉推演后，以下三项核心设计将串联整条 `luciora:titan` 管线：
 
 ### 2.1 按正交能力自动切换的「双前端汇一」表面架构（VisBuffer 2.0 + Direct G-Buffer）
 

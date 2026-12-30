@@ -1,8 +1,8 @@
 # Luisa 上游无关 ABI 算法全量接入与自研管线级 RHI 绑定 ABI 实施计划
 
 - **制定日期**：2026-12-24
-- **代码基线**：Luciora M3.0 工作树（基于 `af2f687`，已落地 [场景 ABI v12](../../native/include/luciora/bridge.h) + [GPU ABI 78](../../rhi/include/luciora/gpu.h) 及 14 个内置着色程序）
-- **锁定依赖**：[dependencies.lock.json](../../dependencies.lock.json)（RadRay `57bef5d24e1b2c5b6826273bc1969c24b1b1e902` · LuisaCompute `97b669231ee571858f73f9ef3f3a74a11d54e7a6`）
+- **代码基线**：Luciora M3.0 工作树（基于 `af2f687`，已落地 [场景 ABI v12](../../../native/include/luciora/bridge.h) + [GPU ABI 78](../../../rhi/include/luciora/gpu.h) 及 14 个内置着色程序）
+- **锁定依赖**：[dependencies.lock.json](../../../dependencies.lock.json)（RadRay `57bef5d24e1b2c5b6826273bc1969c24b1b1e902` · LuisaCompute `97b669231ee571858f73f9ef3f3a74a11d54e7a6`）
 - **关联记录**：[桌面管线方向锁定与 M3.0 可扩展基座松绑实施计划](2026-12-24-pipeline-direction-and-m3-extensibility-foundation-plan.md) · [桌面高保真渲染管线基座就绪度审计与 HPC 数据驱动基础设施思考记录](2026-12-24-desktop-pipeline-readiness-and-hpc-infrastructure-audit.md) · [LuisaCompute 着色器栈迁移验收与 Tideworn 逐场归因（GPU ABI 74）](2026-12-22-luisa-shader-migration-verification.md)
 - **文档性质**：针对 M3.0 收官后本仓着色器编译栈（`luciora_compiler`）仍手写中后端控制流/类型/寻址逻辑及双处分裂资源声明的问题，基于 `external/LuisaCompute`（`97b6692`）源码核查定稿的**编译器收敛与自研管线级 RHI 绑定 ABI 实施计划**。**归档时尚未实施文中代码变更，所有检查与量化指标均为待执行验收门禁。**
 
@@ -23,24 +23,24 @@
 
 ### 1.1 现状痛点与 `LuisaCompute` 上游源码核实
 
-M3.0 的 `W1` 已使本仓着色器回归 `Kernel` / `RasterStageKernel` 原生签名并跑通 14 个内置程序，但审计 [xir_rhi_compiler.cpp](../../rhi/src/shader/xir_rhi_compiler.cpp)、[dsl_rhi_intrinsics.h](../../rhi/include/luciora/shader/dsl_rhi_intrinsics.h)、[xir_dxil_emitter.cpp](../../rhi/src/shader/xir_dxil_emitter.cpp)（1,216 行）与 [xir_spirv_emitter.cpp](../../rhi/src/shader/xir_spirv_emitter.cpp)（1,318 行）后，仍有四处结构性负担会在 M3.1～M3.3 编写复杂材质、Compute Culling 与水体/TAA 着色器时放大：
+M3.0 的 `W1` 已使本仓着色器回归 `Kernel` / `RasterStageKernel` 原生签名并跑通 14 个内置程序，但审计 [xir_rhi_compiler.cpp](../../../rhi/src/shader/xir_rhi_compiler.cpp)、[dsl_rhi_intrinsics.h](../../../rhi/include/luciora/shader/dsl_rhi_intrinsics.h)、[xir_dxil_emitter.cpp](../../../rhi/src/shader/xir_dxil_emitter.cpp)（1,216 行）与 [xir_spirv_emitter.cpp](../../../rhi/src/shader/xir_spirv_emitter.cpp)（1,318 行）后，仍有四处结构性负担会在 M3.1～M3.3 编写复杂材质、Compute Culling 与水体/TAA 着色器时放大：
 
 1. **大量与绑定 ABI 无关的成熟算法被上游现成实现，却未接入本仓**：
-   - 在已链接的 `luisa-compute-xir` 中，[xir_rhi_compiler.cpp](../../rhi/src/shader/xir_rhi_compiler.cpp) 仅调用了 7 个基础 Pass，未启用上游 `dxil_codegen/normalize.cpp` 与 `spirv_codegen/utils.cpp` 标准调度中的 `create_post_inline_cleanup_pipeline`（含 `sroa`、`defer_local_aggregate_load`、`local_store_forward`、`fuse_consecutive_buffer_reads`、`dead_store_elimination`、`separate_const_offset_from_gep`、`trace_gep`）、`scalarizer`、`promote_ref_arg`、`hoist_constant_array`、`early_return_elimination`、`fix_self_referential`、`reconstruct_ray_query_loop` / `lower_ray_query_to_loop` 及 `UniformityAnalysis`。
-   - 在 `external/LuisaCompute/src/backends/common/` 下，上游实际已内置两套**无图形设备/无外部 DXC/无 Vulkan SDK 依赖**的纯静态库 `luisa-compute-dxil-codegen` 与 `luisa-compute-spirv`，只是 [native/luisa/CMakeLists.txt](../../native/luisa/CMakeLists.txt) 当初仅打包了 `xir` + `dxil-builder` + `glslang`。这两套静态库中包含了一批**与 Luisa `_Global` 运行时绑定 ABI 完全正交的核心规划与优化模块**：
-     - **SPIR-V 结构化控制流与 `OpPhi` 规划器**（`lc::spirv::ControlFlowPlan` + `ControlFlowOptimizationPlan`）：完整解决嵌套 `OpSelectionMerge` 旋转、`OpLoopMerge` 单入口/单回边合法性与头块拆分、`SimpleLoop`、`OpSwitch` 落空相邻约束与跳出外层循环的合成 trampoline 块、以及跨合成块的 `DeferredPhi` 转发链。对比之下，本仓 [xir_spirv_emitter.cpp](../../rhi/src/shader/xir_spirv_emitter.cpp) 目前既不支持 `Switch` / `SimpleLoop` / `Break` / `Continue`，又依赖在 `b.dump(words)` 后裸扫二进制字流回填 `OpPhi`。
+   - 在已链接的 `luisa-compute-xir` 中，[xir_rhi_compiler.cpp](../../../rhi/src/shader/xir_rhi_compiler.cpp) 仅调用了 7 个基础 Pass，未启用上游 `dxil_codegen/normalize.cpp` 与 `spirv_codegen/utils.cpp` 标准调度中的 `create_post_inline_cleanup_pipeline`（含 `sroa`、`defer_local_aggregate_load`、`local_store_forward`、`fuse_consecutive_buffer_reads`、`dead_store_elimination`、`separate_const_offset_from_gep`、`trace_gep`）、`scalarizer`、`promote_ref_arg`、`hoist_constant_array`、`early_return_elimination`、`fix_self_referential`、`reconstruct_ray_query_loop` / `lower_ray_query_to_loop` 及 `UniformityAnalysis`。
+   - 在 `external/LuisaCompute/src/backends/common/` 下，上游实际已内置两套**无图形设备/无外部 DXC/无 Vulkan SDK 依赖**的纯静态库 `luisa-compute-dxil-codegen` 与 `luisa-compute-spirv`，只是 [native/luisa/CMakeLists.txt](../../../native/luisa/CMakeLists.txt) 当初仅打包了 `xir` + `dxil-builder` + `glslang`。这两套静态库中包含了一批**与 Luisa `_Global` 运行时绑定 ABI 完全正交的核心规划与优化模块**：
+     - **SPIR-V 结构化控制流与 `OpPhi` 规划器**（`lc::spirv::ControlFlowPlan` + `ControlFlowOptimizationPlan`）：完整解决嵌套 `OpSelectionMerge` 旋转、`OpLoopMerge` 单入口/单回边合法性与头块拆分、`SimpleLoop`、`OpSwitch` 落空相邻约束与跳出外层循环的合成 trampoline 块、以及跨合成块的 `DeferredPhi` 转发链。对比之下，本仓 [xir_spirv_emitter.cpp](../../../rhi/src/shader/xir_spirv_emitter.cpp) 目前既不支持 `Switch` / `SimpleLoop` / `Break` / `Continue`，又依赖在 `b.dump(words)` 后裸扫二进制字流回填 `OpPhi`。
      - **SPIR-V 结构化恢复后清理管线与 DXC 对齐不动点优化器**：`create_spirv_codegen_post_restructure_pipeline`（含单次循环降级、非活跃角色块载荷清空、聚合 Spill 恢复与审计）、`legalize_spirv_pointer_arguments`、`validate_spirv_reachable_call_graph`、`plan_spirv_aggregate_indices`、`plan_spirv_{switch,phi,variadic}_instruction`、`plan_spirv_aligned_word_access`、`plan_spirv_typed_buffer_layout`，以及支持 Fragment Quad 收敛保护预设（`raster-quad`）、FMA 收缩与事务验证回滚的 `lc::spirv::optimize_spirv` / `validate_spirv`。
      - **DXIL 类型/常量/聚合寻址规划器与公共 XIR 辅助**：`lc::dxil::DxilTypePlan`（寄存器类型、内存字镜像、保 `-0.0`/`Inf`/`NaN` 载荷的 bit-exact 常量组装）、`dxil_type_layout`、`plan_aggregate_index`、`classify_*` 方言矩阵，以及 `src/backends/common/xir/` 下的 `lc::xir_codegen::promote_read_only_arguments` / `extraction_only`（替代本仓双端手写的 `ImmutableArgAliases`）和 `lc::raster::depth_mode` / `all_paths_write_depth`。
 2. **上游唯一无法直接整包调用 `compile_dxil` / `compile_spirv` 的隔阂仅在资源绑定 ABI**：
    - 上游入口将非资源参数打包进单 `t0, space0` `_Global` 缓冲（附带尾部校验字与 SPIR-V 固定 32B PushConstant buffer-bias），并假定全局三堆 Bindless + 枚举编码采样器；而 Luciora / RadRay 采用原版与 RenderPearl 兼容的 `Set 0..3` 显式 `(Set, Slot)` 多 CBuffer、自由 PushConstant、独立 `Sampler` 槽、`TexelBuffer` 与 Vulkan `SubpassInput`。
 3. **本仓现有绑定接口存在单 Stage 分裂与双套 DSL 声明摩擦**：
-   - 当前 VS 与 PS 各自独立运行 `ResolveStageInterface`，到运行期 [rhi_program.cpp](../../rhi/src/shader/rhi_program.cpp) `Merge` 才拼合描述符（且 SPIR-V 侧依赖优化后重解析二进制反推 `Stage.Interface`）；
+   - 当前 VS 与 PS 各自独立运行 `ResolveStageInterface`，到运行期 [rhi_program.cpp](../../../rhi/src/shader/rhi_program.cpp) `Merge` 才拼合描述符（且 SPIR-V 侧依赖优化后重解析二进制反推 `Stage.Interface`）；
    - DSL 侧分裂为“Kernel 参数列表 + 外部 `.Bindings` 按序号盲对齐”与“外部捕获句柄 + `.ExtraResources` 重复登记”两套写法，增删参数极易错位。
 
 ### 1.2 锁定的四项设计决策
 
 1. **零侵入子模块，全量拉入无关绑定 ABI 的中后端算法**：
-   - `external/LuisaCompute` 与 `external/RadRay` 保持 **0 行改动**；通过 [native/luisa/CMakeLists.txt](../../native/luisa/CMakeLists.txt) 将 `luisa-compute-shader-abi`、`luisa-compute-shader-cost`、`luisa-compute-dxil-codegen`、`luisa-compute-spirv` 四个静态库及其头文件装入 `LuisaCompiler` SDK。单条指令到 `dxil::Builder` / `spv::Builder` 的发射由 Luciora 薄发射层直接消费上述上游规划器完成。
+   - `external/LuisaCompute` 与 `external/RadRay` 保持 **0 行改动**；通过 [native/luisa/CMakeLists.txt](../../../native/luisa/CMakeLists.txt) 将 `luisa-compute-shader-abi`、`luisa-compute-shader-cost`、`luisa-compute-dxil-codegen`、`luisa-compute-spirv` 四个静态库及其头文件装入 `LuisaCompiler` SDK。单条指令到 `dxil::Builder` / `spv::Builder` 的发射由 Luciora 薄发射层直接消费上述上游规划器完成。
 2. **仿照 Luisa 自建管线级联合 RHI 绑定 ABI 规划器（`rhi_shader_abi`）**：
    - 对标上游 `lc::shader_abi` + `lc::raster::Plan` + `DxilResourcePlan` / `SpirvBindingPlan`，在编译期一次性联合规划 `Raster (VS + PS)` 与 `Compute`：校验 VS/PS Varying 衔接、合并跨 Stage `(Set, Slot)` 绑定与阶段掩码、基于 XIR 可达闭包推导读写/原子/非均匀索引/特殊寄存器/Quad 保护契约，并由冻结的 ABI Plan **唯一权威产出双端一致的 `compiler::Reflection`**（同时保留单 Stage 编译入口供独立单测使用）。
 3. **DSL 资源声明统一收敛为自描述外部捕获句柄**：
@@ -50,8 +50,8 @@ M3.0 的 `W1` 已使本仓着色器回归 `Kernel` / `RasterStageKernel` 原生�
 
 ### 1.3 架构与代码硬规则约束
 
-严格遵守 [AGENTS.md](../../AGENTS.md)：
-- **边界与包隔离**：不触碰 [bridge.h](../../native/include/luciora/bridge.h)（ABI v12）、[gpu.h](../../rhi/include/luciora/gpu.h)（GPU ABI 78）与 Java 代码；`EASTL`、`vstl` 及 `luisa_codegen` 头文件严格限制在 `luciora_compiler` 静态库的 `.cpp` 私有翻译单元内，绝不泄露至公共头或 `luciora_shader` 上层。
+严格遵守 [AGENTS.md](../../../AGENTS.md)：
+- **边界与包隔离**：不触碰 [bridge.h](../../../native/include/luciora/bridge.h)（ABI v12）、[gpu.h](../../../rhi/include/luciora/gpu.h)（GPU ABI 78）与 Java 代码；`EASTL`、`vstl` 及 `luisa_codegen` 头文件严格限制在 `luciora_compiler` 静态库的 `.cpp` 私有翻译单元内，绝不泄露至公共头或 `luciora_shader` 上层。
 - **C++20 规范**：`rhi/include/luciora/shader/` 与 `rhi/src/shader/` 新增/修改组件严守同名 `.h` / `.cpp` 1:1 配对、头文件自包含、非模板/非 `constexpr`/非 `= default` 实现外提至 `.cpp`、禁止二段式 `Init`、全仓 Native 代码与测试严禁 `using namespace`。
 
 ---
@@ -60,15 +60,15 @@ M3.0 的 `W1` 已使本仓着色器回归 `Kernel` / `RasterStageKernel` 原生�
 
 ### 2.1 SDK 构建与安装扩展
 
-1. **[native/luisa/CMakeLists.txt](../../native/luisa/CMakeLists.txt)**：
+1. **[native/luisa/CMakeLists.txt](../../../native/luisa/CMakeLists.txt)**：
    - 在 `add_subdirectory("${ext}/SPIRV-Tools" spv EXCLUDE_FROM_ALL)` 之后增加 `add_subdirectory("${LUISA_SOURCE_DIR}/src/backends/common/spirv" lc_spirv EXCLUDE_FROM_ALL)`（直接复用已构建的 `glslang`、`SPIRV-Tools-opt` 与 `spirv-tools-tables`，无需开启 `LUISA_COMPUTE_ENABLE_VULKAN`）。
    - 将 `luisa-compute-shader-abi`、`luisa-compute-shader-cost`、`luisa-compute-dxil-codegen`、`luisa-compute-spirv` 加入 `archives` 列表导出为静态库（不改变 `shared` 列表，运行期伴随动态库集合保持不变）。
    - 将 `${LUISA_SOURCE_DIR}/src/backends/common/` 下的 `dxil/dxil_codegen`、`spirv/spirv_codegen`、`xir`、`shader_abi`、`shader_cost` 目录头文件（排除 `*_pch.h`）以及顶层 `argument_block_layout.h`、`backend_print_code.h`、`env_flag.h`、`indirect_dispatch_layout.def`、`indirect_dispatch_layout.h`、`raster_pipeline_state.h`、`storage_buffer_metadata.h` 按原始相对层级安装至 `include/luisa_codegen/`，使上游头内部的 `../../shader_abi/*`、`../../xir/*` 等相对包含无需改动即可解析。
-2. **[native/luisa/targets.cmake.in](../../native/luisa/targets.cmake.in)**：
+2. **[native/luisa/targets.cmake.in](../../../native/luisa/targets.cmake.in)**：
    - 为 `LuisaCompiler::luisa-compute-dxil-codegen` 追加接口包含目录 `${_sdk}/include/luisa_codegen` 与 `${_sdk}/include/luisa_codegen/dxil`；
    - 为 `LuisaCompiler::luisa-compute-spirv` 追加接口包含目录 `${_sdk}/include/luisa_codegen` 与 `${_sdk}/include/luisa_codegen/spirv`；
    - 补齐 `luisa-compute-shader-abi`、`luisa-compute-shader-cost`、`luisa-compute-dxil-codegen`、`luisa-compute-spirv` 的 `INTERFACE` 依赖链。
-3. **[rhi/CMakeLists.txt](../../rhi/CMakeLists.txt)**：
+3. **[rhi/CMakeLists.txt](../../../rhi/CMakeLists.txt)**：
    - 在 `luciora_compiler` 中登记新增源文件 `src/shader/rhi_shader_abi.cpp`，并将 `LuisaCompiler::luisa-compute-dxil-codegen` 与 `LuisaCompiler::luisa-compute-spirv` 以 `PRIVATE` 方式链接至 `luciora_compiler`。
    - `LUCIORA_BUILD_ID` 已将 `native/luisa/CMakeLists.txt` 与 `native/luisa/targets.cmake.in` 纳入哈希输入，构建指纹自动更新。
 
@@ -78,7 +78,7 @@ M3.0 的 `W1` 已使本仓着色器回归 `Kernel` / `RasterStageKernel` 原生�
 
 ### 3.1 自描述外部句柄体系（`dsl_rhi_intrinsics.h` / `.cpp`）
 
-重构 [dsl_rhi_intrinsics.h](../../rhi/include/luciora/shader/dsl_rhi_intrinsics.h) 与 [dsl_rhi_intrinsics.cpp](../../rhi/src/shader/dsl_rhi_intrinsics.cpp)，以统一的外部捕获句柄替代旧的 `StageBinding` 位置序号配对与 `.ExtraResources`：
+重构 [dsl_rhi_intrinsics.h](../../../rhi/include/luciora/shader/dsl_rhi_intrinsics.h) 与 [dsl_rhi_intrinsics.cpp](../../../rhi/src/shader/dsl_rhi_intrinsics.cpp)，以统一的外部捕获句柄替代旧的 `StageBinding` 位置序号配对与 `.ExtraResources`：
 
 | 类别 | DSL 句柄类型 | 声明信息 | 设备端访问接口与底层 AST/XIR 映射 |
 | --- | --- | --- | --- |
@@ -114,7 +114,7 @@ M3.0 的 `W1` 已使本仓着色器回归 `Kernel` / `RasterStageKernel` 原生�
    - `PlanRhiRasterAbi` 在编译期逐 Location 核对 PS 每个非内建 Varying 输入是否由 VS 对应 Location 输出覆盖，且标量类型、向量宽度与插值模式兼容；不匹配直接拒绝编译。
    - 复用 `<xir/raster_stage.h>` 的 `lc::raster::depth_mode` 与 `lc::raster::all_paths_write_depth` 校验片元深度写出一致性；同时扫描 `RASTER_QUAD_DDX` / `RASTER_QUAD_DDY` 与隐式 LOD 采样（`luciora_sample2d`、`luciora_sample2d_cmp`）配合分支/`RASTER_DISCARD` 的组合，产出 `HasQuadOperations` 与 `ProtectQuadOperations`。
 3. **单一权威 `Reflection` 生成**：
-   - `RhiStageAbiPlan::ToReflection()` 直接由冻结的输入顶点属性、块尺寸及绑定表生成 [spirv_reflection.h](../../rhi/include/luciora/shader/spirv_reflection.h) 的 `Reflection`，彻底消除 D3D12 与 Vulkan 因后端死变量消除差异导致的 `Stage.Interface` 不一致。
+   - `RhiStageAbiPlan::ToReflection()` 直接由冻结的输入顶点属性、块尺寸及绑定表生成 [spirv_reflection.h](../../../rhi/include/luciora/shader/spirv_reflection.h) 的 `Reflection`，彻底消除 D3D12 与 Vulkan 因后端死变量消除差异导致的 `Stage.Interface` 不一致。
 
 ### 4.2 目标特化绑定计划（`RhiDxilBindingPlan` / `RhiSpirvBindingPlan`）
 
@@ -125,7 +125,7 @@ M3.0 的 `W1` 已使本仓着色器回归 `Kernel` / `RasterStageKernel` 原生�
 
 ## 5. 工作包 W4：全量接入上游 XIR 中端调度与双端 `Callable` 合法化
 
-重写 [xir_rhi_compiler.h](../../rhi/include/luciora/shader/xir_rhi_compiler.h) 与 [xir_rhi_compiler.cpp](../../rhi/src/shader/xir_rhi_compiler.cpp)，提供管线级入口 `CompileRasterProgram`、`CompileComputeProgram`（及单阶段兼容入口 `CompileRasterStage`、`CompileComputeStage`），完整对齐上游中端与后端交接管线：
+重写 [xir_rhi_compiler.h](../../../rhi/include/luciora/shader/xir_rhi_compiler.h) 与 [xir_rhi_compiler.cpp](../../../rhi/src/shader/xir_rhi_compiler.cpp)，提供管线级入口 `CompileRasterProgram`、`CompileComputeProgram`（及单阶段兼容入口 `CompileRasterStage`、`CompileComputeStage`），完整对齐上游中端与后端交接管线：
 
 1. **AST → XIR 翻译与前端投影**：
    - `xir::ast_to_xir_translate` + `xir::xir_verify_module`；
@@ -177,8 +177,8 @@ M3.0 的 `W1` 已使本仓着色器回归 `Kernel` / `RasterStageKernel` 原生�
 ### 6.3 内置着色器迁移与待执行验收门禁
 
 1. **14 个内置程序全量迁移**：
-   - 将 [builtin_output_shaders.cpp](../../rhi/src/shader/builtin_output_shaders.cpp)（4 个程序）、[builtin_terrain_shaders.cpp](../../rhi/src/shader/builtin_terrain_shaders.cpp)（8 个程序）、[modern_pipeline_shaders.cpp](../../rhi/src/shader/modern_pipeline_shaders.cpp)（2 个程序）全部切换至外部捕获 RHI 句柄 + 管线级 `CompileRasterProgram`；保持所有程序的 `Id`、`Mode`、顶点属性布局与 `(Set, Slot, Name)` 反射结果 100% 兼容既有运行期调用方。
-2. **编译器与 ABI 单元测试扩充（[rhi/tests/xir_rhi.cpp](../../rhi/tests/xir_rhi.cpp)）**：
+   - 将 [builtin_output_shaders.cpp](../../../rhi/src/shader/builtin_output_shaders.cpp)（4 个程序）、[builtin_terrain_shaders.cpp](../../../rhi/src/shader/builtin_terrain_shaders.cpp)（8 个程序）、[modern_pipeline_shaders.cpp](../../../rhi/src/shader/modern_pipeline_shaders.cpp)（2 个程序）全部切换至外部捕获 RHI 句柄 + 管线级 `CompileRasterProgram`；保持所有程序的 `Id`、`Mode`、顶点属性布局与 `(Set, Slot, Name)` 反射结果 100% 兼容既有运行期调用方。
+2. **编译器与 ABI 单元测试扩充（[rhi/tests/xir_rhi.cpp](../../../rhi/tests/xir_rhi.cpp)）**：
    - 断言全部 14 个内置程序在 D3D12（DXIL）与 Vulkan（SPIR-V）下均通过验证器，且双端 `Stage.Interface`（`Bindings`、`Vertices`、`BlockSize`）逐项严格相等；
    - 新增**复杂结构化控制流测试**：嵌套 `if_` + `switch_`（多 case 共享分支、跳出外层循环、`default`）+ 定长 `for` 循环（触发 `ControlFlowOptimizationPlan` 展开证明）+ 动态 `while` 循环（含 `continue_` / `break_` 与多前驱 `Phi`）；
    - 新增**双模式 `lc::Callable` 测试**：验证纯标量 `NoInline` 子函数在 DXIL/SPIR-V 中保留为 Outlined 内部函数调用，而捕获外部 RHI 句柄或返回向量的 `lc::Callable` 自动跨层传播绑定并完成调用点特化；
@@ -189,4 +189,4 @@ M3.0 的 `W1` 已使本仓着色器回归 `Kernel` / `RasterStageKernel` 原生�
    - `python -B tools/native.py build-rhi --config Debug --toolchain clang-cl` 与 `--config Release` 零警告通过全部 4 项 CTest（`gpu.abi`、`gpu.visible_scene`、`gpu.xir_rhi`、`gpu.spirv_dxil`）；
    - 全仓扫描 `rhi/{include,src,tests}` 与 `native/{include,src}` 零 `using namespace`；
    - `.\gradlew.bat --offline check nativeTestDebug nativeTestRelease packageNativeMod verifyNativePackage` 与 `python -B -m unittest discover -s tools/tests` 全绿通过；
-   - 实机运行 [tools/scene_gate.py](../../tools/scene_gate.py) 覆盖 `luciora:vanilla` 与 `luciora:modern`（D3D12 / Vulkan），确认零驱动验证层错误且画面正常。
+   - 实机运行 [tools/scene_gate.py](../../../tools/scene_gate.py) 覆盖 `luciora:vanilla` 与 `luciora:modern`（D3D12 / Vulkan），确认零驱动验证层错误且画面正常。

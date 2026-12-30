@@ -1,8 +1,8 @@
 # 桌面高保真渲染管线基座就绪度审计与 HPC 数据驱动基础设施思考记录
 
 - **归档日期**：2026-12-24
-- **代码基线**：Luciora `4384e24`（`develop` 分支；[场景 ABI v11](../../native/include/luciora/bridge.h) + [GPU ABI 77](../../rhi/include/luciora/gpu.h)）
-- **锁定依赖**：[dependencies.lock.json](../../dependencies.lock.json)（RadRay `57bef5d24e1b2c5b6826273bc1969c24b1b1e902` · LuisaCompute `97b669231ee571858f73f9ef3f3a74a11d54e7a6`）
+- **代码基线**：Luciora `4384e24`（`develop` 分支；[场景 ABI v11](../../../native/include/luciora/bridge.h) + [GPU ABI 77](../../../rhi/include/luciora/gpu.h)）
+- **锁定依赖**：[dependencies.lock.json](../../../dependencies.lock.json)（RadRay `57bef5d24e1b2c5b6826273bc1969c24b1b1e902` · LuisaCompute `97b669231ee571858f73f9ef3f3a74a11d54e7a6`）
 - **关联记录**：[Pre-M3 基础加固验收](2026-12-23-pre-m3-foundation-hardening-verification.md) · [Pre-M3 经典半透明收官与 `205fa8e` 验收](2026-12-23-managed-translucency-verification.md) · [分层能力解耦、纯原版激进主攻与多模组零信任兼容架构设计记录](2026-12-22-capability-decoupling-and-multimod-compatibility-architecture.md)
 - **文档性质**：连接“Pre-M3 底座收官（`4384e24`）”与下一阶段“面向桌面平台的高质量、高保真、高性能自定义渲染管线”之间的全局工程盘点、源码级就绪度审计与 HPC（高性能计算）数据驱动基础设施规划记录。**归档时尚未实施文中规划的新代码变更，所有新增基建项均作为后续设计输入。**
 
@@ -26,16 +26,16 @@
 
 1. **双动态库解耦与顶层工程统一**：
    - 原生层清晰拆分为零图形 SDK 依赖的场景契约校验库 **`luciora-scene`**（`native/`，场景 ABI v11，支持无显卡环境运行 JUnit + FFM 校验）与双后端渲染运行时 **`luciora-runtime`**（`rhi/`，GPU ABI 77，Windows D3D12/Vulkan 与 Linux Vulkan）。
-   - `rhi/` 已提至仓库根目录（`5175c8f`），由顶层 [CMakeLists.txt](../../CMakeLists.txt)、[CMakePresets.json](../../CMakePresets.json)、[dependencies.lock.json](../../dependencies.lock.json) 及 [tools/dependencies.py](../../tools/dependencies.py) 统一管理，发布包采用 Schema 5 清单自提取。
+   - `rhi/` 已提至仓库根目录（`5175c8f`），由顶层 [CMakeLists.txt](../../../CMakeLists.txt)、[CMakePresets.json](../../../CMakePresets.json)、[dependencies.lock.json](../../../dependencies.lock.json) 及 [tools/dependencies.py](../../../tools/dependencies.py) 统一管理，发布包采用 Schema 5 清单自提取。
    - Java 层严守 `dev.luciora.diagnostics → dev.luciora.bridge → dev.luciora.client` 单向无环依赖，测试与跑图驱动物理隔离于 `src/harness`（`luciora-harness`）。
 2. **正交能力解耦、多模组零信任防线与双轨地形策略**：
    - 废除一维阶梯耦合，确立 12 项正交原子能力位（`LUCIORA_CAP_*`）与 `L1 / L2 / L3` 三级可逆接管契约。
-   - [TerrainContract.java](../../src/client/java/dev/luciora/client/mixin/TerrainContract.java) 通过核心方法字节码与构网扩展核验解禁了**完整版 Fabric API** 环境下的纯原版 `L3`。
-   - **纯原版旗舰轨（L3）**：`SOLID`、`CUTOUT` 与经典 `TRANSLUCENT` 全三层均已进入 [GpuWorldScene.java](../../src/client/java/dev/luciora/client/terrain/GpuWorldScene.java) 常驻分页池（`64 MiB` 顶点页 / `16 MiB` 索引页）；经典半透明按当帧 [WorldPipeline](../../rhi/include/luciora/world/world_pipeline.h) 透明契约同步准入，双后端稳定收敛至 `1.000` 次保序 MDI/批次，并在切换 OIT、线框或 `luciora:passthrough` 时支持同纪元当帧无损回退（`205fa8e`）。`4384e24` 进一步在 `SectionGeometry` 引入渲染线程直连 `entry` 引用，消除了可见集失效重算时的 `IdentityHashMap` 查表热点。
+   - [TerrainContract.java](../../../src/client/java/dev/luciora/client/mixin/TerrainContract.java) 通过核心方法字节码与构网扩展核验解禁了**完整版 Fabric API** 环境下的纯原版 `L3`。
+   - **纯原版旗舰轨（L3）**：`SOLID`、`CUTOUT` 与经典 `TRANSLUCENT` 全三层均已进入 [GpuWorldScene.java](../../../src/client/java/dev/luciora/client/terrain/GpuWorldScene.java) 常驻分页池（`64 MiB` 顶点页 / `16 MiB` 索引页）；经典半透明按当帧 [WorldPipeline](../../../rhi/include/luciora/world/world_pipeline.h) 透明契约同步准入，双后端稳定收敛至 `1.000` 次保序 MDI/批次，并在切换 OIT、线框或 `luciora:passthrough` 时支持同纪元当帧无损回退（`205fa8e`）。`4384e24` 进一步在 `SectionGeometry` 引入渲染线程直连 `entry` 引用，消除了可见集失效重算时的 `IdentityHashMap` 查表热点。
    - **外部地形协同轨（Sodium）**：彻底清退原 15 个 Sodium 构网内部 Mixin 与 `385+ MiB` `TagHeap`，由 `ExternalRhiProvider` 原样直通重放 `VK_INDIRECT` 批次，配合 `R16_UINT` `AtlasMaterialLut` 恢复图集材质映射。
 3. **LuisaCompute 双轨着色器栈与初版 `WorldPipeline` 骨架**：
    - 内置着色器采用 Luisa C++20 DSL → XIR → DXIL / SPIR-V；外部 GLSL 经 `shaderc` + `SpirvPipelineTransformer` 改写后由 Native 反射/转译 DXIL 并序列化为 `.luciora/shader-cache/v8/`（`LPC8` 容器），118 条管线主线程注册耗时稳定在 `11.7–20.8 ms`。
-   - 启动配置已收口至 `config/luciora.json`（[LucioraConfig.java](../../src/client/java/dev/luciora/client/config/LucioraConfig.java)）；RHI 已建立 `luciora:vanilla`（LDR 直通）、`luciora:modern`（`0A` 线性 `RGBA16F + R8 ReactiveMask` 画布，不兼容绘制自动整帧 `0B` LDR 降级）与 `luciora:passthrough` 三条管线入口。
+   - 启动配置已收口至 `config/luciora.json`（[LucioraConfig.java](../../../src/client/java/dev/luciora/client/config/LucioraConfig.java)）；RHI 已建立 `luciora:vanilla`（LDR 直通）、`luciora:modern`（`0A` 线性 `RGBA16F + R8 ReactiveMask` 画布，不兼容绘制自动整帧 `0B` LDR 降级）与 `luciora:passthrough` 三条管线入口。
 
 ### 1.2 实测基线与当前留存微项
 
@@ -63,21 +63,21 @@
 
 ### 2.2 六处具体源码短板定位
 
-1. **Luisa XIR 发射器的单槽位覆盖缺陷与极窄指令子集**（[xir_dxil_emitter.cpp](../../rhi/src/shader/xir_dxil_emitter.cpp) · [xir_spirv_emitter.cpp](../../rhi/src/shader/xir_spirv_emitter.cpp)）：
+1. **Luisa XIR 发射器的单槽位覆盖缺陷与极窄指令子集**（[xir_dxil_emitter.cpp](../../../rhi/src/shader/xir_dxil_emitter.cpp) · [xir_spirv_emitter.cpp](../../../rhi/src/shader/xir_spirv_emitter.cpp)）：
    - **单 Buffer 覆盖**：两个发射器的 `Writer` 均只维护单个标量成员 `Cbuffer{}`、`Raw{}`、`Storage{}`（`xir_dxil_emitter.cpp:27`、`xir_spirv_emitter.cpp:35`）。同一 Shader Stage 一旦声明超过 1 个 Uniform Buffer 或超过 1 个只读 `ByteAddressBuffer`（例如同时读取地形顶点 `Heap` 与 `Materials` 材质表），后声明的资源会直接覆盖前一个（`LoadRawBuffer4` 首参数当前仅在描述符数组 `Pages == true` 时充当数组下标，并非绑定槽位）。
    - **跨 Set 同 Slot 覆盖**：`Textures[b.Slot]` 与 `Samplers[b.Slot]` 仅以 `Slot`（不含 `Set`）作为键（`xir_dxil_emitter.cpp:89, 104`），不同绑定组使用相同槽位号会互相覆盖。
-   - **`R16_UINT` 整数纹理读取类型失配**：虽然声明阶段支持 `UnsignedImage = true`，但 `LoadTex2D` 在 DXIL（`xir_dxil_emitter.cpp:256`）和 SPIR-V（`xir_spirv_emitter.cpp:274`）中硬编码返回 `float4`。此前 `luciora:world_canvas`（[builtin_output_shaders.cpp:78-84](../../rhi/src/shader/builtin_output_shaders.cpp)）仅声明了 `MaterialLut` 而未调用 `LoadTex2D(6u, ...)`，一旦实际读取 `R16_UINT` 查找表即触发双后端字节码校验失败。
+   - **`R16_UINT` 整数纹理读取类型失配**：虽然声明阶段支持 `UnsignedImage = true`，但 `LoadTex2D` 在 DXIL（`xir_dxil_emitter.cpp:256`）和 SPIR-V（`xir_spirv_emitter.cpp:274`）中硬编码返回 `float4`。此前 `luciora:world_canvas`（[builtin_output_shaders.cpp:78-84](../../../rhi/src/shader/builtin_output_shaders.cpp)）仅声明了 `MaterialLut` 而未调用 `LoadTex2D(6u, ...)`，一旦实际读取 `R16_UINT` 查找表即触发双后端字节码校验失败。
    - **缺少 `RWTexture` 与通用 Compute**：不支持 `RWTexture2D`（UAV 图像写入）；Compute 固定硬编码 `[numthreads(64, 1, 1)]`（`xir_dxil_emitter.cpp:32`、`xir_spirv_emitter.cpp:317`），`DispatchIndex` 仅返回 1D 索引，无 `groupshared` 共享内存与组内同步屏障。
-2. **`WorldPipeline` 为无状态 `const` 单例**（[world_pipeline.cpp:118-130](../../rhi/src/world/world_pipeline.cpp)）：
+2. **`WorldPipeline` 为无状态 `const` 单例**（[world_pipeline.cpp:118-130](../../../rhi/src/world/world_pipeline.cpp)）：
    - `WorldPipeline::Find` 返回函数内 `static const` 对象，`SetupGraph(...) const` 为只读方法，`Configure(json)` 仅 `return json == "{}"`，`Renderer` 只持有 `const WorldPipeline*`。管线无法按会话持有 TAA 历史纹理、自动曝光缓冲、Hi-Z 金字塔或上一帧相机状态，也无分辨率变更/销毁清理钩子。
 3. **粗粒度 `RasterPassPlan` 回放与非地形/外部批次 PSO 锁死**：
-   - `TapeCompiler::Compile`（[command_tape.cpp:573-584](../../rhi/src/tape/command_tape.cpp)）仅在 `Domain` 切换时分割 `RasterPassPlan`，`WorldGraph.Emit(first, end)` 只能整块回放顶层命令，无法在“不透明几何结束、半透明开始前”切开 RDG Pass 采样 `SceneDepth` / `HdrSceneColor`；`BeginCanvas`（`command_tape.cpp:660-667`）硬编码 `RGBA16F + R8` 双颜色附件，不支持 G-Buffer 多附件扩展。
-   - `ManagedTerrain::Prepare`（[world_renderer.cpp:493-584](../../rhi/src/world/world_renderer.cpp)）写死查找 `"luciora:packed*"`，尚未绑定 `WorldFrameContext` 中的 `Materials`、`Normal`、`Specular`、`Lut`（这四项目前仅在 `world_pipeline.cpp:47-68` 的 `World.Canvas` 全屏拷贝 Pass 中做句柄冒烟绑定）。
-   - 刚体实例、粒子与外部地形（Sodium `VK_INDIRECT`）全部走 [ImmediateDraw](../../rhi/src/pipeline/immediate_draw.cpp) 绑定原版 GLSL 编译出的 `ImmediatePipeline`（[InstanceShader.java](../../src/client/java/dev/luciora/client/renderpearl/InstanceShader.java) 仅改写 VS 顶点输入，PS 仍为原版 GLSL 并忽略了 192B 实例中的 `material_id` 与 `prev_world_rel_matrix`）；[DrawCapture.java](../../src/client/java/dev/luciora/client/world/DrawCapture.java) 提取的 `luciora_semantic_draw_desc` 仅发往 `luciora-scene` 校验，未进入 `CommandTape`，导致自定义管线无法为实体与外部地形替换原生光照 PSO。
+   - `TapeCompiler::Compile`（[command_tape.cpp:573-584](../../../rhi/src/tape/command_tape.cpp)）仅在 `Domain` 切换时分割 `RasterPassPlan`，`WorldGraph.Emit(first, end)` 只能整块回放顶层命令，无法在“不透明几何结束、半透明开始前”切开 RDG Pass 采样 `SceneDepth` / `HdrSceneColor`；`BeginCanvas`（`command_tape.cpp:660-667`）硬编码 `RGBA16F + R8` 双颜色附件，不支持 G-Buffer 多附件扩展。
+   - `ManagedTerrain::Prepare`（[world_renderer.cpp:493-584](../../../rhi/src/world/world_renderer.cpp)）写死查找 `"luciora:packed*"`，尚未绑定 `WorldFrameContext` 中的 `Materials`、`Normal`、`Specular`、`Lut`（这四项目前仅在 `world_pipeline.cpp:47-68` 的 `World.Canvas` 全屏拷贝 Pass 中做句柄冒烟绑定）。
+   - 刚体实例、粒子与外部地形（Sodium `VK_INDIRECT`）全部走 [ImmediateDraw](../../../rhi/src/pipeline/immediate_draw.cpp) 绑定原版 GLSL 编译出的 `ImmediatePipeline`（[InstanceShader.java](../../../src/client/java/dev/luciora/client/renderpearl/InstanceShader.java) 仅改写 VS 顶点输入，PS 仍为原版 GLSL 并忽略了 192B 实例中的 `material_id` 与 `prev_world_rel_matrix`）；[DrawCapture.java](../../../src/client/java/dev/luciora/client/world/DrawCapture.java) 提取的 `luciora_semantic_draw_desc` 仅发往 `luciora-scene` 校验，未进入 `CommandTape`，导致自定义管线无法为实体与外部地形替换原生光照 PSO。
 4. **360° 常驻几何尚未向阴影视锥开放**：
-   - [GpuWorldScene.java:399-408](../../src/client/java/dev/luciora/client/terrain/GpuWorldScene.java) 每帧仅将**主视图可见区段引用的分页缓冲**放入 `Opcode::Scene` 的 `resources` 表；[VisibleScene](../../rhi/include/luciora/world/visible_scene.h) 仅对外暴露主视锥 `Layers()`；`ManagedTerrain::Cull`（`world_renderer.cpp:313-350`）仅对主视锥及原版洞穴图筛剩的子集做二次裁剪；`DepthTarget`（`world_renderer.cpp:465`）未声明 `TextureUse::Resource`。直接用于太阳阴影会导致视锥外遮挡物漏影。
+   - [GpuWorldScene.java:399-408](../../../src/client/java/dev/luciora/client/terrain/GpuWorldScene.java) 每帧仅将**主视图可见区段引用的分页缓冲**放入 `Opcode::Scene` 的 `resources` 表；[VisibleScene](../../../rhi/include/luciora/world/visible_scene.h) 仅对外暴露主视锥 `Layers()`；`ManagedTerrain::Cull`（`world_renderer.cpp:313-350`）仅对主视锥及原版洞穴图筛剩的子集做二次裁剪；`DepthTarget`（`world_renderer.cpp:465`）未声明 `TextureUse::Resource`。直接用于太阳阴影会导致视锥外遮挡物漏影。
 5. **物理环境与时域相机上下文缺失**：
-   - `luciora_world_view_desc`（[bridge.h:76-87](../../native/include/luciora/bridge.h)）仅包含当前帧相机变换、方块坐标与雾参数，缺少太阳/月亮方向、天体辐射与天空基色、昼夜时间、雨雪湿润度、维度光照属性、相机水下/岩浆介质状态，以及上一帧相机位置、未抖动投影矩阵与当帧亚像素 `jitter` 偏移。
+   - `luciora_world_view_desc`（[bridge.h:76-87](../../../native/include/luciora/bridge.h)）仅包含当前帧相机变换、方块坐标与雾参数，缺少太阳/月亮方向、天体辐射与天空基色、昼夜时间、雨雪湿润度、维度光照属性、相机水下/岩浆介质状态，以及上一帧相机位置、未抖动投影矩阵与当帧亚像素 `jitter` 偏移。
 6. **画布分辨率硬绑定与 SDR 回写截断**：
    - `HdrSceneColor` 尺寸固定等于 Mojang 主目标尺寸，不支持 `RenderSize < DisplaySize` 的动态分辨率/TAAU 超分；`ModernWorldPipeline::SetupGraph`（`world_pipeline.cpp:107`）末尾经 `TransferCanvas` 将线性画布直接编码写回 `RGBA8_UNORM` `mirror`，在 `_worldHdr == false` 时上屏直接读取已被 8-bit `[0, 1]` 截断的 `mirror`，缺少显式 HDR Tone Mapping 接入位。
 
@@ -115,13 +115,13 @@
 ### 4.2 基础数据结构与内存层次（HPC / Cache-Line 视角）：热冷分离与零二次跳转
 
 1. **L3 地形几何入库重编码：告别原版 `160 Bytes/Quad` 与跨区双重随机寻址**：
-   - **现有瓶颈**：[FaceBuckets.java:12-13](../../src/client/java/dev/luciora/client/terrain/FaceBuckets.java) 与 [builtin_terrain_shaders.cpp:25-33](../../rhi/src/shader/builtin_terrain_shaders.cpp) 沿用了原版 `32B 面头 + 128B (4×32B) 烘焙顶点 = 160 Bytes/Quad` 混合字典；VS 每顶点须先读面头取索引，再跨段跳转读烘焙顶点（Shadow/Depth Pass 每顶点跨两段读取 64B，85%+ 带宽被冷字段浪费）。
-   - **重构方向**：利用 L3 架空原版缓冲池的排他自由度，在 [TerrainStaging.java](../../src/client/java/dev/luciora/client/terrain/TerrainStaging.java) 入库期重编码为**定长 Cluster（如 64 或 128 Quads/Cluster，消除区段面数极度不均导致的 GPU Wave 负载倾斜）+ SoA 热冷双流**：
+   - **现有瓶颈**：[FaceBuckets.java:12-13](../../../src/client/java/dev/luciora/client/terrain/FaceBuckets.java) 与 [builtin_terrain_shaders.cpp:25-33](../../../rhi/src/shader/builtin_terrain_shaders.cpp) 沿用了原版 `32B 面头 + 128B (4×32B) 烘焙顶点 = 160 Bytes/Quad` 混合字典；VS 每顶点须先读面头取索引，再跨段跳转读烘焙顶点（Shadow/Depth Pass 每顶点跨两段读取 64B，85%+ 带宽被冷字段浪费）。
+   - **重构方向**：利用 L3 架空原版缓冲池的排他自由度，在 [TerrainStaging.java](../../../src/client/java/dev/luciora/client/terrain/TerrainStaging.java) 入库期重编码为**定长 Cluster（如 64 或 128 Quads/Cluster，消除区段面数极度不均导致的 GPU Wave 负载倾斜）+ SoA 热冷双流**：
      - **几何热流（Geometry Stream，`~16 Bytes/Quad`）**：量化区段内局部坐标、3-bit 朝向/法线编码及 Cutout 紧凑 UV。**CSM 阴影与 Depth Pre-pass 仅线性顺序读取该热流，带宽直降 85%–90%，零二次跳转**；
      - **表面冷流（Shading Stream，`~24–32 Bytes/Quad`）**：完整 UV、染色、`MaterialID` + PBR 标志、四角纯体素 AO 与光照；
      - **面向桌面 Visibility Buffer（VisBuffer）扩展**：定长 Cluster + 稳定 Quad 寻址天然支持 **64-bit VisBuffer（光栅仅写出 `uint2(ClusterID, QuadID)`，着色阶段仅对屏幕可见像素拉取 Shading Stream 解算 PBR 与伴生图集，实现复杂材质零 Overdraw）**。
 2. **刚体实例流重编码：告别 `192 Bytes/Instance` AoS 胖结构体 IA 拉取**：
-   - **现有瓶颈**：`luciora_rigid_instance_desc`（192B AoS，含两个 `float4x4` 及仅剔除使用的 `AABB`）直接作为 IA Vertex Slot 1 步进（[rigid_depth.cpp:52-57](../../rhi/src/world/rigid_depth.cpp)），深度/阴影阶段 75% 缓存行带宽被冷字段稀释，且仍由 CPU 循环逐批提交 `DrawIndexed`。
+   - **现有瓶颈**：`luciora_rigid_instance_desc`（192B AoS，含两个 `float4x4` 及仅剔除使用的 `AABB`）直接作为 IA Vertex Slot 1 步进（[rigid_depth.cpp:52-57](../../../rhi/src/world/rigid_depth.cpp)），深度/阴影阶段 75% 缓存行带宽被冷字段稀释，且仍由 CPU 循环逐批提交 `DrawIndexed`。
    - **重构方向**：仿射矩阵压为 `float3x4`（48B）；废除固定功能 IA 实例步进，拆分为 `BoundsStream`（24B，GPU Culling 读）、`PoseStream`（48B，变换热流）、`MotionStream`（48B，仅运动实例/速度阶段读）与 `ShadingStream` 四条独立 SoA `ByteAddressBuffer`（Programmable Pulling），并统一收拢至 GPU-Driven 间接绘制。
 
 ### 4.3 桌面 GPU 硬件最佳工作模式原语（协同 RadRay 与 Luisa XIR）
@@ -144,7 +144,7 @@
 ### 4.4 HPC 研发观测与快迭代基础设施
 
 1. **内建 AOV / Debug View 诊断输出通道**：在管线基座预留调试视图切换（`MaterialID` 伪彩、世界法线、粗糙度/金属度/F0/孔隙度、纯体素 AO、Motion Vector、`ReactiveMask`、Hi-Z Mip、Cluster 密度/Overdraw 热力图、Tile 光源计数热力图）。
-2. **基于 `yyjson` 的管线参数秒级热重载**：复用 [rhi/cmake/dependencies.cmake:37](../../rhi/cmake/dependencies.cmake) 已链接的 `yyjson`，接通有状态 `WorldPipeline::Configure(json)` 与 `/luciora pipeline reload`，支持曝光、级联阴影切分、风摆、水体吸收、TAA 权重等连续参数免重启实时调优。
+2. **基于 `yyjson` 的管线参数秒级热重载**：复用 [rhi/cmake/dependencies.cmake:37](../../../rhi/cmake/dependencies.cmake) 已链接的 `yyjson`，接通有状态 `WorldPipeline::Configure(json)` 与 `/luciora pipeline reload`，支持曝光、级联阴影切分、风摆、水体吸收、TAA 权重等连续参数免重启实时调优。
 3. **硬件级剖析对齐**：完善 RDG 全量瞬态/持久资源的语义化 `SetDebugName` 与 Pass `PushDebugGroup`，配合 RenderDoc / PIX / Nsight / RGP 定量审查核心 Kernel 的 VGPR 寄存器压力、Occupancy 与 L1/L2 Cache Hit Rate。
 
 ---

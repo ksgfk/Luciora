@@ -12,7 +12,7 @@
 | C2 原版 L3 | 分页保留已上传区段，按增量维护驻留表。GPU 按视锥、面朝向和距离分桶生成计数间接绘制。纯刚体延迟烤顶点，混排时补写。 | 仅进入世界或重载时裁决。调度类受外部钩子影响或地形管线不纯净时保留原版上传。切入不兼容资源包时退出 L3 并触发原版重建。 |
 | C3 双层画布 | 线性 RGBA16F 世界颜色、R8 响应掩码和独立 UI 合成。保留每像素 4 字节的截图接口。 | 0A 仅转接可证明安全的绘制。投影切片精确匹配后才允许重定向。0B 保留私有离屏绘制和末尾特殊混合，世界中段冲突令整帧回到 LDR。 |
 
-[RadRay 57bef5d](https://github.com/ksgfk/RadRay/commit/57bef5d24e1b2c5b6826273bc1969c24b1b1e902) 为 D3D12、Vulkan 和 RDG 增加 `DrawIndexedIndirectCount`，已推送并更新[依赖锁](../../native/radray.lock.json)。[LuisaCompute](../../native/luisa.lock.json) 保持 `97b6692`。
+[RadRay 57bef5d](https://github.com/ksgfk/RadRay/commit/57bef5d24e1b2c5b6826273bc1969c24b1b1e902) 为 D3D12、Vulkan 和 RDG 增加 `DrawIndexedIndirectCount`，已推送并更新[依赖锁](../../../native/radray.lock.json)。[LuisaCompute](../../../native/luisa.lock.json) 保持 `97b6692`。
 
 ## 2. 构建、截图与冲突用例
 
@@ -64,7 +64,7 @@ Windows x86-64，Minecraft 26.4，RTX 4080。下文的 `build/` 路径指采样�
 
 ## 3. Tideworn 配对测量
 
-D3D12 Release，关闭 profiler。按[同一预设](../../tools/benchmarks/tideworn.json)原地使用同一存档，分辨率 1920×1080，视距 32，模拟距离 8，关闭 OIT。每场预热前固定晴天和正午，静止 15 秒后沿同一路线飞行 45 秒。每个组合测量一轮。M1 作为原生绘制对照，M2 启用受管世界路径。L3 表示地形接管级别，仅原版 M2 在这里启用 L3。
+D3D12 Release，关闭 profiler。按[同一预设](../../../tools/benchmarks/tideworn.json)原地使用同一存档，分辨率 1920×1080，视距 32，模拟距离 8，关闭 OIT。每场预热前固定晴天和正午，静止 15 秒后沿同一路线飞行 45 秒。每个组合测量一轮。M1 作为原生绘制对照，M2 启用受管世界路径。L3 表示地形接管级别，仅原版 M2 在这里启用 L3。
 
 | 来源 | 模式 | 118 条管线注册 ms | 峰值 MiB | 静止 FPS | 飞行 FPS | 静止主线程 ms | 飞行主线程 ms | 静止 KiB/帧 | 飞行 KiB/帧 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

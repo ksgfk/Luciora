@@ -6,9 +6,9 @@
 
 ## 比较方法
 
-沿用[分层计时实验](2026-12-22-m2-terrain-isolation.md)的共享索引版，从同一份已编译的 Java 类和着色器出发，仅修改 [ManagedTerrain::Create](../../native/rhi/src/world/world_renderer.cpp) 选择批次的逻辑。四组均为 M2，分别在 SOLID 和 CUTOUT 内处理，不改变层间先后。
+沿用[分层计时实验](2026-12-22-m2-terrain-isolation.md)的共享索引版，从同一份已编译的 Java 类和着色器出发，仅修改 [ManagedTerrain::Create](../../../native/rhi/src/world/world_renderer.cpp) 选择批次的逻辑。四组均为 M2，分别在 SOLID 和 CUTOUT 内处理，不改变层间先后。
 
-本机 Sodium 0.9.4 的 `RenderListProvider.createRenderLists` 按 Region 到相机所在 Region 的曼哈顿距离升序排列。核对了本地字节码和 [SodiumTerrainAdapter](../../src/client/java/dev/luciora/client/terrain/sodium/SodiumTerrainAdapter.java)，透传和场景提取均按正序遍历这两层。每个 Region 依次提供一个几何缓冲和其中可见的区段。以下按每层有数据的连续几何缓冲段计数。这里保留 Sodium 的输入顺序，未对所有区段按相机距离做全局排序。
+本机 Sodium 0.9.4 的 `RenderListProvider.createRenderLists` 按 Region 到相机所在 Region 的曼哈顿距离升序排列。核对了本地字节码和 [SodiumTerrainAdapter](../../../src/client/java/dev/luciora/client/terrain/sodium/SodiumTerrainAdapter.java)，透传和场景提取均按正序遍历这两层。每个 Region 依次提供一个几何缓冲和其中可见的区段。以下按每层有数据的连续几何缓冲段计数。这里保留 Sodium 的输入顺序，未对所有区段按相机距离做全局排序。
 
 | 组 | 代码提交 | RHI 构建 | 分批规则 |
 | --- | --- | --- | --- |
@@ -21,7 +21,7 @@
 
 四组共用 RTX 3060、D3D12、Release、RadRay `d6cef48`、Java 类 `b9a2a479c6ff` 和着色器包 `ed0e798291cc`。保留 SOLID 去 clip、SampleGrad、常驻共享索引和 48 字节实例头。32 MiB 标签页，关闭索引分页、额外深度视图、OIT、图形验证、JFR 和 profiler。开启同一套分层时间戳及 GC 日志。
 
-使用 [Tideworn 预设](../../tools/benchmarks/tideworn.json)，1920 × 1080，视距 32，模拟距离 8。原地挂载同一存档，每场单独 JVM，预热前执行相同的天气、时间、游戏模式和传送命令。连续 15 秒零构网后飞行 45 秒。首组顺序为 A1 → B1 → C1 → C2 → B2 → A2，飞行路线不变。A1 后编译候选并完成截图核验。另为 D 配两场新对照，顺序为 D3 → A3 → A4 → D4。所有性能窗口均与构建和截图错开。
+使用 [Tideworn 预设](../../../tools/benchmarks/tideworn.json)，1920 × 1080，视距 32，模拟距离 8。原地挂载同一存档，每场单独 JVM，预热前执行相同的天气、时间、游戏模式和传送命令。连续 15 秒零构网后飞行 45 秒。首组顺序为 A1 → B1 → C1 → C2 → B2 → A2，飞行路线不变。A1 后编译候选并完成截图核验。另为 D 配两场新对照，顺序为 D3 → A3 → A4 → D4。所有性能窗口均与构建和截图错开。
 
 ## 首轮实验与反序复测
 
@@ -72,7 +72,7 @@
 
 - 三个候选分别通过 Release 构建、`gpu.abi` 和 `gpu.visible_scene`。对三个版本的改动文件执行 clang-format 和使用项目配置的 clang-tidy，未报告需要处理的诊断。
 - 另在本地从四个提交抽取分组代码，用整数代替缓冲句柄，与逐项构造的参考批次比较。每版 1,000 个固定随机序列 × 3 个资源表宽度 × 3 种输入，共 9,000 组。覆盖重复标签页、分界前后、无页和 Vanilla 输入，校验分组、记录数和几何及数据来源。此项为独立逻辑检查，未加入项目的生产代码或正式测试集。
-- 三档均使用 [scene_gate.py](../../tools/scene_gate.py) 对 Sodium 普通场景做定向检查，32 MiB，开启驱动验证。OIT 开关各 9 个视角、每视角 2 个采样点。每对要求平均绝对 RGB 误差小于 3.0。
+- 三档均使用 [scene_gate.py](../../../tools/scene_gate.py) 对 Sodium 普通场景做定向检查，32 MiB，开启驱动验证。OIT 开关各 9 个视角、每视角 2 个采样点。每对要求平均绝对 RGB 误差小于 3.0。
 
 | 后端 | B 对数 | B 最高 MAE | C 对数 | C 最高 MAE | D 对数 | D 最高 MAE |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -83,6 +83,6 @@ D3D12 的 B 首次沿用早先参考图时有 3 对超标，最高 11.422，均�
 
 ## 复核路径
 
-在相同类路径及已锁定的依赖下，按提交分别构建并保留独立的 Release 目录。用 [rhi_audit.py](../../tools/rhi_audit.py) 指向各目录，选择 `--source sodium --page-mib 32 --modes m2-d3d12 --rounds 1`，每场指定独立的名称。使用同一份带 GC 和安全点日志的启动配置。CSV 中 `run` 的字母表示上表策略，数字表示配对轮次。分层 GPU、批数、索引和子绘制按整个窗口完成批次的合计除以 Java 帧数。慢帧统计沿用上次口径，取最慢 1% 后剔除与 JVM 任一 GC 暂停重叠超过 1 ms 的帧，剩余均值记为 `residualMeanMs`。原始 FPS 与 1% Low 不作剔除。
+在相同类路径及已锁定的依赖下，按提交分别构建并保留独立的 Release 目录。用 [rhi_audit.py](../../../tools/rhi_audit.py) 指向各目录，选择 `--source sodium --page-mib 32 --modes m2-d3d12 --rounds 1`，每场指定独立的名称。使用同一份带 GC 和安全点日志的启动配置。CSV 中 `run` 的字母表示上表策略，数字表示配对轮次。分层 GPU、批数、索引和子绘制按整个窗口完成批次的合计除以 Java 帧数。慢帧统计沿用上次口径，取最慢 1% 后剔除与 JVM 任一 GC 暂停重叠超过 1 ms 的帧，剩余均值记为 `residualMeanMs`。原始 FPS 与 1% Low 不作剔除。
 
 实验后切回 `develop` 并重新构建，`gpu.abi` 和 `gpu.visible_scene` 通过。当前运行库构建 ID 与基线相同，逐字节核对仅 COFF 和调试目录时间戳变化。着色器包和 DXC 文件相同。
