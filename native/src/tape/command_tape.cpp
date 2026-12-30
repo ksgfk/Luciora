@@ -308,7 +308,7 @@ bool TapeCompiler::Compile(
         if (header.Op != Opcode::BlitToSurface) _hasOffscreenCommands = true;
         const auto bytes = commands.first(header.Size);
         commands = commands.subspan(header.Size);
-        // Sodium closes staging mappings while recording a pass. These are uploads to
+        // Staging mappings can close while recording a raster pass. These are uploads to
         // newly allocated slices. Emit them after prior work but before the consuming pass.
         if (mark.Opcode && header.Op != Opcode::Draw) return false;
         if (raster && header.Op != Opcode::Domain && header.Op != Opcode::Draw && header.Op != Opcode::WriteBufferBytes &&
@@ -580,8 +580,21 @@ bool TapeCompiler::Compile(
             case Opcode::Domain:
                 if (!raster || !Read(bytes, mark) || mark.Domain > 4 || mark.Reserved0 || mark.Reserved1 ||
                     (mark.Capabilities & ~4095u) || mark.Layer == 4 || mark.Layer > 7 ||
-                    (mark.Semantic >> 16) != 0 || mark.Kind() > SemanticKind::CrumblingOverlay ||
-                    mark.AlphaMode() > 2 || !std::isfinite(mark.AlphaCutoff)) return false;
+                    (mark.Semantic >> 16) != 0 || mark.AlphaMode() > 2 || !std::isfinite(mark.AlphaCutoff)) {
+                    return false;
+                }
+                if (!mark.IsValidKind()) {
+                    if (mark.RawKind() == 3u) {
+                        RADRAY_ERR_LOG(
+                            "Rejected retired ExternalTerrain semantic (raw={}); pure-vanilla terrain ownership is required",
+                            mark.RawKind());
+                    } else {
+                        RADRAY_ERR_LOG("Rejected unsupported Domain semantic kind (raw={})", mark.RawKind());
+                    }
+                    return false;
+                }
+                // Phase 0.2 two-step ABI retirement: clear retired material-LUT capability before forwarding.
+                mark.Capabilities &= ~LUCIORA_CAP_ATLAS_MATERIAL_LUT;
                 if (!tiled && !rasterOps.empty() && !hasViewport) {
                     if (auto* next = raster->ContinueDomain(memory, mark.Domain, mark.Layer != 0)) {
                         raster->Finish(memory, rasterOps);

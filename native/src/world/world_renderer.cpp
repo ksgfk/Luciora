@@ -234,9 +234,12 @@ bool WorldFrameContext::Resolve(luciora_gpu_renderer* owner) {
                image->Desc.MipLevels == Block->Desc.MipLevels;
     };
     if (!companion(Normal, LUCIORA_CAP_COMPANION_NORMAL) || !companion(Specular, LUCIORA_CAP_COMPANION_SPECULAR)) return false;
-    if (!Lut) return !LutWidth && !LutHeight && !(Capabilities & LUCIORA_CAP_ATLAS_MATERIAL_LUT);
-    return (Capabilities & LUCIORA_CAP_ATLAS_MATERIAL_LUT) && valid(Lut) && Lut->Desc.Format == TextureFormat::R16_UINT &&
-           Lut->Desc.Width == LutWidth && Lut->Desc.Height == LutHeight && Lut->Desc.MipLevels == 1;
+    // Phase 0.2 two-step ABI retirement: ignore and zero retired LUT slot cleanly without shifting struct offsets.
+    Lut = nullptr;
+    LutWidth = 0u;
+    LutHeight = 0u;
+    Capabilities &= ~LUCIORA_CAP_ATLAS_MATERIAL_LUT;
+    return true;
 }
 
 const WorldFrameContext& WorldRenderer::Context() const noexcept { return _context; }

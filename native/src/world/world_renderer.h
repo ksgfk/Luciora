@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 
 #include "graph/resource_uploads.h"
 #include "pipeline/luisa_pass.h"
@@ -16,10 +17,13 @@ enum class SemanticKind : uint32_t {
     None = 0,
     Rigid = 1,
     Particle = 2,
-    ExternalTerrain = 3,
+    // Value 3 (ExternalTerrain) is retired in Phase 0.2; ManagedTerrain (=4) and CrumblingOverlay (=5)
+    // keep their binary wire values until Phase 1.1 ABI bump.
     ManagedTerrain = 4,
     CrumblingOverlay = 5
 };
+static_assert(static_cast<uint32_t>(SemanticKind::ManagedTerrain) == 4u &&
+              static_cast<uint32_t>(SemanticKind::CrumblingOverlay) == 5u);
 
 struct WorldDraw {
     uint32_t Opcode, Size, Domain, Layer;
@@ -28,12 +32,19 @@ struct WorldDraw {
     float AlphaCutoff;
     uint32_t Overlay, Reserved0, Reserved1;
 
-    constexpr SemanticKind Kind() const noexcept { return static_cast<SemanticKind>(Semantic & 0xffu); }
+    constexpr uint32_t RawKind() const noexcept { return Semantic & 0xffu; }
+    constexpr bool IsValidKind() const noexcept {
+        const uint32_t kind = RawKind();
+        return kind <= static_cast<uint32_t>(SemanticKind::CrumblingOverlay) && kind != 3u;
+    }
+    constexpr SemanticKind Kind() const noexcept { return static_cast<SemanticKind>(RawKind()); }
     constexpr uint32_t AlphaMode() const noexcept { return (Semantic >> 8) & 0xffu; }
 };
 static_assert(sizeof(WorldDraw) == 64);
 
 struct WorldFrameContext {
+    // Lut, LutWidth, and LutHeight are retired ABI placeholders (Phase 0.2): ignored and zeroed by Resolve()
+    // without shifting the 104B WorldFrameContext / 368B CoreView byte offsets until Phase 1.1.
     luciora_gpu_texture *Block, *Lightmap, *Normal, *Specular, *Lut, *MainDepth;
     luciora_gpu_buffer* Materials;
     uint32_t LutWidth, LutHeight, MaterialCount, Capabilities, Takeover, AtlasSamplerFormat, TerrainFlags, Reserved;
@@ -41,6 +52,9 @@ struct WorldFrameContext {
     bool Resolve(luciora_gpu_renderer* owner);
 };
 static_assert(sizeof(WorldFrameContext) == 104);
+static_assert(offsetof(WorldFrameContext, Lut) == 32 && offsetof(WorldFrameContext, MainDepth) == 40 &&
+              offsetof(WorldFrameContext, Materials) == 48 && offsetof(WorldFrameContext, LutWidth) == 56 &&
+              offsetof(WorldFrameContext, MaterialCount) == 64 && offsetof(WorldFrameContext, AtlasSampling) == 88);
 
 struct TerrainLayerAtlasState {
     luciora_gpu_texture* Atlas{};

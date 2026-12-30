@@ -1512,7 +1512,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
             .FallbackWhite = fallbackWhite};
         if (!AddTitanRigidGBufferPass(graph, frame, opaqueWorldNodes, gbTargets, area, rigidHandled)) return false;
 
-        // Path 3: remaining opaque draws (e.g. Sodium VK_INDIRECT / custom-shader mods) -> sentinel Prelit0AColor,
+        // Path 3: remaining opaque non-VisBuffer / non-rigid vanilla draws -> sentinel Prelit0AColor,
         // then invalidate GBuffer/Velocity on every pixel where a 0A draw won visibility so occluded surfaces never bleed through.
         std::pmr::vector<NodeRef> prelit0ANodes(&scratch);
         radray::Rect prelitVp = area;
@@ -1601,7 +1601,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         .Usage = radray::gpu::TextureViewUsage::Resource};
 
     // Compute: Titan.TileClassify (8x8 WaveActiveBitOr material bitmask).
-    if (!AddLuisaComputePass(
+    if (!AddLuisaComputePassFullWorkgroups(
             graph.Graph,
             "Titan.TileClassify",
             BindLuisaArgs(

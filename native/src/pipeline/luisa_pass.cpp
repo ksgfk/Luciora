@@ -86,6 +86,56 @@ uint32_t CeilDiv(uint32_t total, uint32_t block) noexcept {
     return (total - 1u) / block + 1u;
 }
 
+bool AddLuisaComputePassImpl(
+    radray::RDGBuilder& graph,
+    std::string_view name,
+    LuisaBoundArgs args,
+    uint32_t threadsX,
+    uint32_t threadsY,
+    uint32_t threadsZ,
+    uint32_t kernelId,
+    bool fullWorkgroups) {
+    if (!args.Program || args.Program->Artifact().Kind != compiler::LuisaArtifactKind::Compute) return false;
+    const auto block = args.Program->Artifact().BlockSize;
+    LuisaComputeDispatchPlan plan{};
+    if (!PlanLuisaComputeDispatch(block, threadsX, threadsY, threadsZ, fullWorkgroups, plan)) {
+        RADRAY_ERR_LOG(
+            "Invalid Luisa compute dispatch '{}' (threads={}x{}x{}, block={}x{}x{}, fullWorkgroups={}, maxGroups={})",
+            name, threadsX, threadsY, threadsZ, block[0], block[1], block[2], fullWorkgroups,
+            kMaxLuisaComputeGroupsPerDim);
+        return false;
+    }
+    auto* pso = args.Program->Compute();
+    if (!pso) return false;
+
+    const auto globals = AllocateLuisaGlobalBuffer(graph, *args.Program, 1u);
+    struct PassData {
+        LuisaBoundArgs Args;
+        LuisaGlobalAllocation Globals;
+        radray::gpu::ComputePipelineState* Pso{nullptr};
+        std::array<uint32_t, 3> Groups{};
+        std::array<uint32_t, 4> Push{};
+        LuisaPreparedBinding Prepared{};
+    };
+    graph.AddComputePass(
+        name,
+        PassData{std::move(args), globals, pso, plan.Groups, {plan.PushSize[0], plan.PushSize[1], plan.PushSize[2], kernelId}, {}},
+        +[](radray::RDGComputePassBuilder& builder, PassData& data) {
+            DeclareLuisaComputeResources(builder, data.Args, data.Globals);
+        },
+        +[](const PassData& data, radray::RDGComputePassContext& ctx) noexcept {
+            auto& encoder = ctx.GetEncoder();
+            encoder.BindComputePipelineState(data.Pso);
+            if (!BindPreparedLuisa(encoder, data.Prepared)) return false;
+            encoder.Dispatch(data.Groups[0], data.Groups[1], data.Groups[2]);
+            return encoder.IsValid();
+        },
+        +[](PassData& data, radray::RDGPrepareContext& ctx) noexcept {
+            return PrepareLuisaBinding(ctx, data.Args, data.Globals, 0u, data.Prepared, data.Push);
+        });
+    return true;
+}
+
 }  // namespace
 
 LuisaGlobalAllocation AllocateLuisaGlobalBuffer(
@@ -574,6 +624,40 @@ bool AddLuisaFullscreenPass(
     return true;
 }
 
+bool PlanLuisaComputeDispatch(
+    std::array<uint32_t, 3> blockSize,
+    uint32_t threadsX,
+    uint32_t threadsY,
+    uint32_t threadsZ,
+    bool fullWorkgroups,
+    LuisaComputeDispatchPlan& out) noexcept {
+    out = {};
+    if (threadsX == 0u || threadsY == 0u || threadsZ == 0u) return false;
+    if (blockSize[0] == 0u || blockSize[1] == 0u || blockSize[2] == 0u) return false;
+    const std::array<uint32_t, 3> groups{
+        CeilDiv(threadsX, blockSize[0]),
+        CeilDiv(threadsY, blockSize[1]),
+        CeilDiv(threadsZ, blockSize[2])};
+    if (groups[0] == 0u || groups[1] == 0u || groups[2] == 0u ||
+        groups[0] > kMaxLuisaComputeGroupsPerDim ||
+        groups[1] > kMaxLuisaComputeGroupsPerDim ||
+        groups[2] > kMaxLuisaComputeGroupsPerDim) {
+        return false;
+    }
+
+    std::array<uint32_t, 3> push{threadsX, threadsY, threadsZ};
+    if (fullWorkgroups) {
+        for (size_t i = 0; i < 3; ++i) {
+            const uint64_t full = uint64_t{groups[i]} * blockSize[i];
+            if (full > UINT32_MAX) return false;
+            push[i] = static_cast<uint32_t>(full);
+        }
+    }
+    out.Groups = groups;
+    out.PushSize = push;
+    return true;
+}
+
 bool AddLuisaComputePass(
     radray::RDGBuilder& graph,
     std::string_view name,
@@ -582,43 +666,20 @@ bool AddLuisaComputePass(
     uint32_t threadsY,
     uint32_t threadsZ,
     uint32_t kernelId) {
-    if (!args.Program || args.Program->Artifact().Kind != compiler::LuisaArtifactKind::Compute) return false;
-    if (threadsX == 0u || threadsY == 0u || threadsZ == 0u) return false;
-    auto* pso = args.Program->Compute();
-    if (!pso) return false;
-    const auto block = args.Program->Artifact().BlockSize;
-    const std::array<uint32_t, 3> groups{
-        CeilDiv(threadsX, block[0]),
-        CeilDiv(threadsY, block[1]),
-        CeilDiv(threadsZ, block[2])};
-    if (groups[0] == 0u || groups[1] == 0u || groups[2] == 0u) return false;
+    return AddLuisaComputePassImpl(
+        graph, name, std::move(args), threadsX, threadsY, threadsZ, kernelId, false);
+}
 
-    const auto globals = AllocateLuisaGlobalBuffer(graph, *args.Program, 1u);
-    struct PassData {
-        LuisaBoundArgs Args;
-        LuisaGlobalAllocation Globals;
-        radray::gpu::ComputePipelineState* Pso{nullptr};
-        std::array<uint32_t, 3> Groups{};
-        std::array<uint32_t, 4> Push{};
-        LuisaPreparedBinding Prepared{};
-    };
-    graph.AddComputePass(
-        name,
-        PassData{std::move(args), globals, pso, groups, {threadsX, threadsY, threadsZ, kernelId}, {}},
-        +[](radray::RDGComputePassBuilder& builder, PassData& data) {
-            DeclareLuisaComputeResources(builder, data.Args, data.Globals);
-        },
-        +[](const PassData& data, radray::RDGComputePassContext& ctx) noexcept {
-            auto& encoder = ctx.GetEncoder();
-            encoder.BindComputePipelineState(data.Pso);
-            if (!BindPreparedLuisa(encoder, data.Prepared)) return false;
-            encoder.Dispatch(data.Groups[0], data.Groups[1], data.Groups[2]);
-            return encoder.IsValid();
-        },
-        +[](PassData& data, radray::RDGPrepareContext& ctx) noexcept {
-            return PrepareLuisaBinding(ctx, data.Args, data.Globals, 0u, data.Prepared, data.Push);
-        });
-    return true;
+bool AddLuisaComputePassFullWorkgroups(
+    radray::RDGBuilder& graph,
+    std::string_view name,
+    LuisaBoundArgs args,
+    uint32_t logicalThreadsX,
+    uint32_t logicalThreadsY,
+    uint32_t logicalThreadsZ,
+    uint32_t kernelId) {
+    return AddLuisaComputePassImpl(
+        graph, name, std::move(args), logicalThreadsX, logicalThreadsY, logicalThreadsZ, kernelId, true);
 }
 
 }  // namespace luciora

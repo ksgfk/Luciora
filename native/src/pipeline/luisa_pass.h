@@ -271,6 +271,24 @@ void DeclareLuisaComputeResources(
     const LuisaTarget* depth = nullptr,
     std::array<uint32_t, 4> pushConstants = {0u, 0u, 0u, 0u});
 
+inline constexpr uint32_t kMaxLuisaComputeGroupsPerDim = 65535u;
+
+struct LuisaComputeDispatchPlan {
+    std::array<uint32_t, 3> Groups{};
+    std::array<uint32_t, 3> PushSize{};
+};
+
+// Computes validated compute dispatch workgroup counts (each in [1, kMaxLuisaComputeGroupsPerDim])
+// and push-constant dispatch_size words. When fullWorkgroups is true, PushSize[i] = Groups[i] * blockSize[i]
+// and is checked against uint32_t overflow.
+[[nodiscard]] bool PlanLuisaComputeDispatch(
+    std::array<uint32_t, 3> blockSize,
+    uint32_t threadsX,
+    uint32_t threadsY,
+    uint32_t threadsZ,
+    bool fullWorkgroups,
+    LuisaComputeDispatchPlan& out) noexcept;
+
 [[nodiscard]] bool AddLuisaComputePass(
     radray::RDGBuilder& graph,
     std::string_view name,
@@ -278,6 +296,20 @@ void DeclareLuisaComputeResources(
     uint32_t threadsX,
     uint32_t threadsY = 1u,
     uint32_t threadsZ = 1u,
+    uint32_t kernelId = 0u);
+
+// Dispatches enough workgroups to cover (logicalThreadsX, logicalThreadsY, logicalThreadsZ)
+// while passing full workgroup thread counts (groups * blockSize) as Luisa's push-constant
+// dispatch_size so edge-workgroup threads never early-return before Shared init, sync_block(),
+// warp reductions, or writeback. Shaders MUST pass true logical dimensions via value parameters
+// and guard texture/buffer accesses against those logical bounds.
+[[nodiscard]] bool AddLuisaComputePassFullWorkgroups(
+    radray::RDGBuilder& graph,
+    std::string_view name,
+    LuisaBoundArgs args,
+    uint32_t logicalThreadsX,
+    uint32_t logicalThreadsY = 1u,
+    uint32_t logicalThreadsZ = 1u,
     uint32_t kernelId = 0u);
 
 }  // namespace luciora

@@ -198,6 +198,8 @@ bool CompileLuminanceHistogram(const compiler::LuisaTargetConfig& target, compil
     Kernel2D kernel = [](const Var<TitanHistogramParams>& params,
                          ImageVar<float> hdrColor,
                          BufferVar<uint32_t> histogram) {
+        // Requires AddLuisaComputePassFullWorkgroups so all 256 lanes in edge workgroups
+        // run localBins zero-init, sync_block(), and global flush while only in-bounds pixels read hdrColor.
         set_block_size(16u, 16u, 1u);
         Shared<uint32_t> localBins{256u};
         $uint localIdx = thread_id().y * 16u + thread_id().x;
@@ -211,7 +213,7 @@ bool CompileLuminanceHistogram(const compiler::LuisaTargetConfig& target, compil
             $uint bin = 0u;
             $if(lum > 1e-5f) {
                 $float t = saturate((log2(lum) - params.MinLogLum) * params.InvLogLumRange);
-                bin = cast<uint32_t>(t * 254.f + 1.f);
+                bin = luisa::compute::min(cast<uint32_t>(t * 254.f + 1.f), 255u);
             };
             // Subtle center-weighted metering (1x border, 2x center).
             $float2 uv = (make_float2(px) + 0.5f) / make_float2(cast<float>(luisa::compute::max(params.Width, 1u)),

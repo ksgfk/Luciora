@@ -257,7 +257,7 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                     result = sky;
                 }
                 $else {
-                    // BIT_PRELIT_0A: keep external/Sodium pre-lit radiance intact, apply 3D aerial perspective.
+                    // BIT_PRELIT_0A: keep forward pre-lit radiance intact, apply 3D aerial perspective.
                     $float4 viewPos = invProj * make_float4(ndcX, ndcY, depth, 1.f);
                     $float distM = length(viewPos.xyz() / luisa::compute::max(abs(viewPos.w), 1e-6f));
                     $float zNorm = saturate(sqrt(saturate(distM / luisa::compute::max(params.AerialMaxDistM, 1.f))));

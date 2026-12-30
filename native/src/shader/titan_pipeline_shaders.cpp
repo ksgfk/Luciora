@@ -820,6 +820,9 @@ bool CompileTitanTileClassify(const compiler::LuisaTargetConfig& target, compile
                                 ImageVar<uint32_t> gbufferC,
                                 ImageVar<float> mainDepth,
                                 ImageVar<uint32_t> tileMask) {
+        // Requires AddLuisaComputePassFullWorkgroups so all 64 lanes in partial edge tiles
+        // run groupMask init, wave reduction, sync_block(), and tileMask writeback while only
+        // in-bounds pixels read GBufferC and MainDepth.
         set_block_size(8u, 8u, 1u);
         Shared<uint32_t> groupMask{1u};
         $uint localIdx = thread_id().y * 8u + thread_id().x;
@@ -848,7 +851,9 @@ bool CompileTitanTileClassify(const compiler::LuisaTargetConfig& target, compile
         if (useWave) {
             $uint waveBits = warp_active_bit_or(bits);
             $if(warp_is_first_active_lane()) {
-                groupMask.atomic(0u).fetch_or(waveBits);
+                $if(waveBits != 0u) {
+                    groupMask.atomic(0u).fetch_or(waveBits);
+                };
             };
         } else {
             $if(bits != 0u) {

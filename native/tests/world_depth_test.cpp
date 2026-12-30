@@ -20,6 +20,7 @@
 #include "shader/titan_cull_shaders.h"
 #include "shader/titan_lighting_shaders.h"
 #include "shader/titan_pipeline_shaders.h"
+#include "shader/titan_post_shaders.h"
 #include "shader/titan_shadow_shaders.h"
 #include "tape/command_tape.h"
 #include "world/titan_ao.h"
@@ -6471,7 +6472,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                         .Range = {.BaseArrayLayer = 0u, .ArrayLayerCount = 1u, .BaseMipLevel = 0u, .MipLevelCount = 1u, .Aspects = radray::gpu::TextureAspect::Depth},
                         .Usage = radray::gpu::TextureViewUsage::Resource};
                     const shaders::TitanTileClassifyParams tp{kS8W, kS8H, {0u, 0u}};
-                    if (!AddLuisaComputePass(
+                    if (!AddLuisaComputePassFullWorkgroups(
                             graph, "Suite8.TileClassify",
                             BindLuisaArgs(tileProg, tp,
                                           LuisaTextureInput{.Texture = gbufferC},
@@ -11108,7 +11109,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                         .Range = {.BaseArrayLayer = 0u, .ArrayLayerCount = 1u, .BaseMipLevel = 0u, .MipLevelCount = 1u, .Aspects = radray::gpu::TextureAspect::Depth},
                         .Usage = radray::gpu::TextureViewUsage::Resource};
                     const shaders::TitanTileClassifyParams tp{kS9W, kS9H, {0u, 0u}};
-                    if (!AddLuisaComputePass(
+                    if (!AddLuisaComputePassFullWorkgroups(
                             graph, "Suite9.TileClassify",
                             BindLuisaArgs(tileProg, tp,
                                           LuisaTextureInput{.Texture = gbufferC},
@@ -15637,7 +15638,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                                 .Dim = TextureDimension::Dim2D,
                                 .Range = {.BaseArrayLayer = 0u, .ArrayLayerCount = 1u, .BaseMipLevel = 0u, .MipLevelCount = 1u, .Aspects = radray::gpu::TextureAspect::Depth},
                                 .Usage = radray::gpu::TextureViewUsage::Resource};
-                            if (!AddLuisaComputePass(
+                            if (!AddLuisaComputePassFullWorkgroups(
                                     graph, "Suite11.ContactTile",
                                     BindLuisaArgs(tileProg, shaders::TitanTileClassifyParams{kWidth, kHeight, {0u, 0u}},
                                                   LuisaTextureInput{.Texture = gbC},
@@ -20256,6 +20257,765 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 std::printf("world_depth_test: %s Suite13 CP-04 Titan.CrumblingOverlay PASS\n", backendName);
             }
         }
+    }
+
+    // Suite 14 (P0-01): FullWorkgroups cooperative dispatch GPU readback (1x1, 7x7, 17x17, 1279x719, 1920x1080)
+    // for Titan.LumHistogram (16x16) and Titan.TileClassify (8x8), plus P0-08 step 1 binary retirement checks.
+    {
+        auto& device = h->DeviceCtx->GetDevice();
+        const auto caps = QueryDeviceCaps(device);
+        const uint64_t pitchAlign = std::lcm(uint64_t(4u), std::max<uint64_t>(4u, caps.TextureDataPitchAlignment));
+
+        auto makeReadbackBuf = [&](uint64_t bytes) {
+            return device
+                .CreateBuffer({.Size = bytes,
+                               .Memory = radray::gpu::MemoryType::HostReadBack,
+                               .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                .Release();
+        };
+
+        auto uploadSolidHalf4 = [](radray::RDGBuilder& graph, radray::RDGTextureHandle tex,
+                                   uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                   std::array<uint16_t, 4> px) {
+            const uint64_t bytes = uint64_t(w) * h * sizeof(px);
+            graph.UploadTexture(
+                tex,
+                {0u, 0u, x, y, w, h},
+                radray::RDGTextureUploadSource::Generated(
+                    bytes, px,
+                    +[](const std::array<uint16_t, 4>& val, radray::RDGUploadWriteContext& ctx) noexcept {
+                        if (ctx.Bytes.size() % sizeof(val) != 0u) return false;
+                        const size_t n = ctx.Bytes.size() / sizeof(val);
+                        for (size_t i = 0u; i < n; ++i) {
+                            std::memcpy(ctx.Bytes.data() + i * sizeof(val), val.data(), sizeof(val));
+                        }
+                        return true;
+                    }));
+        };
+
+        auto uploadSolidFloat1 = [](radray::RDGBuilder& graph, radray::RDGTextureHandle tex,
+                                    uint32_t x, uint32_t y, uint32_t w, uint32_t h, float val) {
+            const uint64_t bytes = uint64_t(w) * h * sizeof(float);
+            graph.UploadTexture(
+                tex,
+                {0u, 0u, x, y, w, h},
+                radray::RDGTextureUploadSource::Generated(
+                    bytes, val,
+                    +[](const float& v, radray::RDGUploadWriteContext& ctx) noexcept {
+                        if (ctx.Bytes.size() % sizeof(float) != 0u) return false;
+                        const size_t n = ctx.Bytes.size() / sizeof(float);
+                        for (size_t i = 0u; i < n; ++i) {
+                            std::memcpy(ctx.Bytes.data() + i * sizeof(float), &v, sizeof(float));
+                        }
+                        return true;
+                    }));
+        };
+
+        // 14A: Non-divisible & 1080p GPU readback for Titan.LumHistogram (16x16) and Titan.TileClassify (8x8).
+        constexpr std::array<std::pair<uint32_t, uint32_t>, 5> kResolutions{{
+            {1u, 1u},
+            {7u, 7u},
+            {17u, 17u},
+            {1279u, 719u},
+            {1920u, 1080u},
+        }};
+
+        struct TileWriteRect {
+            uint32_t X{}, Y{}, W{}, H{};
+            std::array<uint16_t, 4> Gc{};
+            float Depth{};
+        };
+
+        const auto makeGc = [](uint32_t surfFlags, uint16_t emissiveHalf) noexcept -> std::array<uint16_t, 4> {
+            return {0u, static_cast<uint16_t>((surfFlags & 0xFu) << 4u), 0u, emissiveHalf};
+        };
+
+        const auto classifyCpuPixel = [](const std::array<uint16_t, 4>& gc, float depth) noexcept -> uint32_t {
+            const uint32_t flags = (static_cast<uint32_t>(gc[1]) >> 4u) & 0xFu;
+            if ((flags & shaders::kTitanSurfaceValid) == 0u) {
+                return depth <= 0.0f ? shaders::kTitanTileSky : shaders::kTitanTilePrelit0A;
+            }
+            uint32_t bits = shaders::kTitanTileStandardPbr;
+            if ((flags & shaders::kTitanSurfaceMetallic) != 0u) bits |= shaders::kTitanTileMetallic;
+            if ((flags & (shaders::kTitanSurfaceSubsurface | shaders::kTitanSurfaceFoliage)) != 0u) {
+                bits |= shaders::kTitanTileFoliageSss;
+            }
+            if (gc[3] != 0u) bits |= shaders::kTitanTileEmissive;
+            return bits;
+        };
+
+        for (const auto& [testW, testH] : kResolutions) {
+            // --- Part 1: Titan.LumHistogram (16x16) ---
+            // Interior full 16x16 blocks get lum=16.0 (bin 153 >= 128); partial edge strips get lum=1024.0 (bin 229 >= 128).
+            // Any edge-workgroup thread early-returning before Shared init / sync_block / flush drops bin 229 or corrupts zero bins.
+            const uint32_t fullW = (testW / 16u) * 16u;
+            const uint32_t fullH = (testH / 16u) * 16u;
+            const uint32_t tileW = (testW + 7u) / 8u;
+            const uint32_t tileH = (testH + 7u) / 8u;
+            const uint32_t tileRowBytes = tileW * sizeof(uint32_t);
+            const uint32_t tilePitch = static_cast<uint32_t>((tileRowBytes + pitchAlign - 1u) / pitchAlign * pitchAlign);
+            const uint64_t tileReadbackBytes = uint64_t(tilePitch) * tileH;
+
+            auto rbHist = makeReadbackBuf(256u * sizeof(uint32_t));
+            auto rbTiles = makeReadbackBuf(tileReadbackBytes);
+            CHECK(rbHist != nullptr && rbTiles != nullptr);
+
+            std::vector<TileWriteRect> tileWrites;
+            std::vector<uint32_t> expectedTileMasks(size_t(tileW) * tileH, shaders::kTitanTileSky);
+            const auto addTileRect = [&](uint32_t x, uint32_t y, uint32_t w, uint32_t hRect,
+                                         std::array<uint16_t, 4> gc, float depth, bool replaceTileMask) {
+                tileWrites.push_back({x, y, w, hRect, gc, depth});
+                const uint32_t bits = classifyCpuPixel(gc, depth);
+                const uint32_t tx0 = x / 8u;
+                const uint32_t ty0 = y / 8u;
+                const uint32_t tx1 = (x + w - 1u) / 8u;
+                const uint32_t ty1 = (y + hRect - 1u) / 8u;
+                for (uint32_t ty = ty0; ty <= ty1; ++ty) {
+                    for (uint32_t tx = tx0; tx <= tx1; ++tx) {
+                        auto& slot = expectedTileMasks[size_t(ty) * tileW + tx];
+                        slot = replaceTileMask ? bits : (slot | bits);
+                    }
+                }
+            };
+
+            const auto gcSolid = makeGc(shaders::kTitanSurfaceValid, 0u);
+            const auto gcMetal = makeGc(shaders::kTitanSurfaceValid | shaders::kTitanSurfaceMetallic, 0u);
+            const auto gcFoliage = makeGc(shaders::kTitanSurfaceValid | shaders::kTitanSurfaceFoliage, 0u);
+            const auto gcEmissive = makeGc(shaders::kTitanSurfaceValid, 0x3C00u);
+            const auto gcAllPbr = makeGc(
+                shaders::kTitanSurfaceValid | shaders::kTitanSurfaceMetallic | shaders::kTitanSurfaceFoliage,
+                0x3C00u);
+            const auto gcPrelit = makeGc(0u, 0u);
+
+            if (testW == 1u && testH == 1u) {
+                // Single pixel in 8x8 partial tile: NO Sky bit allowed from the 63 out-of-bounds lanes.
+                addTileRect(0u, 0u, 1u, 1u, gcAllPbr, 0.5f, true);
+            } else if (testW == 7u && testH == 7u) {
+                // 7x7 partial tile spans both wave 0 (rows 0..3) and wave 1 (rows 4..6); combine all 6 bits.
+                addTileRect(0u, 0u, 1u, 1u, gcMetal, 0.5f, false);
+                addTileRect(6u, 3u, 1u, 1u, gcFoliage, 0.5f, false);
+                addTileRect(0u, 4u, 1u, 1u, gcPrelit, 0.5f, false);
+                addTileRect(6u, 6u, 1u, 1u, gcEmissive, 0.5f, false);
+            } else {
+                // Interior full tile (0,0): fill entire 8x8 tile (NO Sky) + wave-1 last lane (7,7) metal+emissive.
+                addTileRect(0u, 0u, 8u, 8u, gcSolid, 0.5f, true);
+                addTileRect(7u, 7u, 1u, 1u,
+                            makeGc(shaders::kTitanSurfaceValid | shaders::kTitanSurfaceMetallic, 0x3C00u),
+                            0.5f, false);
+                // Interior full tile (1,1): keep Sky + Prelit0A + Foliage in wave-1 rows.
+                addTileRect(15u, 12u, 1u, 1u, gcPrelit, 0.25f, false);
+                addTileRect(9u, 15u, 1u, 1u, gcFoliage, 0.5f, false);
+                // Right-edge tile (tileW-1, 0): keep Sky at (rx0, 0) + Prelit0A + wave-1 Metallic & Emissive at x=W-1.
+                addTileRect(testW - 1u, 1u, 1u, 1u, gcPrelit, 0.25f, false);
+                addTileRect(testW - 1u, 4u, 1u, 1u, gcMetal, 0.5f, false);
+                addTileRect(testW - 1u, 7u, 1u, 1u, gcEmissive, 0.5f, false);
+                // Bottom-edge tile (0, tileH-1): fill ALL in-bounds pixels (NO Sky) + Metallic at bottom-rightmost lane.
+                const uint32_t by0 = (tileH - 1u) * 8u;
+                const uint32_t bh = testH - by0;
+                addTileRect(0u, by0, 8u, bh, gcFoliage, 0.5f, true);
+                addTileRect(7u, testH - 1u, 1u, 1u, gcMetal, 0.5f, false);
+                // Bottom-right corner tile (tileW-1, tileH-1): fill ALL in-bounds pixels (NO Sky).
+                const uint32_t rx0 = (tileW - 1u) * 8u;
+                const uint32_t rw = testW - rx0;
+                addTileRect(rx0, by0, rw, bh, gcEmissive, 0.5f, true);
+                if (rw > 1u || bh > 1u) {
+                    addTileRect(testW - 1u, testH - 1u, 1u, 1u, gcAllPbr, 0.5f, false);
+                    addTileRect(rx0, by0, 1u, 1u, gcPrelit, 0.25f, false);
+                } else {
+                    addTileRect(rx0, by0, 1u, 1u,
+                                makeGc(shaders::kTitanSurfaceValid | shaders::kTitanSurfaceMetallic, 0x3C00u),
+                                0.5f, true);
+                }
+            }
+
+            struct CoopHookState {
+                TestHarness* Harness{};
+                uint32_t W{}, H{}, FullW{}, FullH{}, TileW{}, TileH{};
+                std::span<const TileWriteRect> TileWrites;
+                radray::gpu::Buffer* RbHist{};
+                radray::gpu::Buffer* RbTiles{};
+                decltype(uploadSolidHalf4) UploadHalf4;
+                decltype(uploadSolidFloat1) UploadFloat1;
+            } hookState{
+                h.get(), testW, testH, fullW, fullH, tileW, tileH,
+                tileWrites, rbHist.get(), rbTiles.get(), uploadSolidHalf4, uploadSolidFloat1};
+
+            TestFramePipeline::RunParams runParams{};
+            runParams.HookData = &hookState;
+            runParams.SetupHook = +[](void* ud, radray::RDGBuilder& graph, radray::FrameSlot&) -> bool {
+                auto* st = static_cast<CoopHookState*>(ud);
+                auto& luisa = st->Harness->Pipeline->Luisa();
+                using radray::gpu::BufferUse;
+                using radray::gpu::TextureDimension;
+                using radray::gpu::TextureFormat;
+                using radray::gpu::TextureUse;
+
+                auto histProg = luisa.Acquire(shaders::TitanLuminanceHistogramShaderDesc());
+                auto tileProg = luisa.Acquire(shaders::TitanTileClassifyShaderDesc());
+                if (!histProg || !tileProg) return false;
+
+                // Reject zero dimensions cleanly in AddLuisaComputePassFullWorkgroups.
+                const auto hdrColor = graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                           .Width = st->W,
+                                                           .Height = st->H,
+                                                           .DepthOrArraySize = 1u,
+                                                           .MipLevels = 1u,
+                                                           .SampleCount = 1u,
+                                                           .Format = TextureFormat::RGBA16_FLOAT,
+                                                           .Usage = TextureUse::RenderTarget | TextureUse::Resource | TextureUse::CopyDestination});
+                const auto histogram = graph.CreateBuffer({.Size = 256u * sizeof(uint32_t),
+                                                           .Usage = BufferUse::Resource | BufferUse::UnorderedAccess |
+                                                                    BufferUse::CopyDestination | BufferUse::CopySource});
+                graph.UploadBuffer(
+                    histogram,
+                    0u,
+                    radray::RDGUploadSource::Generated(
+                        256u * sizeof(uint32_t),
+                        uint8_t{0},
+                        +[](const uint8_t&, radray::RDGUploadWriteContext& ctx) noexcept {
+                            std::fill(ctx.Bytes.begin(), ctx.Bytes.end(), radray::byte{0});
+                            return true;
+                        }));
+
+                if (st->FullW == 0u || st->FullH == 0u) {
+                    graph.AddClearColor(hdrColor, radray::gpu::ColorClearValue{{1024.0f, 1024.0f, 1024.0f, 1.0f}},
+                                        radray::RDGAttachmentSlice{0u, 0u, 1u});
+                } else {
+                    graph.AddClearColor(hdrColor, radray::gpu::ColorClearValue{{16.0f, 16.0f, 16.0f, 1.0f}},
+                                        radray::RDGAttachmentSlice{0u, 0u, 1u});
+                    // IEEE-754 binary16: 1024.0f = 0x6400, 1.0f = 0x3C00.
+                    const std::array<uint16_t, 4> kEdgePx{0x6400u, 0x6400u, 0x6400u, 0x3C00u};
+                    if (st->W > st->FullW) {
+                        st->UploadHalf4(graph, hdrColor, st->FullW, 0u, st->W - st->FullW, st->FullH, kEdgePx);
+                    }
+                    if (st->H > st->FullH) {
+                        st->UploadHalf4(graph, hdrColor, 0u, st->FullH, st->W, st->H - st->FullH, kEdgePx);
+                    }
+                }
+
+                const shaders::TitanHistogramParams histParams{st->W, st->H, -8.0f, 1.0f / 20.0f};
+                if (AddLuisaComputePassFullWorkgroups(
+                        graph, "Suite14.ZeroReject",
+                        BindLuisaArgs(histProg, histParams,
+                                      LuisaTextureInput{.Texture = hdrColor},
+                                      LuisaBufferInput{.Buffer = histogram}),
+                        0u, st->H, 1u)) {
+                    return false;
+                }
+                if (!AddLuisaComputePassFullWorkgroups(
+                        graph, "Suite14.LumHistogram",
+                        BindLuisaArgs(histProg, histParams,
+                                      LuisaTextureInput{.Texture = hdrColor},
+                                      LuisaBufferInput{.Buffer = histogram}),
+                        st->W, st->H, 1u)) {
+                    return false;
+                }
+
+                const auto gbufferC = graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                           .Width = st->W,
+                                                           .Height = st->H,
+                                                           .DepthOrArraySize = 1u,
+                                                           .MipLevels = 1u,
+                                                           .SampleCount = 1u,
+                                                           .Format = TextureFormat::RGBA16_UINT,
+                                                           .Usage = TextureUse::RenderTarget | TextureUse::Resource | TextureUse::CopyDestination});
+                const auto mainDepth = graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                            .Width = st->W,
+                                                            .Height = st->H,
+                                                            .DepthOrArraySize = 1u,
+                                                            .MipLevels = 1u,
+                                                            .SampleCount = 1u,
+                                                            .Format = TextureFormat::R32_FLOAT,
+                                                            .Usage = TextureUse::RenderTarget | TextureUse::Resource | TextureUse::CopyDestination});
+                const auto tileMask = graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                           .Width = st->TileW,
+                                                           .Height = st->TileH,
+                                                           .DepthOrArraySize = 1u,
+                                                           .MipLevels = 1u,
+                                                           .SampleCount = 1u,
+                                                           .Format = TextureFormat::R32_UINT,
+                                                           .Usage = TextureUse::Resource | TextureUse::UnorderedAccess | TextureUse::CopySource});
+                graph.AddClearColor(gbufferC, {}, radray::RDGAttachmentSlice{0u, 0u, 1u});
+                graph.AddClearColor(mainDepth, {}, radray::RDGAttachmentSlice{0u, 0u, 1u});
+                for (const auto& w : st->TileWrites) {
+                    st->UploadHalf4(graph, gbufferC, w.X, w.Y, w.W, w.H, w.Gc);
+                    st->UploadFloat1(graph, mainDepth, w.X, w.Y, w.W, w.H, w.Depth);
+                }
+
+                const shaders::TitanTileClassifyParams tileParams{st->W, st->H, {0u, 0u}};
+                if (!AddLuisaComputePassFullWorkgroups(
+                        graph, "Suite14.TileClassify",
+                        BindLuisaArgs(tileProg, tileParams,
+                                      LuisaTextureInput{.Texture = gbufferC},
+                                      LuisaTextureInput{.Texture = mainDepth},
+                                      LuisaTextureInput{.Texture = tileMask}),
+                        st->W, st->H, 1u)) {
+                    return false;
+                }
+
+                const auto histDst = graph.ImportBuffer(st->RbHist, radray::gpu::BufferSyncState::Undefined(),
+                                                        radray::gpu::BufferSyncState::HostRead());
+                struct HistCopy {
+                    radray::RDGBufferHandle Src;
+                    radray::RDGBufferHandle Dst;
+                };
+                graph.AddCopyPass(
+                         "Suite14.HistCopy",
+                         HistCopy{histogram, histDst},
+                         +[](const HistCopy& d, radray::RDGCopyPassContext& c) noexcept {
+                             const auto src = c.ResolveBuffer(d.Src);
+                             const auto dst = c.ResolveBuffer(d.Dst);
+                             auto& cmd = c.GetCommandBuffer();
+                             cmd.CopyBufferToBuffer(dst.Buffer.Get(), dst.Offset, src.Buffer.Get(), src.Offset,
+                                                    256u * sizeof(uint32_t));
+                             return cmd.IsValid();
+                         })
+                    .ReadBuffer(histogram)
+                    .WriteBuffer(histDst);
+                graph.MarkOutput(histDst);
+
+                const auto tileDst = graph.ImportBuffer(st->RbTiles, radray::gpu::BufferSyncState::Undefined(),
+                                                        radray::gpu::BufferSyncState::HostRead());
+                struct TileCopy {
+                    radray::RDGTextureHandle Tex;
+                    radray::RDGBufferHandle Buf;
+                    radray::gpu::Texture* Image{};
+                };
+                auto tileCopyPass = graph.AddCopyPass(
+                    "Suite14.TileCopy",
+                    TileCopy{tileMask, tileDst},
+                    +[](const TileCopy& d, radray::RDGCopyPassContext& c) noexcept {
+                        const auto dst = c.ResolveBuffer(d.Buf);
+                        auto& cmd = c.GetCommandBuffer();
+                        cmd.CopyTextureToBuffer(dst.Buffer.Get(), dst.Offset, d.Image,
+                                                {0u, 1u, 0u, 1u, radray::gpu::TextureAspect::Color});
+                        return cmd.IsValid();
+                    },
+                    +[](TileCopy& d, radray::RDGPrepareContext& c) noexcept {
+                        d.Image = &c.Resolve(d.Tex);
+                        return true;
+                    });
+                tileCopyPass.ReadTexture(tileMask, {0u, 1u, 0u, 1u}).WriteBuffer(tileDst);
+                graph.MarkOutput(tileDst);
+                return true;
+            };
+
+            h->Scheduler->BeginFrame();
+            h->Pipeline->Active = &runParams;
+            const auto runRes = h->Scheduler->RunFrame();
+            h->Scheduler->WaitIdle();
+            h->Pipeline->Active = nullptr;
+            CHECK(runRes != radray::FrameRunResult::DeviceLost && runParams.Ok);
+
+            // Verify LumHistogram bins and total center-weighted pixel weight.
+            CHECK(rbHist->InvalidateMappedRange({0u, 256u * sizeof(uint32_t)}));
+            std::array<uint32_t, 256> histBins{};
+            std::memcpy(histBins.data(), rbHist->GetMappedData().Get(), sizeof(histBins));
+
+            uint64_t expectedEdgeMin = 0u;
+            uint64_t expectedEdgeMax = 0u;
+            uint64_t expectedInteriorMin = 0u;
+            uint64_t expectedInteriorMax = 0u;
+            const float fw = static_cast<float>(testW);
+            const float fh = static_cast<float>(testH);
+            constexpr float kBoundaryEps = 1e-5f;
+            for (uint32_t y = 0u; y < testH; ++y) {
+                const float cy = (static_cast<float>(y) + 0.5f) / fh - 0.5f;
+                const float cy2 = cy * cy;
+                for (uint32_t x = 0u; x < testW; ++x) {
+                    const float cx = (static_cast<float>(x) + 0.5f) / fw - 0.5f;
+                    const float d2 = cx * cx + cy2;
+                    const uint64_t wMin = (d2 < 0.09f - kBoundaryEps) ? 2u : 1u;
+                    const uint64_t wMax = (d2 < 0.09f + kBoundaryEps) ? 2u : 1u;
+                    const bool isEdge = (fullW == 0u || fullH == 0u || x >= fullW || y >= fullH);
+                    if (isEdge) {
+                        expectedEdgeMin += wMin;
+                        expectedEdgeMax += wMax;
+                    } else {
+                        expectedInteriorMin += wMin;
+                        expectedInteriorMax += wMax;
+                    }
+                }
+            }
+            CHECK(expectedEdgeMin == expectedEdgeMax);
+            constexpr uint32_t kInteriorBin = 153u;  // lum = 16.0
+            constexpr uint32_t kEdgeBin = 229u;      // lum = 1024.0
+            CHECK(histBins[kEdgeBin] == expectedEdgeMin);
+            CHECK(histBins[kInteriorBin] >= expectedInteriorMin && histBins[kInteriorBin] <= expectedInteriorMax);
+            uint64_t totalHistWeight = 0u;
+            for (uint32_t b = 0u; b < 256u; ++b) {
+                totalHistWeight += histBins[b];
+                if (b != kInteriorBin && b != kEdgeBin) {
+                    CHECK(histBins[b] == 0u);
+                }
+            }
+            CHECK(totalHistWeight >= expectedEdgeMin + expectedInteriorMin &&
+                  totalHistWeight <= expectedEdgeMax + expectedInteriorMax);
+
+            // Verify TileClassify bitmask completeness for every single tile in tileW x tileH.
+            CHECK(rbTiles->InvalidateMappedRange({0u, tileReadbackBytes}));
+            const auto* tileBase = static_cast<const uint8_t*>(rbTiles->GetMappedData().Get());
+            for (uint32_t ty = 0u; ty < tileH; ++ty) {
+                const auto* rowPtr = reinterpret_cast<const uint32_t*>(tileBase + size_t(ty) * tilePitch);
+                for (uint32_t tx = 0u; tx < tileW; ++tx) {
+                    const uint32_t actual = rowPtr[tx];
+                    const uint32_t expected = expectedTileMasks[size_t(ty) * tileW + tx];
+                    if (actual != expected) {
+                        std::fprintf(stderr,
+                                     "world_depth_test: %s Suite14 TileClassify %ux%u tile(%u,%u) got 0x%x expected 0x%x\n",
+                                     backendName, testW, testH, tx, ty, actual, expected);
+                        return false;
+                    }
+                }
+            }
+        }
+
+        // 14B: P0-08 step 1 two-step binary retirement checks.
+        {
+            // 1. Titan pipeline no longer requests LUCIORA_GPU_EXTRACT_MATERIAL_LUT.
+            const auto* titanDesc = FindWorldPipeline("luciora:titan");
+            CHECK(titanDesc != nullptr);
+            CHECK((titanDesc->Profile.preferred_streams & LUCIORA_GPU_EXTRACT_MATERIAL_LUT) == 0u);
+            constexpr uint32_t kExpectedStreams =
+                LUCIORA_GPU_EXTRACT_MATERIALS | LUCIORA_GPU_EXTRACT_PURE_VOXEL_AO |
+                LUCIORA_GPU_EXTRACT_PBR_ATLASES | LUCIORA_GPU_EXTRACT_ENVIRONMENT |
+                LUCIORA_GPU_EXTRACT_TEMPORAL_HISTORY | LUCIORA_GPU_EXTRACT_RESIDENT_360;
+            CHECK(titanDesc->Profile.preferred_streams == kExpectedStreams);
+
+            // 2. WorldFrameContext::Resolve ignores & zeroes retired LUT slot cleanly without breaking ABI.
+            WorldFrameContext ctx{};
+            ctx.Block = &h->AtlasTex;
+            ctx.Lightmap = &h->LightTex;
+            ctx.MainDepth = &h->DepthTex;
+            ctx.Lut = reinterpret_cast<luciora_gpu_texture*>(uintptr_t(0xDEAD0000u));
+            ctx.LutWidth = 256u;
+            ctx.LutHeight = 256u;
+            ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE | LUCIORA_CAP_ATLAS_MATERIAL_LUT;
+            ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+            ctx.AtlasSamplerFormat = 28u;
+            ctx.AtlasSampling = {0u, kAtlasMips, 1000.0f, 4u};
+            CHECK(ctx.Resolve(h->FakeOwner));
+            CHECK(ctx.Lut == nullptr && ctx.LutWidth == 0u && ctx.LutHeight == 0u);
+            CHECK((ctx.Capabilities & LUCIORA_CAP_ATLAS_MATERIAL_LUT) == 0u);
+            CHECK((ctx.Capabilities & LUCIORA_CAP_RESIDENT_360_SCENE) != 0u);
+
+            // 3. SemanticKind::ManagedTerrain (=4) and CrumblingOverlay (=5) keep wire values; retired 3 is rejected.
+            static_assert(static_cast<uint32_t>(SemanticKind::ManagedTerrain) == 4u);
+            static_assert(static_cast<uint32_t>(SemanticKind::CrumblingOverlay) == 5u);
+            WorldDraw kindCheck{};
+            for (uint32_t k = 0u; k <= 6u; ++k) {
+                kindCheck.Semantic = k;
+                const bool expectValid = (k == 0u || k == 1u || k == 2u || k == 4u || k == 5u);
+                CHECK(kindCheck.IsValidKind() == expectValid);
+            }
+
+            // 4. Direct TapeCompiler::Compile positive-control vs negative-control for retired SemanticKind = 3
+            //    and legacy LUCIORA_CAP_ATLAS_MATERIAL_LUT stripping across WorldNode, DomainCapabilities, and InstanceBatch.
+            {
+                struct Suite14RigidVert {
+                    float Pos[3];
+                    float Uv[2];
+                    int8_t Norm[4];
+                };
+                static_assert(sizeof(Suite14RigidVert) == StaticGeometryRegistry::kModelVertexStride);
+                const std::array<Suite14RigidVert, 4> kVerts{{
+                    {{-0.5f, 0.0f, 0.5f}, {0.0f, 1.0f}, {0, 127, 0, 0}},
+                    {{-0.5f, 0.0f, -0.5f}, {0.0f, 0.0f}, {0, 127, 0, 0}},
+                    {{0.5f, 0.0f, -0.5f}, {1.0f, 0.0f}, {0, 127, 0, 0}},
+                    {{0.5f, 0.0f, 0.5f}, {1.0f, 1.0f}, {0, 127, 0, 0}},
+                }};
+                constexpr int32_t kSuite14MeshId = StaticGeometryRegistry::kFirstUserId + 14;
+                uint32_t meshPageId = 0u;
+                CHECK(h->Pipeline->StaticGeometryMut().Upsert(
+                    kSuite14MeshId, std::as_bytes(std::span(kVerts)), 4u, 6u, meshPageId));
+
+                luciora_gpu_buffer probeIdxBuf{};
+                probeIdxBuf.Owner = h->FakeOwner;
+                probeIdxBuf.Live = true;
+                probeIdxBuf.Usage = LUCIORA_GPU_BUFFER_INDEX;
+                probeIdxBuf.Size = 24u;
+                probeIdxBuf.Gpu = radray::GpuBuffer::Create(
+                                      device,
+                                      {.Size = 24u,
+                                       .Usage = radray::gpu::BufferUse::Index})
+                                      .Release();
+                CHECK(probeIdxBuf.Gpu != nullptr);
+
+                RasterProgram probeProg{};
+                luciora_gpu_pipeline probePipe{};
+                probePipe.Owner = h->FakeOwner;
+                probePipe.Live = true;
+                probePipe.Impl = radray::make_unique<ImmediatePipeline>();
+                probePipe.Impl->Program = &probeProg;
+                probePipe.Impl->State.Colors = {
+                    radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::RGBA8_UNORM)};
+                probePipe.Impl->State.Primitive.Topology = radray::gpu::PrimitiveTopology::TriangleList;
+                probePipe.Impl->State.Primitive.Poly = radray::gpu::PolygonMode::Fill;
+                probePipe.Impl->State.Primitive.Cull = radray::gpu::CullMode::None;
+                probePipe.Impl->State.Primitive.FaceClockwise = radray::gpu::FrontFace::CCW;
+                probePipe.Impl->State.Depth = radray::gpu::DepthStencilState{
+                    .Format = radray::gpu::TextureFormat::D32_FLOAT,
+                    .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
+
+                luciora_rigid_instance_desc inst{};
+                inst.mesh_id = static_cast<uint32_t>(kSuite14MeshId);
+                inst.color_argb = 0xFFFFFFFFu;
+                inst.world_rel_matrix[0] = 1.0f;
+                inst.world_rel_matrix[5] = 1.0f;
+                inst.world_rel_matrix[10] = 1.0f;
+                inst.world_rel_matrix[15] = 1.0f;
+                std::copy_n(inst.world_rel_matrix, 16u, inst.prev_world_rel_matrix);
+                const auto instSpan = std::as_bytes(std::span{&inst, 1u});
+
+                auto vanillaPipe = CreateWorldPipeline("luciora:vanilla");
+                CHECK(vanillaPipe != nullptr);
+
+                const auto compileDrawTape = [&](uint32_t semanticWord, uint32_t domainCaps) -> bool {
+                    std::vector<radray::byte> cmds;
+                    struct PhaseCmd {
+                        uint32_t Op, Size, Phase, Reserved;
+                    };
+                    AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+
+                    wire::Pass pass{};
+                    pass.Opcode = 12u;
+                    pass.Size = sizeof(wire::Pass) + 2u * sizeof(wire::Attachment);
+                    pass.Colors = 1u;
+                    pass.Depth = 1u;
+                    pass.Area = {0, 0, kWidth, kHeight};
+                    AppendPod(cmds, pass);
+
+                    wire::Attachment cAtt{};
+                    cAtt.View = {&h->ColorTex, 0u, 0u};
+                    cAtt.Clear = 0u;
+                    AppendPod(cmds, cAtt);
+                    wire::Attachment dAtt{};
+                    dAtt.View = {&h->DepthTex, 0u, 0u};
+                    dAtt.Clear = 0u;
+                    AppendPod(cmds, dAtt);
+
+                    WorldDraw domain{};
+                    domain.Opcode = 27u;
+                    domain.Size = sizeof(WorldDraw);
+                    domain.Domain = LUCIORA_WORLD_LIT;
+                    domain.Layer = 0u;
+                    domain.Atlas = UINT32_MAX;
+                    domain.Light = UINT32_MAX;
+                    domain.Capabilities = domainCaps;
+                    domain.Semantic = semanticWord;
+                    domain.Sky = UINT32_MAX;
+                    domain.Clouds = UINT32_MAX;
+                    domain.CloudsDepth = UINT32_MAX;
+                    domain.Water = UINT32_MAX;
+                    domain.Overlay = UINT32_MAX;
+                    AppendPod(cmds, domain);
+
+                    wire::Draw draw{};
+                    draw.Opcode = 14u;
+                    draw.Size = sizeof(wire::Draw) + 3u * sizeof(wire::Binding);
+                    draw.Pipeline = &probePipe;
+                    draw.Kind = 1u;  // Indexed instanced draw
+                    draw.Count = 6u;
+                    draw.Instances = 1u;
+                    draw.Scissor = {0, 0, kWidth, kHeight};
+                    draw.Bindings = 3u;
+                    AppendPod(cmds, draw);
+
+                    wire::Binding bIdx{};
+                    bIdx.Resource = reinterpret_cast<uint64_t>(&probeIdxBuf);
+                    bIdx.Offset = 0u;
+                    bIdx.Size = 24u;
+                    bIdx.Kind = 1u;
+                    bIdx.Format = 4u;
+                    AppendPod(cmds, bIdx);
+
+                    wire::Binding bMesh{};
+                    bMesh.Resource = static_cast<uint64_t>(kSuite14MeshId);
+                    bMesh.Kind = 8u;
+                    bMesh.Slot = 0u;
+                    AppendPod(cmds, bMesh);
+
+                    wire::Binding bInst{};
+                    bInst.Offset = 0u;
+                    bInst.Size = sizeof(luciora_rigid_instance_desc);
+                    bInst.Kind = 9u;
+                    bInst.Slot = 1u;
+                    AppendPod(cmds, bInst);
+
+                    struct EndPassCmd {
+                        uint32_t Op, Size;
+                    };
+                    AppendPod(cmds, EndPassCmd{13u, sizeof(EndPassCmd)});
+                    AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+
+                    auto& slot = h->Scheduler->BeginFrame();
+                    if (!h->Tape) {
+                        h->Tape = radray::make_unique<TapeCompiler>(slot);
+                    } else {
+                        h->Tape->Reset();
+                    }
+                    h->Tape->Pipeline = vanillaPipe.get();
+
+                    luciora_gpu_batch_desc batch{};
+                    batch.struct_size = sizeof(batch);
+                    batch.commands = cmds.data();
+                    batch.command_bytes = cmds.size();
+                    batch.instance_uploads = instSpan.data();
+                    batch.instance_upload_bytes = instSpan.size();
+                    return h->Tape->Compile(batch, h->FakeOwner, h->Pipeline->Luisa(),
+                                            h->Pipeline->StaticGeometry(), h->Scene, h->Readbacks, h->Timestamps);
+                };
+
+                constexpr uint32_t kKeepCaps = LUCIORA_CAP_SHADER_REPLACEABLE | LUCIORA_CAP_VERTEX_POSITION_KNOWN;
+                constexpr uint32_t kLegacyCaps = kKeepCaps | LUCIORA_CAP_ATLAS_MATERIAL_LUT;
+
+                // Positive control: identical real-draw tape with valid SemanticKind::Rigid + legacy LUT cap compiles
+                // and strips LUCIORA_CAP_ATLAS_MATERIAL_LUT while preserving unrelated capabilities.
+                CHECK(compileDrawTape(static_cast<uint32_t>(SemanticKind::Rigid), kLegacyCaps));
+                {
+                    const auto& wf = h->Tape->WorldFrame();
+                    CHECK(wf.Nodes.size() == 1u);
+                    CHECK(wf.Nodes[0].Semantic == SemanticKind::Rigid);
+                    CHECK((wf.Nodes[0].Capabilities & LUCIORA_CAP_ATLAS_MATERIAL_LUT) == 0u);
+                    CHECK(wf.Nodes[0].Capabilities == kKeepCaps);
+                    CHECK((wf.DomainCapabilities[LUCIORA_WORLD_LIT] & LUCIORA_CAP_ATLAS_MATERIAL_LUT) == 0u);
+                    CHECK(wf.DomainCapabilities[LUCIORA_WORLD_LIT] == kKeepCaps);
+                    CHECK(wf.Nodes[0].Draw != nullptr && wf.Nodes[0].Draw->Instances() != nullptr);
+                    CHECK((wf.Nodes[0].Draw->Instances()->Capabilities & LUCIORA_CAP_ATLAS_MATERIAL_LUT) == 0u);
+                    CHECK(wf.Nodes[0].Draw->Instances()->Capabilities == kKeepCaps);
+                    CHECK(wf.Rigid.size() == 1u && wf.Rigid[0]->Capabilities == kKeepCaps);
+                }
+
+                // Other valid semantics compile on the exact same real-draw fixture.
+                CHECK(compileDrawTape(static_cast<uint32_t>(SemanticKind::None), kKeepCaps));
+                CHECK(compileDrawTape(static_cast<uint32_t>(SemanticKind::CrumblingOverlay), kKeepCaps));
+
+                // Negative control: changing ONLY the semantic byte to 3 (retired ExternalTerrain) fails compilation.
+                CHECK(!compileDrawTape(3u, kKeepCaps));
+                CHECK(!compileDrawTape(3u | (1u << 8u), kKeepCaps));  // Retired semantic with non-zero AlphaMode
+                CHECK(!compileDrawTape(6u, kKeepCaps));               // Out-of-range unsupported semantic
+
+                h->Tape->Reset();
+                h->Scheduler->WaitIdle();
+                h->Pipeline->StaticGeometryMut().Remove(kSuite14MeshId);
+            }
+        }
+
+        // 14C: Compute dispatch workgroup limits (<= 65535 per dimension) & uint32 padded-size overflow checks.
+        {
+            LuisaComputeDispatchPlan plan{};
+
+            // Exact max accepted grids (65535 groups per dimension) for 256x1x1 and 16x16x1 kernels.
+            CHECK(PlanLuisaComputeDispatch({256u, 1u, 1u}, kMaxLuisaComputeGroupsPerDim * 256u,
+                                           kMaxLuisaComputeGroupsPerDim, kMaxLuisaComputeGroupsPerDim, true, plan));
+            CHECK(plan.Groups == (std::array<uint32_t, 3>{65535u, 65535u, 65535u}));
+            CHECK(plan.PushSize == (std::array<uint32_t, 3>{65535u * 256u, 65535u, 65535u}));
+
+            CHECK(PlanLuisaComputeDispatch({16u, 16u, 1u}, kMaxLuisaComputeGroupsPerDim * 16u,
+                                           kMaxLuisaComputeGroupsPerDim * 16u, kMaxLuisaComputeGroupsPerDim, true, plan));
+            CHECK(plan.Groups == (std::array<uint32_t, 3>{65535u, 65535u, 65535u}));
+            CHECK(plan.PushSize == (std::array<uint32_t, 3>{65535u * 16u, 65535u * 16u, 65535u}));
+
+            // First rejected grids (65536 groups) on X, Y, Z for both fullWorkgroups=true and false.
+            for (const bool fullWg : {false, true}) {
+                CHECK(!PlanLuisaComputeDispatch({256u, 1u, 1u}, kMaxLuisaComputeGroupsPerDim * 256u + 1u, 1u, 1u, fullWg, plan));
+                CHECK(!PlanLuisaComputeDispatch({256u, 1u, 1u}, 65536u * 256u, 1u, 1u, fullWg, plan));
+                CHECK(!PlanLuisaComputeDispatch({16u, 16u, 1u}, kMaxLuisaComputeGroupsPerDim * 16u + 1u, 1u, 1u, fullWg, plan));
+                CHECK(!PlanLuisaComputeDispatch({16u, 16u, 1u}, 1u, kMaxLuisaComputeGroupsPerDim * 16u + 1u, 1u, fullWg, plan));
+                CHECK(!PlanLuisaComputeDispatch({16u, 16u, 1u}, 1u, 1u, kMaxLuisaComputeGroupsPerDim + 1u, fullWg, plan));
+                CHECK(!PlanLuisaComputeDispatch({16u, 16u, 1u}, 0u, 1u, 1u, fullWg, plan));
+                CHECK(!PlanLuisaComputeDispatch({16u, 16u, 1u}, 1u, 0u, 1u, fullWg, plan));
+                CHECK(!PlanLuisaComputeDispatch({16u, 16u, 1u}, 1u, 1u, 0u, fullWg, plan));
+                CHECK(!PlanLuisaComputeDispatch({0u, 16u, 1u}, 1u, 1u, 1u, fullWg, plan));
+                CHECK(!PlanLuisaComputeDispatch({16u, 16u, 1u}, UINT32_MAX, 1u, 1u, fullWg, plan));
+            }
+
+            // Exact uint32 padded-count boundary & overflow independent of the 65535 group limit:
+            // UINT32_MAX == 65535 * 65537 (accepted), while 65535 * 65538 == 2^32 + 65534 > UINT32_MAX (rejected).
+            CHECK(PlanLuisaComputeDispatch({65537u, 1u, 1u}, UINT32_MAX, 1u, 1u, true, plan));
+            CHECK(plan.Groups[0] == 65535u && plan.PushSize[0] == UINT32_MAX);
+
+            constexpr uint32_t kOverflowThreads = 65534u * 65538u + 1u;  // groups = 65535, full = 65535 * 65538 > UINT32_MAX
+            CHECK(!PlanLuisaComputeDispatch({65538u, 1u, 1u}, kOverflowThreads, 1u, 1u, true, plan));
+            CHECK(!PlanLuisaComputeDispatch({1u, 65538u, 1u}, 1u, kOverflowThreads, 1u, true, plan));
+            CHECK(!PlanLuisaComputeDispatch({1u, 1u, 65538u}, 1u, 1u, kOverflowThreads, true, plan));
+            CHECK(PlanLuisaComputeDispatch({65538u, 1u, 1u}, kOverflowThreads, 1u, 1u, false, plan));
+            CHECK(plan.Groups[0] == 65535u && plan.PushSize[0] == kOverflowThreads);
+
+            // End-to-end pass registration boundary checks on real compiled Luisa shaders via scratch RDGBuilder.
+            auto& luisa = h->Pipeline->Luisa();
+            auto histProg = luisa.Acquire(shaders::TitanLuminanceHistogramShaderDesc());
+            auto adaptProg = luisa.Acquire(shaders::TitanAdaptExposureShaderDesc());
+            CHECK(histProg && adaptProg);
+            {
+                auto& slot = h->Scheduler->BeginFrame();
+                radray::RDGBuilder scratchGraph{slot};
+                using radray::gpu::BufferUse;
+                using radray::gpu::TextureDimension;
+                using radray::gpu::TextureFormat;
+                using radray::gpu::TextureUse;
+
+                const auto dummyHdr = scratchGraph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                                  .Width = 1u,
+                                                                  .Height = 1u,
+                                                                  .DepthOrArraySize = 1u,
+                                                                  .MipLevels = 1u,
+                                                                  .SampleCount = 1u,
+                                                                  .Format = TextureFormat::RGBA16_FLOAT,
+                                                                  .Usage = TextureUse::Resource});
+                const auto dummyHist = scratchGraph.CreateBuffer({.Size = 256u * sizeof(uint32_t),
+                                                                  .Usage = BufferUse::Resource | BufferUse::UnorderedAccess});
+                const auto dummyExp = scratchGraph.CreateBuffer({.Size = 4u * sizeof(float),
+                                                                 .Usage = BufferUse::Resource | BufferUse::UnorderedAccess});
+
+                const shaders::TitanAdaptExposureParams adaptParams{1u, -8.0f, 20.0f, 0.016f, 3.0f, 1.0f, 0.0f, 0u, -4.0f, 4.0f, {0.0f, 0.0f}};
+                const auto makeAdaptArgs = [&]() {
+                    return BindLuisaArgs(adaptProg, adaptParams,
+                                         LuisaBufferInput{.Buffer = dummyHist},
+                                         LuisaBufferInput{.Buffer = dummyExp});
+                };
+                // 256x1x1 kernel: max accepted 65535*256 (=16,776,960), first rejected 65535*256+1 and 16,777,216.
+                CHECK(AddLuisaComputePassFullWorkgroups(scratchGraph, "Suite14.AdaptMaxX", makeAdaptArgs(),
+                                                        kMaxLuisaComputeGroupsPerDim * 256u, 1u, 1u));
+                CHECK(!AddLuisaComputePassFullWorkgroups(scratchGraph, "Suite14.AdaptOverX1", makeAdaptArgs(),
+                                                         kMaxLuisaComputeGroupsPerDim * 256u + 1u, 1u, 1u));
+                CHECK(!AddLuisaComputePassFullWorkgroups(scratchGraph, "Suite14.AdaptOverX2", makeAdaptArgs(),
+                                                         65536u * 256u, 1u, 1u));
+                CHECK(AddLuisaComputePassFullWorkgroups(scratchGraph, "Suite14.AdaptMaxYZ", makeAdaptArgs(),
+                                                        1u, kMaxLuisaComputeGroupsPerDim, kMaxLuisaComputeGroupsPerDim));
+                CHECK(!AddLuisaComputePassFullWorkgroups(scratchGraph, "Suite14.AdaptOverY", makeAdaptArgs(),
+                                                         1u, kMaxLuisaComputeGroupsPerDim + 1u, 1u));
+                CHECK(!AddLuisaComputePassFullWorkgroups(scratchGraph, "Suite14.AdaptOverZ", makeAdaptArgs(),
+                                                         1u, 1u, kMaxLuisaComputeGroupsPerDim + 1u));
+                CHECK(AddLuisaComputePass(scratchGraph, "Suite14.AdaptPlainMaxX", makeAdaptArgs(),
+                                          kMaxLuisaComputeGroupsPerDim * 256u, 1u, 1u));
+                CHECK(!AddLuisaComputePass(scratchGraph, "Suite14.AdaptPlainOverX", makeAdaptArgs(),
+                                           kMaxLuisaComputeGroupsPerDim * 256u + 1u, 1u, 1u));
+
+                const shaders::TitanHistogramParams histParams{1u, 1u, -8.0f, 1.0f / 20.0f};
+                const auto makeHistArgs = [&]() {
+                    return BindLuisaArgs(histProg, histParams,
+                                         LuisaTextureInput{.Texture = dummyHdr},
+                                         LuisaBufferInput{.Buffer = dummyHist});
+                };
+                // 16x16x1 kernel: max accepted 65535*16 per X/Y and 65535 for Z; reject +1 and UINT32_MAX overflow.
+                CHECK(AddLuisaComputePassFullWorkgroups(scratchGraph, "Suite14.HistMaxXYZ", makeHistArgs(),
+                                                        kMaxLuisaComputeGroupsPerDim * 16u,
+                                                        kMaxLuisaComputeGroupsPerDim * 16u,
+                                                        kMaxLuisaComputeGroupsPerDim));
+                CHECK(!AddLuisaComputePassFullWorkgroups(scratchGraph, "Suite14.HistOverX", makeHistArgs(),
+                                                         kMaxLuisaComputeGroupsPerDim * 16u + 1u, 1u, 1u));
+                CHECK(!AddLuisaComputePassFullWorkgroups(scratchGraph, "Suite14.HistOverY", makeHistArgs(),
+                                                         1u, kMaxLuisaComputeGroupsPerDim * 16u + 1u, 1u));
+                CHECK(!AddLuisaComputePassFullWorkgroups(scratchGraph, "Suite14.HistOverZ", makeHistArgs(),
+                                                         1u, 1u, kMaxLuisaComputeGroupsPerDim + 1u));
+                CHECK(!AddLuisaComputePassFullWorkgroups(scratchGraph, "Suite14.HistOverflow", makeHistArgs(),
+                                                         UINT32_MAX, 1u, 1u));
+            }
+            h->Scheduler->WaitIdle();
+        }
+
+        std::printf("world_depth_test: %s Suite14 P0-01 FullWorkgroups & Retirement PASS\n", backendName);
     }
 
     std::printf("world_depth_test: %s PASSED (bindless=%d)\n", backendName, hasBindless ? 1 : 0);

@@ -125,7 +125,7 @@ bool TitanPostProcess::Build(
     histParams.Height = inputs.Height;
     histParams.MinLogLum = kMinLogLum;
     histParams.InvLogLumRange = 1.0f / kLogLumRange;
-    if (!AddLuisaComputePass(
+    if (!AddLuisaComputePassFullWorkgroups(
             graph.Graph,
             "Titan.LumHistogram",
             BindLuisaArgs(_histogramProgram, histParams,
@@ -146,7 +146,7 @@ bool TitanPostProcess::Build(
     adaptParams.Flags = (settings.AutoExposure ? 1u : 0u) | (resetHistory ? 2u : 0u);
     adaptParams.MinEv = settings.MinEv;
     adaptParams.MaxEv = settings.MaxEv;
-    if (!AddLuisaComputePass(
+    if (!AddLuisaComputePassFullWorkgroups(
             graph.Graph,
             "Titan.AdaptExposure",
             BindLuisaArgs(_adaptProgram, adaptParams,

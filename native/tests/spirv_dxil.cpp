@@ -53,7 +53,7 @@ OpFunctionEnd
     if (!compiler::ValidateDxil(code)) return 3;
     words[5] = 0;
     if (compiler::ReflectSpirv(words) || !compiler::TranslateDxil(words).empty()) return 4;
-    // The point wrapper and Sodium fetch packed data from texel and storage buffers.
+    // Packed terrain and wrapper shaders fetch data from texel and storage buffers.
     const char* packed = R"(
 OpCapability Shader
 OpCapability SampledBuffer
