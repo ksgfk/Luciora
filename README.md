@@ -32,4 +32,21 @@ python -B tools/native.py --config Release
 
 切换配置时，`install` 与 `tools/native.py` 使用相同的 `--config`、`--toolchain`、`--profiler` 和 `--no-lto` 选项。Release 默认启用 LTO。
 
+## 清理工作区
+
+先结束游戏和构建任务。清理脚本只使用 Python 标准库，`--dry-run` 可以和 `--all` 组合预览。
+
+```powershell
+python -B tools/clean.py --dry-run        # 预览日常清理
+python -B tools/clean.py                  # 日常清理
+python -B tools/clean.py --all --dry-run  # 预览完整清理
+python -B tools/clean.py --all            # 完整清理，之后需要重新安装 SDK
+```
+
+- `gradlew clean` 清理 `build/` 下的 Java 和原生构建产物，保留 `build/luciora_sdk/` 和 `build/loom-cache/`。
+- 日常清理还删除根目录的 `out/`、`logs/`、`crash-reports/`、JVM 崩溃日志和堆转储，以及根目录和 `tools/`、`src/`、`native/` 下的 `__pycache__/`。
+- `--all` 额外删除 SDK、Loom 缓存和项目 `.gradle/`。Gradle 下次构建会重新生成项目缓存。若文件被占用，关闭 IDE 并运行 `./gradlew --stop`（Windows 使用 `.\gradlew.bat --stop`）后重试。
+
+两种模式都保留游戏目录、`external/`、`benchmarks/`、`local.properties`、IDE 配置和用户全局 Gradle 缓存。
+
 历史设计记录与归档见 `doc/history/` 及分支 `archive/titan-tier2-vanilla-pre-rewrite-215eb6d`。

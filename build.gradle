@@ -9,6 +9,23 @@ base {
 
 def gameRunDir = localConfig('gameRunDir', 'run')
 
+// The SDK and the Loom cache share build/ with disposable build outputs.
+tasks.named('clean', Delete) {
+    def keep = [file(gameRunDir), gradle.gradleUserHomeDir, file(localConfig('luisaSourceDir', 'external/LuisaCompute')),
+                file(localConfig('radraySourceDir', 'external/RadRay'))].collect { it.canonicalFile.toPath() }
+    setDelete(layout.buildDirectory.map { directory ->
+        def root = directory.asFile
+        if (!root.isDirectory() || root.canonicalFile != new File(root.parentFile.canonicalFile, root.name)) {
+            return []
+        }
+        (root.listFiles() ?: []).findAll { output ->
+            def path = output.toPath()
+            output.name.toLowerCase(Locale.ROOT) !in ['luciora_sdk', 'loom-cache'] &&
+                    !keep.any { it.startsWith(path) || path.startsWith(it) }
+        }
+    })
+}
+
 loom {
     splitEnvironmentSourceSets()
 
