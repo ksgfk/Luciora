@@ -61,6 +61,9 @@ struct WorldNode {
     float AlphaCutoff{0.0f};
 };
 
+// True only for claimed-canvas CrumblingOverlay immediate draws safe for read-only opaque depth testing.
+bool IsCrumblingOverlayNode(const WorldNode& node) noexcept;
+
 // The slot owns all spans. Nodes retain draw order even when stages share one tiled pass.
 struct CompiledWorldFrame {
     size_t Begin{}, End{};
@@ -85,6 +88,9 @@ struct WorldGraph {
     std::function<bool(size_t, size_t)> EmitSideEffects;
     radray::RDGTextureHandle Display;
     const FrameTimestamps* Timestamps{};
+    std::function<size_t(const RasterPassPlan*, size_t)> PassCommandIndex{};
+    std::function<bool(size_t, size_t)> HasSideEffects{};
+    std::function<bool(const ImmediateDraw&, size_t, size_t)> HasInterveningWrite{};
 };
 
 class WorldPipeline {

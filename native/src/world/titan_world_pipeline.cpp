@@ -94,6 +94,7 @@ radray::RDGBufferHandle MakeDefaultMaterialBuffer(radray::RDGBuilder& graph) {
 }
 
 bool IsTranslucentBoundary(const WorldNode& node) noexcept {
+    if (IsCrumblingOverlayNode(node)) return false;
     if (node.Terrain && node.Terrain->IsTranslucent()) return true;
     return node.AlphaMode == 2u || node.Semantic == SemanticKind::Particle;
 }
@@ -116,7 +117,8 @@ radray::Rect AddGeometryPass(
     radray::Rect area,
     radray::Rect initialViewport,
     bool clearDepth,
-    float depthClear) {
+    float depthClear,
+    bool readOnlyDepth = false) {
     const auto depthDesc = *graph.Graph.GetTextureDescriptor(mainDepth);
     const auto depthAspects = radray::gpu::GetTextureFormatAspects(depthDesc.Format);
     const RasterPassTargets targets{kHdrTargetFormats, area.Width, area.Height, nullptr};
@@ -206,8 +208,9 @@ radray::Rect AddGeometryPass(
     pass.WriteColor(1, reactive, radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store);
     pass.SetDepthStencil(
         mainDepth,
-        radray::gpu::TextureSyncState::DepthStencilWrite(),
-        clearDepth ? radray::gpu::LoadAction::Clear : radray::gpu::LoadAction::Load,
+        readOnlyDepth ? radray::gpu::TextureSyncState::DepthStencilRead()
+                      : radray::gpu::TextureSyncState::DepthStencilWrite(),
+        (!readOnlyDepth && clearDepth) ? radray::gpu::LoadAction::Clear : radray::gpu::LoadAction::Load,
         radray::gpu::StoreAction::Store,
         depthAspects & radray::gpu::TextureAspect::Stencil ? radray::gpu::LoadAction::Load : radray::gpu::LoadAction::DontCare,
         depthAspects & radray::gpu::TextureAspect::Stencil ? radray::gpu::StoreAction::Store : radray::gpu::StoreAction::Discard,
@@ -499,6 +502,8 @@ void TitanWorldPipeline::ClearPendingFrameState() noexcept {
     _pendingFrame.VisibleCutoutCount = 0u;
     _pendingFrame.VisiblePages.clear();
     _pendingFrame.VisibleLayers.clear();
+    _pendingFrame.RanOrderedForward = false;
+    _pendingFrame.CrumblingOverlayDraws = 0u;
 }
 
 const TitanCull& TitanWorldPipeline::Cull() const noexcept {
@@ -533,6 +538,14 @@ uint64_t TitanWorldPipeline::VisibleClusterUploadCount() const noexcept {
     return _visibleClusterUploadCount;
 }
 
+bool TitanWorldPipeline::LastFrameRanOrderedForward() const noexcept {
+    return _lastFrameRanOrderedForward;
+}
+
+uint32_t TitanWorldPipeline::LastFrameCrumblingOverlayDraws() const noexcept {
+    return _lastFrameCrumblingOverlayDraws;
+}
+
 void TitanWorldPipeline::OnDeactivate() noexcept {
     ClearPendingFrameState();
     _ao.Reset();
@@ -553,6 +566,8 @@ void TitanWorldPipeline::OnDeactivate() noexcept {
     _cachedVisiblePages.clear();
     _cachedVisibleLayers.clear();
     _visibleClusterUploadCount = 0u;
+    _lastFrameRanOrderedForward = false;
+    _lastFrameCrumblingOverlayDraws = 0u;
 }
 
 void TitanWorldPipeline::CommitFrameState() noexcept {
@@ -618,6 +633,8 @@ void TitanWorldPipeline::CommitFrameState() noexcept {
         }
     }
 
+    _lastFrameRanOrderedForward = _pendingFrame.RanOrderedForward;
+    _lastFrameCrumblingOverlayDraws = _pendingFrame.CrumblingOverlayDraws;
     ClearPendingFrameState();
 }
 
@@ -848,7 +865,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     const auto& canvas = frame.Canvas;
     auto& scratch = graph.Imports.Slot().GetScratchMemoryResource();
     std::pmr::vector<WorldNode> claimedWorldNodes(&scratch);
-    std::pmr::vector<size_t> cmdIndices(&scratch);
+    std::pmr::vector<size_t> passCmds(&scratch);
     size_t afterLastClaimed = canvas.First;
     size_t split = 0u;
     bool foundSplit = false;
@@ -858,26 +875,36 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
             split = claimedWorldNodes.size();
             foundSplit = true;
         }
+        const size_t passCmd = graph.PassCommandIndex ? graph.PassCommandIndex(node.Pass, node.CommandIndex) : node.CommandIndex;
         claimedWorldNodes.push_back(node);
-        cmdIndices.push_back(node.CommandIndex);
-        afterLastClaimed = std::max(afterLastClaimed, node.CommandIndex + 1u);
+        passCmds.push_back(passCmd);
+        afterLastClaimed = std::max(afterLastClaimed, passCmd + 1u);
     }
     if (!foundSplit) split = claimedWorldNodes.size();
     afterLastClaimed = std::min(afterLastClaimed, frame.End);
 
-    const size_t splitCmd = split < cmdIndices.size() ? std::clamp(cmdIndices[split], canvas.First, afterLastClaimed) : afterLastClaimed;
+    const size_t splitCmd = split < passCmds.size() ? std::clamp(passCmds[split], canvas.First, afterLastClaimed) : afterLastClaimed;
 
     const auto opaqueWorldNodes = std::span<const WorldNode>(claimedWorldNodes.data(), split);
     const auto translucentWorldNodes = std::span<const WorldNode>(claimedWorldNodes.data() + split, claimedWorldNodes.size() - split);
 
-    // Verify draw sequence safety before splitting into Deferred VisBuffer + Translucent overlay:
-    // if an opaque terrain layer appears after a translucent/additive/particle boundary, or multiple
-    // layers of the same opaque kind appear, preserve exact original draw order via forward 0A.
-    bool safeDeferredOrder = true;
+    // Verify draw sequence safety before splitting into Deferred VisBuffer / CrumblingOverlay / Translucent:
+    // 1) Any opaque depth-writing geometry after a translucent boundary prevents clean pre/post-translucent separation.
+    // 2) Multiple opaque Titan terrain draws of the same kind require forward ordered rendering for opaque draws,
+    //    while still permitting post-lighting CrumblingOverlay + Translucent separation whenever no opaque-after-translucent
+    //    interleaving, same-split resource overwrite, or irreconcilable inline timestamp conflict exists.
+    bool opaqueAfterTranslucent = false;
     for (const auto& node : translucentWorldNodes) {
         if (node.Terrain && !node.Terrain->IsTranslucent()) {
-            safeDeferredOrder = false;
+            opaqueAfterTranslucent = true;
             break;
+        }
+        if (node.Draw && !IsCrumblingOverlayNode(node) && !IsTranslucentBoundary(node)) {
+            const auto* st = node.Draw->PipelineState();
+            if (st && st->Depth.has_value() && st->Depth->DepthWriteEnable) {
+                opaqueAfterTranslucent = true;
+                break;
+            }
         }
     }
     uint32_t solidTerrainNodes = 0u;
@@ -891,9 +918,56 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
             }
         }
     }
-    if (solidTerrainNodes > 1u || cutoutTerrainNodes > 1u) {
-        safeDeferredOrder = false;
+
+    // Check crumbling relocation safety: same-split intervening resource writes and inline timestamp ordering constraints.
+    size_t lastPreSplitNonCrumblingDraw = SIZE_MAX;
+    size_t firstPreSplitCrumbling = SIZE_MAX;
+    size_t lastPostSplitCrumbling = SIZE_MAX;
+    bool crumblingOverwriteHazard = false;
+    for (size_t i = 0u; i < claimedWorldNodes.size(); ++i) {
+        const auto& n = claimedWorldNodes[i];
+        if (IsCrumblingOverlayNode(n)) {
+            if (i < split) {
+                if (firstPreSplitCrumbling == SIZE_MAX) firstPreSplitCrumbling = i;
+            } else {
+                lastPostSplitCrumbling = i;
+            }
+            if (!crumblingOverwriteHazard && graph.HasInterveningWrite && n.Draw) {
+                const size_t execSideEffectEnd = (i < split) ? splitCmd : afterLastClaimed;
+                if (graph.HasInterveningWrite(*n.Draw, passCmds[i] + 1u, execSideEffectEnd)) {
+                    crumblingOverwriteHazard = true;
+                }
+            }
+        } else if (i < split && (n.Terrain || n.Draw)) {
+            lastPreSplitNonCrumblingDraw = i;
+        }
     }
+
+    std::pmr::vector<bool> relocateTimestampToPreCrumbling(claimedWorldNodes.size(), false, &scratch);
+    bool crumblingTimestampConflict = false;
+    if (firstPreSplitCrumbling != SIZE_MAX || lastPostSplitCrumbling != SIZE_MAX) {
+        for (size_t i = 0u; i < claimedWorldNodes.size(); ++i) {
+            const auto& n = claimedWorldNodes[i];
+            if (n.TimestampIndex == UINT32_MAX) continue;
+            if (i < split) {
+                const bool afterLastPreOpaque = (lastPreSplitNonCrumblingDraw == SIZE_MAX) || (i > lastPreSplitNonCrumblingDraw);
+                if (afterLastPreOpaque) {
+                    if (firstPreSplitCrumbling != SIZE_MAX) {
+                        relocateTimestampToPreCrumbling[i] = true;
+                    }
+                } else if (firstPreSplitCrumbling != SIZE_MAX && firstPreSplitCrumbling < i) {
+                    crumblingTimestampConflict = true;
+                    break;
+                }
+            } else if (lastPostSplitCrumbling != SIZE_MAX && i < lastPostSplitCrumbling) {
+                crumblingTimestampConflict = true;
+                break;
+            }
+        }
+    }
+
+    const bool canSeparateCrumblingAndTranslucent = !opaqueAfterTranslucent && !crumblingOverwriteHazard && !crumblingTimestampConflict;
+    const bool safeDeferredOrder = canSeparateCrumblingAndTranslucent && solidTerrainNodes <= 1u && cutoutTerrainNodes <= 1u;
 
     const auto& devCaps = graph.Luisa.Caps();
     if (!devCaps.DescriptorIndexing || !devCaps.IndirectDraw || !devCaps.IndirectFirstInstance ||
@@ -1005,18 +1079,111 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     }
 
     const shaders::TitanTileClassifyParams tileParams{canvas.Width, canvas.Height, {0u, 0u}};
-    radray::Rect nextViewport = area;
+    // Resolve exact effective viewport per claimed node, resetting to the full render target at every
+    // original raster-pass boundary (matching RasterPassPlan::Record) while replaying in-pass SetViewport changes.
+    std::pmr::vector<radray::Rect> nodeViewports(claimedWorldNodes.size(), area, &scratch);
+    {
+        const RasterPassPlan* activePass = nullptr;
+        radray::Rect activeVp = area;
+        for (size_t i = 0u; i < claimedWorldNodes.size(); ++i) {
+            const auto& n = claimedWorldNodes[i];
+            if (n.Pass != nullptr && n.Pass != activePass) {
+                activePass = n.Pass;
+                activeVp = area;
+            }
+            if (n.HasViewport) {
+                activeVp = {n.Viewport.X, n.Viewport.Y,
+                            n.Viewport.Width ? n.Viewport.Width : area.Width,
+                            n.Viewport.Height ? n.Viewport.Height : area.Height};
+            }
+            nodeViewports[i] = activeVp;
+        }
+    }
+    const auto sameRect = [](const radray::Rect& a, const radray::Rect& b) noexcept {
+        return a.X == b.X && a.Y == b.Y && a.Width == b.Width && a.Height == b.Height;
+    };
+    const auto pushWithViewport = [&](std::pmr::vector<NodeRef>& dst, radray::Rect& curVp, size_t nodeIdx, const NodeRef& ref) {
+        const radray::Rect vp = nodeViewports[nodeIdx];
+        if (!sameRect(vp, curVp)) {
+            dst.push_back({nullptr, nullptr, true, vp, UINT32_MAX});
+            curVp = vp;
+        }
+        dst.push_back(ref);
+    };
+
     bool ranOrderedForward = false;
+    std::pmr::vector<NodeRef> preSplitCrumblingRefs(&scratch);
+    std::pmr::vector<NodeRef> postSplitCrumblingRefs(&scratch);
+    uint32_t crumblingDrawCount = 0u;
+    if (canSeparateCrumblingAndTranslucent) {
+        radray::Rect preCrumblingViewport = area;
+        radray::Rect postCrumblingViewport = area;
+        for (size_t i = 0u; i < claimedWorldNodes.size(); ++i) {
+            const auto& n = claimedWorldNodes[i];
+            if (relocateTimestampToPreCrumbling[i]) {
+                preSplitCrumblingRefs.push_back({nullptr, nullptr, false, {}, n.TimestampIndex});
+            } else if (IsCrumblingOverlayNode(n)) {
+                if (i < split) {
+                    pushWithViewport(preSplitCrumblingRefs, preCrumblingViewport, i, {nullptr, n.Draw, false, {}, UINT32_MAX});
+                } else {
+                    pushWithViewport(postSplitCrumblingRefs, postCrumblingViewport, i, {nullptr, n.Draw, false, {}, UINT32_MAX});
+                }
+                ++crumblingDrawCount;
+            }
+        }
+    }
 
     if (!safeDeferredOrder) {
-        if (graph.EmitSideEffects && !graph.EmitSideEffects(canvas.First, afterLastClaimed)) return false;
-        if (!claimedWorldNodes.empty()) {
-            std::pmr::vector<NodeRef> allRefs(&scratch);
-            allRefs.reserve(claimedWorldNodes.size());
-            for (const auto& n : claimedWorldNodes) {
-                allRefs.push_back({n.Terrain, n.Draw, n.HasViewport, n.Viewport, n.TimestampIndex});
+        // Mode 2 (canSeparateCrumblingAndTranslucent): preserve ordered forward execution for opaque draws only,
+        // then run DeferredLighting -> Titan.CrumblingOverlay -> Titan.Translucent.
+        // Mode 3 (!canSeparateCrumblingAndTranslucent): conservative full-order forward fallback interleaving
+        // side effects strictly at pass boundaries so original resource versions and timestamp ordering hold.
+        const size_t forwardNodeEnd = canSeparateCrumblingAndTranslucent ? split : claimedWorldNodes.size();
+        const size_t forwardSideEffectEnd = canSeparateCrumblingAndTranslucent ? splitCmd : afterLastClaimed;
+        std::pmr::vector<size_t> forwardNodeIndices(&scratch);
+        forwardNodeIndices.reserve(forwardNodeEnd);
+        for (size_t i = 0u; i < forwardNodeEnd; ++i) {
+            const auto& n = claimedWorldNodes[i];
+            if (n.HasViewport) continue;
+            if (canSeparateCrumblingAndTranslucent && (IsCrumblingOverlayNode(n) || relocateTimestampToPreCrumbling[i])) {
+                continue;
             }
-            nextViewport = AddGeometryPass(graph, "Titan.ForwardOrdered0A", allRefs, preHdr0A, reactive, mainDepth, area, area, false, 0.0f);
+            forwardNodeIndices.push_back(i);
+        }
+        size_t emittedCursor = canvas.First;
+        size_t idx = 0u;
+        while (idx < forwardNodeIndices.size()) {
+            const size_t firstNodeIdx = forwardNodeIndices[idx];
+            const size_t firstPassCmd = std::min(passCmds[firstNodeIdx], forwardSideEffectEnd);
+            if (firstPassCmd > emittedCursor) {
+                if (graph.EmitSideEffects && !graph.EmitSideEffects(emittedCursor, firstPassCmd)) return false;
+                emittedCursor = firstPassCmd;
+            }
+            std::pmr::vector<NodeRef> batchRefs(&scratch);
+            radray::Rect batchVp = area;
+            while (idx < forwardNodeIndices.size()) {
+                const size_t nodeIdx = forwardNodeIndices[idx];
+                const size_t nPassCmd = std::min(passCmds[nodeIdx], forwardSideEffectEnd);
+                if (nPassCmd > emittedCursor) {
+                    if (graph.HasSideEffects && graph.HasSideEffects(emittedCursor, nPassCmd)) {
+                        break;
+                    }
+                    emittedCursor = nPassCmd;
+                }
+                const auto& n = claimedWorldNodes[nodeIdx];
+                if (n.TimestampIndex != UINT32_MAX) {
+                    batchRefs.push_back({nullptr, nullptr, false, {}, n.TimestampIndex});
+                } else {
+                    pushWithViewport(batchRefs, batchVp, nodeIdx, {n.Terrain, n.Draw, false, {}, UINT32_MAX});
+                }
+                ++idx;
+            }
+            if (!batchRefs.empty()) {
+                (void)AddGeometryPass(graph, "Titan.ForwardOrdered0A", batchRefs, preHdr0A, reactive, mainDepth, area, area, false, 0.0f);
+            }
+        }
+        if (emittedCursor < forwardSideEffectEnd) {
+            if (graph.EmitSideEffects && !graph.EmitSideEffects(emittedCursor, forwardSideEffectEnd)) return false;
         }
         ranOrderedForward = true;
     } else {
@@ -1348,18 +1515,24 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         // Path 3: remaining opaque draws (e.g. Sodium VK_INDIRECT / custom-shader mods) -> sentinel Prelit0AColor,
         // then invalidate GBuffer/Velocity on every pixel where a 0A draw won visibility so occluded surfaces never bleed through.
         std::pmr::vector<NodeRef> prelit0ANodes(&scratch);
+        radray::Rect prelitVp = area;
         bool hasPrelit0ADraws = false;
         for (size_t i = 0; i < split; ++i) {
-            if (visHandled[i] || rigidHandled[i]) continue;
+            if (visHandled[i] || rigidHandled[i] || relocateTimestampToPreCrumbling[i]) continue;
             const auto& n = opaqueWorldNodes[i];
-            if (n.Terrain || n.Draw) hasPrelit0ADraws = true;
-            prelit0ANodes.push_back({n.Terrain, n.Draw, n.HasViewport, n.Viewport, n.TimestampIndex});
+            if (n.HasViewport || IsCrumblingOverlayNode(n)) continue;
+            if (n.TimestampIndex != UINT32_MAX) {
+                prelit0ANodes.push_back({nullptr, nullptr, false, {}, n.TimestampIndex});
+            } else {
+                if (n.Terrain || n.Draw) hasPrelit0ADraws = true;
+                pushWithViewport(prelit0ANodes, prelitVp, i, {n.Terrain, n.Draw, false, {}, UINT32_MAX});
+            }
         }
         if (!prelit0ANodes.empty()) {
             if (hasPrelit0ADraws) {
                 const auto prelit0AColor = makeTarget(canvas.Width, canvas.Height, TextureFormat::RGBA16_FLOAT, TextureUse::RenderTarget | TextureUse::Resource);
                 graph.Graph.AddClearColor(prelit0AColor, radray::gpu::ColorClearValue{{0.0f, 0.0f, 0.0f, -1024.0f}}, radray::RDGAttachmentSlice{0, 0, 1});
-                nextViewport = AddGeometryPass(graph, "Titan.Prelit0A", prelit0ANodes, prelit0AColor, reactive, mainDepth, area, area, false, 0.0f);
+                (void)AddGeometryPass(graph, "Titan.Prelit0A", prelit0ANodes, prelit0AColor, reactive, mainDepth, area, area, false, 0.0f);
                 if (!AddLuisaComputePass(
                         graph.Graph,
                         "Titan.Resolve0AOwnership",
@@ -1376,7 +1549,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                     return false;
                 }
             } else {
-                nextViewport = AddGeometryPass(graph, "Titan.Prelit0A", prelit0ANodes, preHdr0A, reactive, mainDepth, area, area, false, 0.0f);
+                (void)AddGeometryPass(graph, "Titan.Prelit0A", prelit0ANodes, preHdr0A, reactive, mainDepth, area, area, false, 0.0f);
             }
         }
     }
@@ -1606,25 +1779,42 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     if (finalHiZ.IsValid()) {
         postOpaqueDepth = finalHiZ;
         postOpaqueDepthIsColor = true;
-    } else if (!ranOrderedForward && !translucentWorldNodes.empty() && isOpaqueDepthDebugView) {
+    } else if (canSeparateCrumblingAndTranslucent && !translucentWorldNodes.empty() && isOpaqueDepthDebugView) {
         if (!_cull.BuildOpaqueDepthSnapshot(graph, mainDepth, canvas.Width, canvas.Height, postOpaqueDepth)) {
             return false;
         }
         postOpaqueDepthIsColor = true;
     }
 
-    // Forward translucent overlay (ordered water/glass/particles) on (HdrColor, Reactive, MainDepth).
-    if (!ranOrderedForward) {
+    // Dedicated physical block-breaking crack overlay + forward translucent overlay (ordered water/glass/particles).
+    if (canSeparateCrumblingAndTranslucent) {
+        if (!preSplitCrumblingRefs.empty()) {
+            (void)AddGeometryPass(graph, "Titan.CrumblingOverlay", preSplitCrumblingRefs, hdrColor, reactive, mainDepth, area, area, false, 0.0f, true);
+        }
         if (graph.EmitSideEffects && !graph.EmitSideEffects(splitCmd, afterLastClaimed)) return false;
+        if (!postSplitCrumblingRefs.empty()) {
+            (void)AddGeometryPass(graph, "Titan.CrumblingOverlay", postSplitCrumblingRefs, hdrColor, reactive, mainDepth, area, area, false, 0.0f, true);
+        }
         if (!translucentWorldNodes.empty()) {
             std::pmr::vector<NodeRef> transRefs(&scratch);
             transRefs.reserve(translucentWorldNodes.size());
-            for (const auto& n : translucentWorldNodes) {
-                transRefs.push_back({n.Terrain, n.Draw, n.HasViewport, n.Viewport, n.TimestampIndex});
+            radray::Rect transVp = area;
+            for (size_t i = split; i < claimedWorldNodes.size(); ++i) {
+                const auto& n = claimedWorldNodes[i];
+                if (n.HasViewport || IsCrumblingOverlayNode(n)) continue;
+                if (n.TimestampIndex != UINT32_MAX) {
+                    transRefs.push_back({nullptr, nullptr, false, {}, n.TimestampIndex});
+                } else {
+                    pushWithViewport(transRefs, transVp, i, {n.Terrain, n.Draw, false, {}, UINT32_MAX});
+                }
             }
-            (void)AddGeometryPass(graph, "Titan.Translucent", transRefs, hdrColor, reactive, mainDepth, area, nextViewport, false, 0.0f);
+            if (!transRefs.empty()) {
+                (void)AddGeometryPass(graph, "Titan.Translucent", transRefs, hdrColor, reactive, mainDepth, area, area, false, 0.0f);
+            }
         }
     }
+    _pendingFrame.RanOrderedForward = ranOrderedForward;
+    _pendingFrame.CrumblingOverlayDraws = canSeparateCrumblingAndTranslucent ? crumblingDrawCount : 0u;
 
     // Post-process: histogram auto-exposure, Dual-Filter physical bloom, 6 view transforms & 18 world AOVs.
     const bool wireframe = frame.Scene && frame.Scene->WireframeEnabled();

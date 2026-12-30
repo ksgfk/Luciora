@@ -11,6 +11,7 @@ import com.mojang.renderpearl.api.pipeline.PolygonMode;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.bridge.DrawWriter;
+import dev.luciora.client.renderpearl.CanvasPolicy;
 import dev.luciora.client.terrain.TerrainGate;
 
 import java.lang.ref.WeakReference;
@@ -33,6 +34,8 @@ import net.minecraft.server.packs.resources.PreparableReloadListener;
 
 public final class Pipelines {
     private static final int MAX_ABANDONED_SOURCES = 64;
+    private static final String CRUMBLING_VERTEX = "minecraft:shaders/core/rendertype_crumbling.vsh";
+    private static final String CRUMBLING_FRAGMENT = "minecraft:shaders/core/rendertype_crumbling.fsh";
     private static final Map<ShaderSource, ShaderOrigins> SOURCES = new IdentityHashMap<>();
     private static final Map<ShaderSource, ReloadAttempt> PENDING_ATTEMPTS = new IdentityHashMap<>();
     private static final List<WeakReference<ShaderSource>> ABANDONED_SOURCES = new ArrayList<>(4);
@@ -233,6 +236,7 @@ public final class Pipelines {
     }
 
     private static final Map<RenderPipeline, String> TERRAIN = new IdentityHashMap<>();
+    private static final Map<RenderPipeline, String> CRUMBLING = new IdentityHashMap<>();
     private static final Map<RenderPipeline, String> SIGNATURES = new IdentityHashMap<>();
     private static final Map<RenderPipeline, Boolean> RIGID = new IdentityHashMap<>();
     private static volatile boolean extendedTerrainColors;
@@ -287,6 +291,33 @@ public final class Pipelines {
     public static synchronized boolean supportsZeroBaseTerrain(RenderPipeline pipeline, ShaderSource source) {
         // This proves the packed vertex addressing contract only. The batch still has to prove each baseVertex.
         return TERRAIN.containsKey(pipeline) && !pipeline.getVertexFormatBindings().isEmpty() && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.CHUNK_DATA_INSTANCED && rejectedSource(pipeline, source, true) == null;
+    }
+
+    public static synchronized void crumbling(RenderPipeline pipeline, boolean nonOit) {
+        if (pipeline == null) {
+            return;
+        }
+        factory(pipeline, false, true, false, false);
+        if (nonOit && CanvasPolicy.isCrumblingOverlayState(pipeline)) {
+            CRUMBLING.computeIfAbsent(pipeline, Pipelines::signature);
+        }
+    }
+
+    /**
+     * Positive provenance proof for vanilla block-breaking crumbling overlay pipelines.
+     * Requires canonical RenderPipelines.crumbling(null) factory registration, unmodified signature,
+     * exact overlay raster state, and vanilla shader/include origins on the evaluated ShaderSource.
+     */
+    public static synchronized boolean crumblingOverlay(RenderPipeline pipeline, ShaderSource source) {
+        if (pipeline == null || source == null || isAbandonedSource(source) || !CanvasPolicy.isCrumblingOverlayState(pipeline)) {
+            return false;
+        }
+        String expected = CRUMBLING.get(pipeline);
+        if (expected == null || !expected.equals(signature(pipeline))) {
+            return false;
+        }
+        ShaderOrigins origins = SOURCES.get(source);
+        return origins != null && origins.vanilla(CRUMBLING_VERTEX) && origins.vanilla(CRUMBLING_FRAGMENT);
     }
 
     public static synchronized boolean trusted(RenderPipeline pipeline, ShaderSource source) {

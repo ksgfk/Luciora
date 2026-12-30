@@ -67,6 +67,7 @@ final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.Pipel
     private final Consumer<LucioraPipeline> onClose;
     final String location;
     final boolean uiBlend;
+    final boolean crumblingOverlay;
     private final CanvasVetoReason canvasVeto;
     private final LucioraPrograms.Preparation prepared;
     private final LucioraPipeline zeroBase;
@@ -88,8 +89,9 @@ final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.Pipel
         this.owner = owner;
         this.linearOps = null;
         this.location = pipeline.getLocation().toString();
-        this.canvasVeto = CanvasPolicy.evaluate(pipeline);
         this.prepared = layout.prepared;
+        this.crumblingOverlay = prepared.crumblingOverlay() && CanvasPolicy.isCrumblingOverlayState(pipeline);
+        this.canvasVeto = CanvasPolicy.evaluate(pipeline, this.crumblingOverlay);
         uiBlend = layout.uiBlend;
         this.topology = pipeline.getPrimitiveTopology();
         this.pushBytes = pipeline.pushConstantSize();
@@ -105,7 +107,7 @@ final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.Pipel
         String cutoutValue = pipeline.getShaderDefines().values().get("ALPHA_CUTOUT");
         boolean cutout = cutoutValue != null || shader.endsWith("_cutout");
         boolean blended = !colors.isEmpty() && colors.getFirst() != null && colors.getFirst().blendFunction().isPresent();
-        alphaMode = blended ? 2 : cutout ? 1 : 0;
+        alphaMode = computeAlphaMode(pipeline);
         float parsedCutoff = cutout ? 0.5f : blended ? 0.1f : 0.0f;
         if (cutoutValue != null) {
             try {
@@ -199,16 +201,28 @@ final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.Pipel
         this.atlasRoute = -1;
         this.lightRoute = -1;
         this.overlayRoute = -1;
-        this.alphaMode = 0;
+        this.alphaMode = computeAlphaMode(pipeline);
         this.alphaCutoff = 0.0F;
         this.topology = pipeline.getPrimitiveTopology();
         this.onClose = null;
         this.location = pipeline.getLocation().toString();
         this.uiBlend = false;
-        this.canvasVeto = CanvasPolicy.evaluate(pipeline);
         this.prepared = Objects.requireNonNull(prepared, "prepared");
+        this.crumblingOverlay = prepared.crumblingOverlay() && CanvasPolicy.isCrumblingOverlayState(pipeline);
+        this.canvasVeto = CanvasPolicy.evaluate(pipeline, this.crumblingOverlay);
         this.zeroBase = zeroBase;
         attachCanvasPrewarmer(prewarmer, prewarmScope);
+    }
+
+    private static int computeAlphaMode(RenderPipeline pipeline) {
+        var colors = pipeline.getColorTargetStates();
+        if (!colors.isEmpty() && colors.getFirst() != null && colors.getFirst().blendFunction().isPresent()) {
+            return 2;
+        }
+        var vertex = pipeline.getShaders().get(ShaderType.VERTEX);
+        String shader = vertex == null ? "" : vertex.toString();
+        String cutoutValue = pipeline.getShaderDefines().values().get("ALPHA_CUTOUT");
+        return (cutoutValue != null || shader.endsWith("_cutout")) ? 1 : 0;
     }
 
     static LucioraPipeline createForTest(
@@ -468,9 +482,29 @@ final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.Pipel
         }
         int[] words = Arrays.copyOf(source, source.length + 9);
         words[8] = 2;
-        words[source.length - 9] = NativeTexture.Format.RGBA16F.ordinal();
+        int color0 = source.length - 9;
+        words[color0] = NativeTexture.Format.RGBA16F.ordinal();
         words[source.length] = NativeTexture.Format.R8.ordinal();
         words[source.length + 1] = 1;
+        if (crumblingOverlay) {
+            // Target 0 (hdrColor): RGB = Zero * Src + SrcColor * DstColor; Alpha = Zero * Src + One * DstAlpha.
+            words[color0 + 1] = 15;
+            words[color0 + 2] = 1;
+            words[color0 + 3] = 0; // ZERO
+            words[color0 + 4] = 2; // SRC_COLOR
+            words[color0 + 5] = 0; // ADD
+            words[color0 + 6] = 0; // ZERO
+            words[color0 + 7] = 1; // ONE
+            words[color0 + 8] = 0; // ADD
+            // Target 1 (reactive): R = max(Src, Dst) so neutral non-crack pixels preserve higher existing reactivity.
+            words[source.length + 2] = 1;
+            words[source.length + 3] = 1; // ONE
+            words[source.length + 4] = 1; // ONE
+            words[source.length + 5] = 4; // MAX
+            words[source.length + 6] = 1; // ONE
+            words[source.length + 7] = 1; // ONE
+            words[source.length + 8] = 4; // MAX
+        }
         if (linearOps != null) {
             return linearOps.registerMaterialPipeline(artifact.pack(), pass.shader(), pass.mode(), program.program(), pass.mask(), words);
         }

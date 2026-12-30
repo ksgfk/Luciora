@@ -17,7 +17,8 @@ enum class SemanticKind : uint32_t {
     Rigid = 1,
     Particle = 2,
     ExternalTerrain = 3,
-    ManagedTerrain = 4
+    ManagedTerrain = 4,
+    CrumblingOverlay = 5
 };
 
 struct WorldDraw {

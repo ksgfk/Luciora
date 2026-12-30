@@ -179,6 +179,9 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         if (!(buffer instanceof NativeBuffer resource))
             throw new IllegalArgumentException("Invalid GPU buffer");
         tape.validateBuffer(resource, offset, size, usage);
+        if (pipeline.crumblingOverlay) {
+            tape.trackCrumblingBuffer(resource, offset, size);
+        }
         tape.retain(resource);
         binding(entry, at, resource.handle(), kind, slot, format, offset, size);
         entry.set(JAVA_LONG, at + 32, 0);
@@ -206,6 +209,9 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
                     if (!(view.texture() instanceof NativeTexture image))
                         throw new IllegalArgumentException("Invalid input texture");
                     tape.validateTexture(image, pipeline.location);
+                    if (pipeline.crumblingOverlay) {
+                        tape.trackCrumblingTexture(image);
+                    }
                     tape.retain(image);
                     binding(entry, at, 0, 6, route.binding(), route.inputAttachment(), 0, 0);
                     entry.set(JAVA_INT, at + 32, view.baseMipLevel());
@@ -220,6 +226,9 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
                     if (view.isClosed() || sampler.isClosed() || !(view.texture() instanceof NativeTexture image) || ((route.dimension() & 2) != 0) != ((image.flags() & NativeTexture.CUBE) != 0) || (route.dimension() & 1) == 0 && image.arrayLayers() != (route.dimension() == 2 ? 6 : 1))
                         throw new IllegalArgumentException("Invalid sampled texture " + view.texture().getLabel() + " format=" + view.texture().getFormat() + " layers=" + view.texture().getDepthOrLayers() + " closed=" + view.isClosed() + " samplerClosed=" + sampler.isClosed() + " route=" + route);
                     tape.validateTexture(image, pipeline.location);
+                    if (pipeline.crumblingOverlay) {
+                        tape.trackCrumblingTexture(image);
+                    }
                     tape.retain(image);
                     int flags = LucioraSampler.flags(sampler);
                     char sampleType = image.format().sampleType();

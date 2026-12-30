@@ -106,10 +106,15 @@ bool AddTitanRigidGBufferPass(
     auto& scratch = graph.Imports.Slot().GetScratchMemoryResource();
     std::pmr::vector<RigidEntry> entries(&scratch);
     std::array<uint32_t, 4> variantCounts{};
+    const RasterPassPlan* activePass = nullptr;
     radray::Rect activeViewport = area;
 
     for (size_t i = 0; i < opaqueNodes.size(); ++i) {
         const auto& node = opaqueNodes[i];
+        if (node.Pass != nullptr && node.Pass != activePass) {
+            activePass = node.Pass;
+            activeViewport = area;
+        }
         if (node.HasViewport) {
             activeViewport = {node.Viewport.X, node.Viewport.Y,
                               node.Viewport.Width ? node.Viewport.Width : area.Width,
@@ -232,74 +237,74 @@ bool AddTitanRigidGBufferPass(
         },
         +[](RigidGBufferPassData& data, radray::RDGPrepareContext& ctx) noexcept {
             try {
-            using radray::gpu::ColorTargetState;
-            using radray::gpu::TextureFormat;
-            using radray::gpu::VertexFormat;
-            using radray::gpu::VertexStepMode;
-            LuisaGraphicsKey baseKey{};
-            baseKey.ColorTargets.push_back(ColorTargetState::Default(TextureFormat::RGBA8_UNORM));
-            baseKey.ColorTargets.push_back(ColorTargetState::Default(TextureFormat::RGBA16_UINT));
-            baseKey.ColorTargets.push_back(ColorTargetState::Default(TextureFormat::RGBA16_UINT));
-            baseKey.ColorTargets.push_back(ColorTargetState::Default(TextureFormat::RG16_FLOAT));
-            baseKey.ColorTargets.push_back(ColorTargetState::Default(TextureFormat::R8_UNORM));
-            baseKey.DepthStencil = radray::gpu::DepthStencilState{
-                .Format = data.DepthFormat,
-                .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
-            baseKey.DepthStencil->DepthTestEnable = true;
-            baseKey.DepthStencil->DepthWriteEnable = true;
-            baseKey.VertexLayouts.push_back({0u, StaticGeometryRegistry::kModelVertexStride, VertexStepMode::Vertex});
-            baseKey.VertexAttributes.push_back({0u, 0u, "ATTR", 0u, VertexFormat::FLOAT32X3, 0u});
-            baseKey.VertexAttributes.push_back({0u, 20u, "ATTR", 1u, VertexFormat::SNORM8X4, 1u});
-            baseKey.VertexAttributes.push_back({0u, 12u, "ATTR", 4u, VertexFormat::FLOAT32X2, 4u});
+                using radray::gpu::ColorTargetState;
+                using radray::gpu::TextureFormat;
+                using radray::gpu::VertexFormat;
+                using radray::gpu::VertexStepMode;
+                LuisaGraphicsKey baseKey{};
+                baseKey.ColorTargets.push_back(ColorTargetState::Default(TextureFormat::RGBA8_UNORM));
+                baseKey.ColorTargets.push_back(ColorTargetState::Default(TextureFormat::RGBA16_UINT));
+                baseKey.ColorTargets.push_back(ColorTargetState::Default(TextureFormat::RGBA16_UINT));
+                baseKey.ColorTargets.push_back(ColorTargetState::Default(TextureFormat::RG16_FLOAT));
+                baseKey.ColorTargets.push_back(ColorTargetState::Default(TextureFormat::R8_UNORM));
+                baseKey.DepthStencil = radray::gpu::DepthStencilState{
+                    .Format = data.DepthFormat,
+                    .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
+                baseKey.DepthStencil->DepthTestEnable = true;
+                baseKey.DepthStencil->DepthWriteEnable = true;
+                baseKey.VertexLayouts.push_back({0u, StaticGeometryRegistry::kModelVertexStride, VertexStepMode::Vertex});
+                baseKey.VertexAttributes.push_back({0u, 0u, "ATTR", 0u, VertexFormat::FLOAT32X3, 0u});
+                baseKey.VertexAttributes.push_back({0u, 20u, "ATTR", 1u, VertexFormat::SNORM8X4, 1u});
+                baseKey.VertexAttributes.push_back({0u, 12u, "ATTR", 4u, VertexFormat::FLOAT32X2, 4u});
 
-            const auto indexView = FrameIndexView(ctx.ResolveBuffer(data.Indices));
-            std::array<uint32_t, 4> variantSlots{};
-            for (size_t i = 0; i < data.Entries.size(); ++i) {
-                const auto& e = data.Entries[i];
-                const size_t v = RigidVariantIndex(e.Cutout, e.LinearFilter);
-                LuisaGraphicsKey key = baseKey;
-                key.Primitive.Cull = e.Cull;
-                key.Primitive.FaceClockwise = e.FrontFace;
-                auto* pso = data.Programs[v].Graphics(key);
-                if (!pso) return false;
+                const auto indexView = FrameIndexView(ctx.ResolveBuffer(data.Indices));
+                std::array<uint32_t, 4> variantSlots{};
+                for (size_t i = 0; i < data.Entries.size(); ++i) {
+                    const auto& e = data.Entries[i];
+                    const size_t v = RigidVariantIndex(e.Cutout, e.LinearFilter);
+                    LuisaGraphicsKey key = baseKey;
+                    key.Primitive.Cull = e.Cull;
+                    key.Primitive.FaceClockwise = e.FrontFace;
+                    auto* pso = data.Programs[v].Graphics(key);
+                    if (!pso) return false;
 
-                auto& outP = data.Prepared[i];
-                outP = {};
-                outP.Pso = pso;
-                outP.IndexView = indexView;
-                outP.Viewport = e.Viewport;
-                outP.Scissor = e.Scissor;
-                outP.IndexCount = e.Batch->IndexCount;
-                outP.InstanceCount = e.Batch->Count;
-                auto meshSlice = ctx.ResolveBuffer(e.MeshPage);
-                meshSlice.Offset += e.Batch->MeshOffset;
-                meshSlice.Size = e.Batch->MeshBytes;
-                outP.VertexStreams[0] = {0u, FrameVertexView(meshSlice)};
+                    auto& outP = data.Prepared[i];
+                    outP = {};
+                    outP.Pso = pso;
+                    outP.IndexView = indexView;
+                    outP.Viewport = e.Viewport;
+                    outP.Scissor = e.Scissor;
+                    outP.IndexCount = e.Batch->IndexCount;
+                    outP.InstanceCount = e.Batch->Count;
+                    auto meshSlice = ctx.ResolveBuffer(e.MeshPage);
+                    meshSlice.Offset += e.Batch->MeshOffset;
+                    meshSlice.Size = e.Batch->MeshBytes;
+                    outP.VertexStreams[0] = {0u, FrameVertexView(meshSlice)};
 
-                auto* albedoView = GetSamplingView(ctx, *e.AlbedoRaw, e.Albedo, e.AlbedoSampling);
-                if (!albedoView) return false;
-                const LuisaTextureInput albedoIn{
-                    .Texture = e.Albedo,
-                    .MaxAnisotropy = std::max(1u, e.AlbedoSampling.max_anisotropy),
-                    .ExplicitReadView = albedoView};
-                LuisaTextureInput overlayIn{.Texture = e.Overlay};
-                if (e.HasOverlay && e.OverlayRaw) {
-                    auto* ovView = GetSamplingView(ctx, *e.OverlayRaw, e.Overlay, e.OverlaySampling);
-                    if (!ovView) return false;
-                    overlayIn.ExplicitReadView = ovView;
+                    auto* albedoView = GetSamplingView(ctx, *e.AlbedoRaw, e.Albedo, e.AlbedoSampling);
+                    if (!albedoView) return false;
+                    const LuisaTextureInput albedoIn{
+                        .Texture = e.Albedo,
+                        .MaxAnisotropy = std::max(1u, e.AlbedoSampling.max_anisotropy),
+                        .ExplicitReadView = albedoView};
+                    LuisaTextureInput overlayIn{.Texture = e.Overlay};
+                    if (e.HasOverlay && e.OverlayRaw) {
+                        auto* ovView = GetSamplingView(ctx, *e.OverlayRaw, e.Overlay, e.OverlaySampling);
+                        if (!ovView) return false;
+                        overlayIn.ExplicitReadView = ovView;
+                    }
+
+                    auto pp = data.PixelParams;
+                    pp.AlphaCutoff = e.AlphaCutoff;
+                    pp.CompanionFlags = (e.HasOverlay ? 1u : 0u) |
+                                        (e.Cutout ? 6u : 0u) |
+                                        (e.Cull == radray::gpu::CullMode::None ? 8u : 0u);
+                    const LuisaBufferInput instIn{.Buffer = data.Instances, .Offset = e.Batch->InstanceOffset, .Size = e.Batch->InstanceBytes};
+                    const LuisaBufferInput matIn{.Buffer = data.Materials};
+                    const auto args = BindLuisaArgs(data.Programs[v], data.VertexParams, instIn, pp, matIn, albedoIn, overlayIn);
+                    if (!PrepareLuisaBinding(ctx, args, data.Globals[v], variantSlots[v]++, outP.Prepared)) return false;
                 }
-
-                auto pp = data.PixelParams;
-                pp.AlphaCutoff = e.AlphaCutoff;
-                pp.CompanionFlags = (e.HasOverlay ? 1u : 0u) |
-                                    (e.Cutout ? 6u : 0u) |
-                                    (e.Cull == radray::gpu::CullMode::None ? 8u : 0u);
-                const LuisaBufferInput instIn{.Buffer = data.Instances, .Offset = e.Batch->InstanceOffset, .Size = e.Batch->InstanceBytes};
-                const LuisaBufferInput matIn{.Buffer = data.Materials};
-                const auto args = BindLuisaArgs(data.Programs[v], data.VertexParams, instIn, pp, matIn, albedoIn, overlayIn);
-                if (!PrepareLuisaBinding(ctx, args, data.Globals[v], variantSlots[v]++, outP.Prepared)) return false;
-            }
-            return true;
+                return true;
             } catch (...) {
                 AbortUnexpectedException("TitanRigidGBuffer::Prepare");
             }

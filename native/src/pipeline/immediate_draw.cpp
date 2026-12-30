@@ -181,6 +181,28 @@ bool ImmediateDraw::FindTextureRoute(uint32_t route, TextureRouteInfo& out) cons
     return false;
 }
 
+bool ImmediateDraw::ReadsBufferRange(const luciora_gpu_buffer* buffer, uint64_t offset, uint64_t size) const noexcept {
+    if (!buffer || !size || !_bindingBytes) return false;
+    const uint64_t writeEnd = (size > UINT64_MAX - offset) ? UINT64_MAX : (offset + size);
+    for (size_t i = 0; i < _resources.size(); ++i) {
+        const auto& r = _resources[i];
+        if (r.Kind >= 5u || r.Buffer != buffer) continue;
+        const auto b = ReadBinding(_bindingBytes, i);
+        if (!b.Size) continue;
+        const uint64_t readEnd = (b.Size > UINT64_MAX - b.Offset) ? UINT64_MAX : (b.Offset + b.Size);
+        if (b.Offset < writeEnd && offset < readEnd) return true;
+    }
+    return false;
+}
+
+bool ImmediateDraw::ReadsTexture(const luciora_gpu_texture* texture) const noexcept {
+    if (!texture) return false;
+    for (const auto& r : _resources) {
+        if (r.Kind == 5u && r.Texture == texture) return true;
+    }
+    return false;
+}
+
 void ImmediateDraw::MeasureInstances(luciora_gpu_frame_metrics& metrics) const noexcept {
     if (_meshPage) {
         auto& quads = _particle ? metrics.particle_quads : metrics.rigid_quads;

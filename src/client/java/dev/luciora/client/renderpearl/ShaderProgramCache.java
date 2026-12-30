@@ -43,6 +43,12 @@ import org.lwjgl.system.SharedLibrary;
 import org.lwjgl.util.shaderc.Shaderc;
 
 final class ShaderProgramCache {
+    private enum CanvasVariant {
+        ORDINARY,
+        LINEAR,
+        CRUMBLING_OVERLAY
+    }
+
     record Artifact(LucioraPrograms.Program program, NativeProgram pack, LucioraPrograms.Program companion) {
     }
 
@@ -81,8 +87,13 @@ final class ShaderProgramCache {
     }
 
     Supplier<Artifact> canvas(RenderPipeline pipeline, ShaderSource source, String vertex, String fragment, boolean trusted, boolean zeroBase) {
+        return canvas(pipeline, source, vertex, fragment, trusted, zeroBase, false);
+    }
+
+    Supplier<Artifact> canvas(RenderPipeline pipeline, ShaderSource source, String vertex, String fragment, boolean trusted, boolean zeroBase, boolean crumblingOverlay) {
         var inputs = GlslInputs.preprocess(pipeline, source, vertex, fragment);
-        String key = "linear1-" + key(pipeline, vertex, fragment, inputs, trusted, zeroBase);
+        String prefix = crumblingOverlay ? "crumbling1-" : "linear1-";
+        String key = prefix + key(pipeline, vertex, fragment, inputs, trusted, zeroBase);
         return () -> {
             try {
                 return compiled.get(key, () -> loadOrCompile(key, inputs, pipeline, trusted, zeroBase));
@@ -146,9 +157,13 @@ final class ShaderProgramCache {
         var result = GlslTranslator.translate(inputs, pipeline, trusted, zeroBase);
         byte[] hints = JSON.toJson(result.hints()).getBytes(StandardCharsets.UTF_8);
         String shader = shaderId(key, hints);
-        boolean canvas = key.startsWith("linear1-");
-        var ordinary = stages(result.ordinary(), canvas);
-        var pairs = result.companion() == null ? List.of(ordinary) : List.of(ordinary, stages(result.companion(), canvas));
+        CanvasVariant variant = key.startsWith("crumbling1-")
+            ? CanvasVariant.CRUMBLING_OVERLAY
+            : key.startsWith("linear1-")
+                ? CanvasVariant.LINEAR
+                : CanvasVariant.ORDINARY;
+        var ordinary = stages(result.ordinary(), variant);
+        var pairs = result.companion() == null ? List.of(ordinary) : List.of(ordinary, stages(result.companion(), variant));
         var pack = environment.compileProgram(shader, pairs);
         Files.createDirectories(directory);
         var archive = Files.createTempFile(directory, ".glsl-", ".zip");
@@ -175,15 +190,18 @@ final class ShaderProgramCache {
         }
     }
 
-    private NativeProgram.Stages stages(SpirvPipelineTransformer.Program program, boolean canvas) {
+    private NativeProgram.Stages stages(SpirvPipelineTransformer.Program program, CanvasVariant variant) {
         boolean dx = environment.backend() == NativeEnvironment.Backend.D3D12;
         byte[] vertex = dx ? program.vertex().d3d() : program.vertex().vulkan();
         byte[] pixel = dx ? program.fragment().d3d() : program.fragment().vulkan();
-        if (canvas) {
+        if (variant != CanvasVariant.ORDINARY) {
             if (program.pixelLocalFragment() != null) {
                 throw new IllegalArgumentException("Pixel local subpass");
             }
-            return new NativeProgram.Stages(vertex, SpirvPipelineTransformer.canvas(pixel), null);
+            byte[] derived = variant == CanvasVariant.CRUMBLING_OVERLAY
+                ? SpirvPipelineTransformer.crumblingOverlay(pixel)
+                : SpirvPipelineTransformer.canvas(pixel);
+            return new NativeProgram.Stages(vertex, derived, null);
         }
         return new NativeProgram.Stages(vertex, pixel, dx ? null : program.pixelLocalFragment());
     }

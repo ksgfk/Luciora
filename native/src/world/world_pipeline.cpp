@@ -3,6 +3,16 @@
 #include "world/world_pipeline_registry.h"
 
 namespace luciora {
+bool IsCrumblingOverlayNode(const WorldNode& node) noexcept {
+    if (!node.ClaimedCanvas || node.Semantic != SemanticKind::CrumblingOverlay || !node.Draw) {
+        return false;
+    }
+    const auto* state = node.Draw->PipelineState();
+    return state != nullptr && state->Colors.size() == 2u && state->Depth.has_value() &&
+           state->Depth->DepthTestEnable && !state->Depth->DepthWriteEnable &&
+           !state->Depth->Stencil.has_value();
+}
+
 TranslucencyRequirements WorldPipeline::Translucency() const noexcept {
     return {};
 }

@@ -15,6 +15,8 @@
 #include "pipeline/raster_records.h"
 #include "program/immediate_pipeline.h"
 #include "program/luisa_program.h"
+#include "program/rhi_pipeline_library.h"
+#include "program/rhi_program.h"
 #include "shader/titan_cull_shaders.h"
 #include "shader/titan_lighting_shaders.h"
 #include "shader/titan_pipeline_shaders.h"
@@ -378,6 +380,7 @@ public:
             if (worldPipe) worldPipe->RollbackFrameState();
             return;
         }
+        params.Timestamps->Resolve(graph);
 
         auto copyTex = [&](radray::RDGTextureHandle src, radray::gpu::Buffer* dstBuf, bool depth) {
             if (!src.IsValid() || !dstBuf) return;
@@ -455,6 +458,9 @@ public:
         if (_hasPendingTerrainIndices) {
             _terrainIndices = std::move(_pendingTerrainIndices);
             _hasPendingTerrainIndices = false;
+        }
+        if (Active && Active->Timestamps) {
+            Active->Timestamps->Submitted(1u);
         }
         if (worldPipe) {
             worldPipe->CommitFrameState();
@@ -862,7 +868,9 @@ struct TestHarness {
         FrameReadout* out,
         std::span<const radray::byte> instanceData = {},
         bool forceFailSubmit = false,
-        const std::function<bool()>& beforeRollback = {}) {
+        const std::function<bool()>& beforeRollback = {},
+        std::span<const luciora_gpu_timestamp_write> queries = {},
+        radray::vector<PublishedTimestamp>* outTimestamps = nullptr) {
         auto& slot = Scheduler->BeginFrame();
         if (!Tape) {
             Tape = radray::make_unique<TapeCompiler>(slot);
@@ -879,6 +887,8 @@ struct TestHarness {
         batch.upload_bytes = uploadData.size();
         batch.instance_uploads = instanceData.empty() ? nullptr : instanceData.data();
         batch.instance_upload_bytes = instanceData.size();
+        batch.queries = queries.empty() ? nullptr : queries.data();
+        batch.query_count = static_cast<uint32_t>(queries.size());
 
         if (!Tape->Compile(batch, FakeOwner, Pipeline->Luisa(), Pipeline->StaticGeometry(), Scene, Readbacks, Timestamps)) {
             std::fprintf(stderr, "world_depth_test: TapeCompiler::Compile failed\n");
@@ -930,6 +940,11 @@ struct TestHarness {
             worldPipe.RollbackFrameState();
             std::fprintf(stderr, "world_depth_test: FrameScheduler::RunFrame failed\n");
             return false;
+        }
+        if (Timestamps.Sequence() != 0u) {
+            radray::vector<PublishedTimestamp> collected;
+            CHECK(Timestamps.Collect(Timestamps.Sequence(), collected));
+            if (outTimestamps) *outTimestamps = std::move(collected);
         }
 
         if (out) {
@@ -18347,6 +18362,1898 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
 
                 pipe.OnDeactivate();
                 std::printf("world_depth_test: %s Suite12.4 CP-05 0B freeze + DirtySectionJournal + rollback PASS\n", backendName);
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // Suite 13: [CP-04] Physical Block-Breaking Crack Overlay (Titan.CrumblingOverlay)
+        // Verifies on D3D12 + Vulkan:
+        //   13.0: IsCrumblingOverlayNode invariants
+        //   13.1: Direct HDR (RGBA16F) + Reactive (R8_UNORM BlendOp::Max) + read-only depth + discard (<0.1)
+        //   13.2: End-to-end TitanWorldPipeline: neutral lossless M==1.0, dark crack attenuation,
+        //         occluded crack depth rejection, and opaque terrain AFTER crumbling staying deferred
+        //   13.3: Translucent draw renders IN FRONT OF cracks even when crumbling appears after translucent
+        //   13.4: ForwardOrdered0A fallback still renders crumbling cleanly without dropping cracks
+        // ---------------------------------------------------------------------
+        {
+            struct OverlayVertex {
+                float Pos[4];
+                float Color[4];
+            };
+            static_assert(sizeof(OverlayVertex) == 32u);
+
+            struct SpvBuilder {
+                uint32_t NextId{1u};
+                std::vector<uint32_t> Caps;
+                std::vector<uint32_t> ExtImports;
+                std::vector<uint32_t> EntryPoints;
+                std::vector<uint32_t> ExecModes;
+                std::vector<uint32_t> Names;
+                std::vector<uint32_t> Decorations;
+                std::vector<uint32_t> Types;
+                std::vector<uint32_t> Code;
+
+                uint32_t Id() { return NextId++; }
+
+                static void Emit(std::vector<uint32_t>& dst, uint32_t op, std::initializer_list<uint32_t> args) {
+                    dst.push_back((static_cast<uint32_t>(args.size() + 1u) << 16u) | op);
+                    for (uint32_t a : args) dst.push_back(a);
+                }
+
+                static void EmitString(std::vector<uint32_t>& dst, uint32_t op, std::initializer_list<uint32_t> prefix,
+                                       std::string_view text, std::initializer_list<uint32_t> suffix) {
+                    const size_t strWords = (text.size() + 4u) / 4u;
+                    std::vector<uint32_t> words;
+                    words.reserve(prefix.size() + strWords + suffix.size());
+                    for (uint32_t p : prefix) words.push_back(p);
+                    const size_t strBase = words.size();
+                    words.resize(strBase + strWords, 0u);
+                    for (size_t i = 0u; i < text.size(); ++i) {
+                        words[strBase + i / 4u] |= static_cast<uint32_t>(static_cast<uint8_t>(text[i])) << ((i % 4u) * 8u);
+                    }
+                    for (uint32_t s : suffix) words.push_back(s);
+                    dst.push_back((static_cast<uint32_t>(words.size() + 1u) << 16u) | op);
+                    dst.insert(dst.end(), words.begin(), words.end());
+                }
+
+                uint32_t ConstF32(uint32_t f32Type, float v) {
+                    const uint32_t id = Id();
+                    Emit(Types, 43u, {f32Type, id, std::bit_cast<uint32_t>(v)});
+                    return id;
+                }
+
+                std::vector<uint32_t> Finish() const {
+                    std::vector<uint32_t> out;
+                    out.push_back(0x07230203u);
+                    out.push_back(0x00010300u);
+                    out.push_back(0u);
+                    out.push_back(NextId);
+                    out.push_back(0u);
+                    out.insert(out.end(), Caps.begin(), Caps.end());
+                    out.insert(out.end(), ExtImports.begin(), ExtImports.end());
+                    Emit(out, 14u, {0u, 1u});  // OpMemoryModel Logical GLSL450
+                    out.insert(out.end(), EntryPoints.begin(), EntryPoints.end());
+                    out.insert(out.end(), ExecModes.begin(), ExecModes.end());
+                    out.insert(out.end(), Names.begin(), Names.end());
+                    out.insert(out.end(), Decorations.begin(), Decorations.end());
+                    out.insert(out.end(), Types.begin(), Types.end());
+                    out.insert(out.end(), Code.begin(), Code.end());
+                    return out;
+                }
+            };
+
+            const auto buildOverlayVs = [](bool flipY) {
+                SpvBuilder b;
+                SpvBuilder::Emit(b.Caps, 17u, {1u});  // OpCapability Shader
+                const uint32_t tVoid = b.Id();
+                const uint32_t tFn = b.Id();
+                const uint32_t tF32 = b.Id();
+                const uint32_t tVec4 = b.Id();
+                const uint32_t pIn = b.Id();
+                const uint32_t pOut = b.Id();
+                const uint32_t inPos = b.Id();
+                const uint32_t inCol = b.Id();
+                const uint32_t outPos = b.Id();
+                const uint32_t outCol = b.Id();
+                const uint32_t fnId = b.Id();
+                SpvBuilder::Emit(b.Types, 19u, {tVoid});
+                SpvBuilder::Emit(b.Types, 33u, {tFn, tVoid});
+                SpvBuilder::Emit(b.Types, 22u, {tF32, 32u});
+                SpvBuilder::Emit(b.Types, 23u, {tVec4, tF32, 4u});
+                SpvBuilder::Emit(b.Types, 32u, {pIn, 1u, tVec4});
+                SpvBuilder::Emit(b.Types, 32u, {pOut, 3u, tVec4});
+                SpvBuilder::Emit(b.Types, 59u, {pIn, inPos, 1u});
+                SpvBuilder::Emit(b.Types, 59u, {pIn, inCol, 1u});
+                SpvBuilder::Emit(b.Types, 59u, {pOut, outPos, 3u});
+                SpvBuilder::Emit(b.Types, 59u, {pOut, outCol, 3u});
+                SpvBuilder::EmitString(b.EntryPoints, 15u, {0u, fnId}, "VSMain", {inPos, inCol, outPos, outCol});
+                SpvBuilder::Emit(b.Decorations, 71u, {inPos, 30u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {inCol, 30u, 1u});
+                SpvBuilder::Emit(b.Decorations, 71u, {outPos, 11u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {outCol, 30u, 0u});
+
+                SpvBuilder::Emit(b.Code, 54u, {tVoid, fnId, 0u, tFn});
+                SpvBuilder::Emit(b.Code, 248u, {b.Id()});
+                const uint32_t pos = b.Id();
+                const uint32_t col = b.Id();
+                SpvBuilder::Emit(b.Code, 61u, {tVec4, pos, inPos});
+                SpvBuilder::Emit(b.Code, 61u, {tVec4, col, inCol});
+                if (flipY) {
+                    const uint32_t px = b.Id();
+                    const uint32_t py = b.Id();
+                    const uint32_t pz = b.Id();
+                    const uint32_t pw = b.Id();
+                    const uint32_t negY = b.Id();
+                    const uint32_t flipped = b.Id();
+                    SpvBuilder::Emit(b.Code, 81u, {tF32, px, pos, 0u});
+                    SpvBuilder::Emit(b.Code, 81u, {tF32, py, pos, 1u});
+                    SpvBuilder::Emit(b.Code, 81u, {tF32, pz, pos, 2u});
+                    SpvBuilder::Emit(b.Code, 81u, {tF32, pw, pos, 3u});
+                    SpvBuilder::Emit(b.Code, 127u, {tF32, negY, py});  // OpFNegate
+                    SpvBuilder::Emit(b.Code, 80u, {tVec4, flipped, px, negY, pz, pw});
+                    SpvBuilder::Emit(b.Code, 62u, {outPos, flipped});
+                } else {
+                    SpvBuilder::Emit(b.Code, 62u, {outPos, pos});
+                }
+                SpvBuilder::Emit(b.Code, 62u, {outCol, col});
+                SpvBuilder::Emit(b.Code, 253u, {});
+                SpvBuilder::Emit(b.Code, 56u, {});
+                return b.Finish();
+            };
+
+            // Fragment shader matching SpirvPipelineTransformer::crumblingOverlay() exact math + discard (< 0.1).
+            const auto buildCrumblingFs = []() {
+                SpvBuilder b;
+                SpvBuilder::Emit(b.Caps, 17u, {1u});
+                const uint32_t glsl = b.Id();
+                SpvBuilder::EmitString(b.ExtImports, 11u, {glsl}, "GLSL.std.450", {});
+                const uint32_t tVoid = b.Id();
+                const uint32_t tFn = b.Id();
+                const uint32_t tBool = b.Id();
+                const uint32_t tF32 = b.Id();
+                const uint32_t tVec4 = b.Id();
+                const uint32_t pIn = b.Id();
+                const uint32_t pOut4 = b.Id();
+                const uint32_t pOut1 = b.Id();
+                const uint32_t inCol = b.Id();
+                const uint32_t outColor = b.Id();
+                const uint32_t outMask = b.Id();
+                const uint32_t fnId = b.Id();
+                SpvBuilder::Emit(b.Types, 19u, {tVoid});
+                SpvBuilder::Emit(b.Types, 33u, {tFn, tVoid});
+                SpvBuilder::Emit(b.Types, 20u, {tBool});
+                SpvBuilder::Emit(b.Types, 22u, {tF32, 32u});
+                SpvBuilder::Emit(b.Types, 23u, {tVec4, tF32, 4u});
+                SpvBuilder::Emit(b.Types, 32u, {pIn, 1u, tVec4});
+                SpvBuilder::Emit(b.Types, 32u, {pOut4, 3u, tVec4});
+                SpvBuilder::Emit(b.Types, 32u, {pOut1, 3u, tF32});
+                const uint32_t cZero = b.ConstF32(tF32, 0.0f);
+                const uint32_t cOne = b.ConstF32(tF32, 1.0f);
+                const uint32_t cTwo = b.ConstF32(tF32, 2.0f);
+                const uint32_t cGamma = b.ConstF32(tF32, 2.2f);
+                const uint32_t cCut = b.ConstF32(tF32, 0.1f);
+                const uint32_t cQuarter = b.ConstF32(tF32, 0.25f);
+                SpvBuilder::Emit(b.Types, 59u, {pIn, inCol, 1u});
+                SpvBuilder::Emit(b.Types, 59u, {pOut4, outColor, 3u});
+                SpvBuilder::Emit(b.Types, 59u, {pOut1, outMask, 3u});
+                SpvBuilder::EmitString(b.EntryPoints, 15u, {4u, fnId}, "PSMain", {inCol, outColor, outMask});
+                SpvBuilder::Emit(b.ExecModes, 16u, {fnId, 7u});  // OriginUpperLeft
+                SpvBuilder::Emit(b.Decorations, 71u, {inCol, 30u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {outColor, 30u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {outMask, 30u, 1u});
+                SpvBuilder::EmitString(b.Names, 5u, {outMask}, "ReactiveMask", {});
+
+                SpvBuilder::Emit(b.Code, 54u, {tVoid, fnId, 0u, tFn});
+                SpvBuilder::Emit(b.Code, 248u, {b.Id()});
+                const uint32_t col = b.Id();
+                const uint32_t alpha = b.Id();
+                const uint32_t doKill = b.Id();
+                const uint32_t lblKill = b.Id();
+                const uint32_t lblKeep = b.Id();
+                SpvBuilder::Emit(b.Code, 61u, {tVec4, col, inCol});
+                SpvBuilder::Emit(b.Code, 81u, {tF32, alpha, col, 3u});
+                SpvBuilder::Emit(b.Code, 184u, {tBool, doKill, alpha, cCut});  // FOrdLessThan
+                SpvBuilder::Emit(b.Code, 247u, {lblKeep, 0u});                 // OpSelectionMerge
+                SpvBuilder::Emit(b.Code, 250u, {doKill, lblKill, lblKeep});    // OpBranchConditional
+                SpvBuilder::Emit(b.Code, 248u, {lblKill});
+                SpvBuilder::Emit(b.Code, 252u, {});  // OpKill
+                SpvBuilder::Emit(b.Code, 248u, {lblKeep});
+                std::array<uint32_t, 4> ch{};
+                for (uint32_t i = 0u; i < 3u; ++i) {
+                    const uint32_t c = b.Id();
+                    const uint32_t dbl = b.Id();
+                    const uint32_t scaled = b.Id();
+                    const uint32_t pos = b.Id();
+                    const uint32_t below = b.Id();
+                    const uint32_t safeBase = b.Id();
+                    const uint32_t pw = b.Id();
+                    const uint32_t upper = b.Id();
+                    const uint32_t res = b.Id();
+                    SpvBuilder::Emit(b.Code, 81u, {tF32, c, col, i});
+                    SpvBuilder::Emit(b.Code, 133u, {tF32, dbl, c, cTwo});
+                    SpvBuilder::Emit(b.Code, 12u, {tF32, scaled, glsl, 43u, dbl, cZero, cOne});  // FClamp
+                    SpvBuilder::Emit(b.Code, 186u, {tBool, pos, scaled, cZero});                 // FOrdGreaterThan
+                    SpvBuilder::Emit(b.Code, 184u, {tBool, below, scaled, cOne});                // FOrdLessThan
+                    SpvBuilder::Emit(b.Code, 169u, {tF32, safeBase, pos, scaled, cOne});         // Select
+                    SpvBuilder::Emit(b.Code, 12u, {tF32, pw, glsl, 26u, safeBase, cGamma});      // Pow
+                    SpvBuilder::Emit(b.Code, 169u, {tF32, upper, below, pw, cOne});              // Select
+                    SpvBuilder::Emit(b.Code, 169u, {tF32, res, pos, upper, cZero});              // Select
+                    ch[i] = res;
+                }
+                ch[3] = cOne;
+                const uint32_t minRg = b.Id();
+                const uint32_t minRgb = b.Id();
+                const uint32_t dark = b.Id();
+                const uint32_t reactive = b.Id();
+                const uint32_t outVec = b.Id();
+                SpvBuilder::Emit(b.Code, 12u, {tF32, minRg, glsl, 37u, ch[0], ch[1]});             // FMin
+                SpvBuilder::Emit(b.Code, 12u, {tF32, minRgb, glsl, 37u, minRg, ch[2]});            // FMin
+                SpvBuilder::Emit(b.Code, 131u, {tF32, dark, cOne, minRgb});                        // FSub
+                SpvBuilder::Emit(b.Code, 12u, {tF32, reactive, glsl, 43u, dark, cQuarter, cOne});  // FClamp
+                SpvBuilder::Emit(b.Code, 80u, {tVec4, outVec, ch[0], ch[1], ch[2], ch[3]});        // CompositeConstruct
+                SpvBuilder::Emit(b.Code, 62u, {outColor, outVec});
+                SpvBuilder::Emit(b.Code, 62u, {outMask, reactive});
+                SpvBuilder::Emit(b.Code, 253u, {});
+                SpvBuilder::Emit(b.Code, 56u, {});
+                return b.Finish();
+            };
+
+            const auto buildTranslucentFs = []() {
+                SpvBuilder b;
+                SpvBuilder::Emit(b.Caps, 17u, {1u});
+                const uint32_t tVoid = b.Id();
+                const uint32_t tFn = b.Id();
+                const uint32_t tF32 = b.Id();
+                const uint32_t tVec4 = b.Id();
+                const uint32_t pIn = b.Id();
+                const uint32_t pOut4 = b.Id();
+                const uint32_t pOut1 = b.Id();
+                const uint32_t inCol = b.Id();
+                const uint32_t outColor = b.Id();
+                const uint32_t outMask = b.Id();
+                const uint32_t fnId = b.Id();
+                SpvBuilder::Emit(b.Types, 19u, {tVoid});
+                SpvBuilder::Emit(b.Types, 33u, {tFn, tVoid});
+                SpvBuilder::Emit(b.Types, 22u, {tF32, 32u});
+                SpvBuilder::Emit(b.Types, 23u, {tVec4, tF32, 4u});
+                SpvBuilder::Emit(b.Types, 32u, {pIn, 1u, tVec4});
+                SpvBuilder::Emit(b.Types, 32u, {pOut4, 3u, tVec4});
+                SpvBuilder::Emit(b.Types, 32u, {pOut1, 3u, tF32});
+                const uint32_t cOne = b.ConstF32(tF32, 1.0f);
+                SpvBuilder::Emit(b.Types, 59u, {pIn, inCol, 1u});
+                SpvBuilder::Emit(b.Types, 59u, {pOut4, outColor, 3u});
+                SpvBuilder::Emit(b.Types, 59u, {pOut1, outMask, 3u});
+                SpvBuilder::EmitString(b.EntryPoints, 15u, {4u, fnId}, "PSMain", {inCol, outColor, outMask});
+                SpvBuilder::Emit(b.ExecModes, 16u, {fnId, 7u});
+                SpvBuilder::Emit(b.Decorations, 71u, {inCol, 30u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {outColor, 30u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {outMask, 30u, 1u});
+                SpvBuilder::Emit(b.Code, 54u, {tVoid, fnId, 0u, tFn});
+                SpvBuilder::Emit(b.Code, 248u, {b.Id()});
+                const uint32_t col = b.Id();
+                SpvBuilder::Emit(b.Code, 61u, {tVec4, col, inCol});
+                SpvBuilder::Emit(b.Code, 62u, {outColor, col});
+                SpvBuilder::Emit(b.Code, 62u, {outMask, cOne});
+                SpvBuilder::Emit(b.Code, 253u, {});
+                SpvBuilder::Emit(b.Code, 56u, {});
+                return b.Finish();
+            };
+
+            const auto appendOverlayQuad = [](std::vector<OverlayVertex>& verts, float px0, float py0, float px1, float py1,
+                                              float zNdc, std::array<float, 4> color) {
+                const float x0 = 2.0f * px0 / float(kWidth) - 1.0f;
+                const float x1 = 2.0f * px1 / float(kWidth) - 1.0f;
+                const float y0 = 2.0f * py0 / float(kHeight) - 1.0f;
+                const float y1 = 2.0f * py1 / float(kHeight) - 1.0f;
+                const OverlayVertex bl{{x0, y1, zNdc, 1.0f}, {color[0], color[1], color[2], color[3]}};
+                const OverlayVertex tl{{x0, y0, zNdc, 1.0f}, {color[0], color[1], color[2], color[3]}};
+                const OverlayVertex tr{{x1, y0, zNdc, 1.0f}, {color[0], color[1], color[2], color[3]}};
+                const OverlayVertex br{{x1, y1, zNdc, 1.0f}, {color[0], color[1], color[2], color[3]}};
+                verts.push_back(bl);
+                verts.push_back(tl);
+                verts.push_back(tr);
+                verts.push_back(bl);
+                verts.push_back(tr);
+                verts.push_back(br);
+            };
+
+            // Fragment shader reading crack color from UBO (set 0, binding 0) for ISSUE-3 uniform overwrite tests.
+            const auto buildCrumblingUboFs = []() {
+                SpvBuilder b;
+                SpvBuilder::Emit(b.Caps, 17u, {1u});
+                const uint32_t glsl = b.Id();
+                SpvBuilder::EmitString(b.ExtImports, 11u, {glsl}, "GLSL.std.450", {});
+                const uint32_t tVoid = b.Id();
+                const uint32_t tFn = b.Id();
+                const uint32_t tBool = b.Id();
+                const uint32_t tF32 = b.Id();
+                const uint32_t tU32 = b.Id();
+                const uint32_t tVec4 = b.Id();
+                const uint32_t tUboStruct = b.Id();
+                const uint32_t pIn = b.Id();
+                const uint32_t pOut4 = b.Id();
+                const uint32_t pOut1 = b.Id();
+                const uint32_t pUbo = b.Id();
+                const uint32_t pUboVec4 = b.Id();
+                const uint32_t inCol = b.Id();
+                const uint32_t outColor = b.Id();
+                const uint32_t outMask = b.Id();
+                const uint32_t uboVar = b.Id();
+                const uint32_t fnId = b.Id();
+                SpvBuilder::Emit(b.Types, 19u, {tVoid});
+                SpvBuilder::Emit(b.Types, 33u, {tFn, tVoid});
+                SpvBuilder::Emit(b.Types, 20u, {tBool});
+                SpvBuilder::Emit(b.Types, 22u, {tF32, 32u});
+                SpvBuilder::Emit(b.Types, 21u, {tU32, 32u, 0u});
+                SpvBuilder::Emit(b.Types, 23u, {tVec4, tF32, 4u});
+                SpvBuilder::Emit(b.Types, 30u, {tUboStruct, tVec4});
+                SpvBuilder::Emit(b.Types, 32u, {pIn, 1u, tVec4});
+                SpvBuilder::Emit(b.Types, 32u, {pOut4, 3u, tVec4});
+                SpvBuilder::Emit(b.Types, 32u, {pOut1, 3u, tF32});
+                SpvBuilder::Emit(b.Types, 32u, {pUbo, 2u, tUboStruct});
+                SpvBuilder::Emit(b.Types, 32u, {pUboVec4, 2u, tVec4});
+                const uint32_t cZero = b.ConstF32(tF32, 0.0f);
+                const uint32_t cOne = b.ConstF32(tF32, 1.0f);
+                const uint32_t cTwo = b.ConstF32(tF32, 2.0f);
+                const uint32_t cGamma = b.ConstF32(tF32, 2.2f);
+                const uint32_t cCut = b.ConstF32(tF32, 0.1f);
+                const uint32_t cQuarter = b.ConstF32(tF32, 0.25f);
+                const uint32_t cUZero = b.Id();
+                SpvBuilder::Emit(b.Types, 43u, {tU32, cUZero, 0u});
+                SpvBuilder::Emit(b.Types, 59u, {pIn, inCol, 1u});
+                SpvBuilder::Emit(b.Types, 59u, {pOut4, outColor, 3u});
+                SpvBuilder::Emit(b.Types, 59u, {pOut1, outMask, 3u});
+                SpvBuilder::Emit(b.Types, 59u, {pUbo, uboVar, 2u});
+                SpvBuilder::EmitString(b.EntryPoints, 15u, {4u, fnId}, "PSMain", {inCol, outColor, outMask});
+                SpvBuilder::Emit(b.ExecModes, 16u, {fnId, 7u});
+                SpvBuilder::Emit(b.Decorations, 71u, {inCol, 30u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {outColor, 30u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {outMask, 30u, 1u});
+                SpvBuilder::Emit(b.Decorations, 71u, {tUboStruct, 2u});           // Block
+                SpvBuilder::Emit(b.Decorations, 72u, {tUboStruct, 0u, 35u, 0u});  // Member 0 Offset 0
+                SpvBuilder::Emit(b.Decorations, 71u, {uboVar, 34u, 0u});          // DescriptorSet 0
+                SpvBuilder::Emit(b.Decorations, 71u, {uboVar, 33u, 0u});          // Binding 0
+                SpvBuilder::EmitString(b.Names, 5u, {outMask}, "ReactiveMask", {});
+
+                SpvBuilder::Emit(b.Code, 54u, {tVoid, fnId, 0u, tFn});
+                SpvBuilder::Emit(b.Code, 248u, {b.Id()});
+                const uint32_t ptr = b.Id();
+                const uint32_t col = b.Id();
+                const uint32_t alpha = b.Id();
+                const uint32_t doKill = b.Id();
+                const uint32_t lblKill = b.Id();
+                const uint32_t lblKeep = b.Id();
+                SpvBuilder::Emit(b.Code, 65u, {pUboVec4, ptr, uboVar, cUZero});
+                SpvBuilder::Emit(b.Code, 61u, {tVec4, col, ptr});
+                SpvBuilder::Emit(b.Code, 81u, {tF32, alpha, col, 3u});
+                SpvBuilder::Emit(b.Code, 184u, {tBool, doKill, alpha, cCut});
+                SpvBuilder::Emit(b.Code, 247u, {lblKeep, 0u});
+                SpvBuilder::Emit(b.Code, 250u, {doKill, lblKill, lblKeep});
+                SpvBuilder::Emit(b.Code, 248u, {lblKill});
+                SpvBuilder::Emit(b.Code, 252u, {});
+                SpvBuilder::Emit(b.Code, 248u, {lblKeep});
+                std::array<uint32_t, 4> ch{};
+                for (uint32_t i = 0u; i < 3u; ++i) {
+                    const uint32_t c = b.Id();
+                    const uint32_t dbl = b.Id();
+                    const uint32_t scaled = b.Id();
+                    const uint32_t pos = b.Id();
+                    const uint32_t below = b.Id();
+                    const uint32_t safeBase = b.Id();
+                    const uint32_t pw = b.Id();
+                    const uint32_t upper = b.Id();
+                    const uint32_t res = b.Id();
+                    SpvBuilder::Emit(b.Code, 81u, {tF32, c, col, i});
+                    SpvBuilder::Emit(b.Code, 133u, {tF32, dbl, c, cTwo});
+                    SpvBuilder::Emit(b.Code, 12u, {tF32, scaled, glsl, 43u, dbl, cZero, cOne});
+                    SpvBuilder::Emit(b.Code, 186u, {tBool, pos, scaled, cZero});
+                    SpvBuilder::Emit(b.Code, 184u, {tBool, below, scaled, cOne});
+                    SpvBuilder::Emit(b.Code, 169u, {tF32, safeBase, pos, scaled, cOne});
+                    SpvBuilder::Emit(b.Code, 12u, {tF32, pw, glsl, 26u, safeBase, cGamma});
+                    SpvBuilder::Emit(b.Code, 169u, {tF32, upper, below, pw, cOne});
+                    SpvBuilder::Emit(b.Code, 169u, {tF32, res, pos, upper, cZero});
+                    ch[i] = res;
+                }
+                ch[3] = cOne;
+                const uint32_t minRg = b.Id();
+                const uint32_t minRgb = b.Id();
+                const uint32_t dark = b.Id();
+                const uint32_t reactive = b.Id();
+                const uint32_t outVec = b.Id();
+                SpvBuilder::Emit(b.Code, 12u, {tF32, minRg, glsl, 37u, ch[0], ch[1]});
+                SpvBuilder::Emit(b.Code, 12u, {tF32, minRgb, glsl, 37u, minRg, ch[2]});
+                SpvBuilder::Emit(b.Code, 131u, {tF32, dark, cOne, minRgb});
+                SpvBuilder::Emit(b.Code, 12u, {tF32, reactive, glsl, 43u, dark, cQuarter, cOne});
+                SpvBuilder::Emit(b.Code, 80u, {tVec4, outVec, ch[0], ch[1], ch[2], ch[3]});
+                SpvBuilder::Emit(b.Code, 62u, {outColor, outVec});
+                SpvBuilder::Emit(b.Code, 62u, {outMask, reactive});
+                SpvBuilder::Emit(b.Code, 253u, {});
+                SpvBuilder::Emit(b.Code, 56u, {});
+                return b.Finish();
+            };
+
+            // Fragment shader sampling crack color from Texture2D (set 0, binding 0) + Sampler (set 0, binding 1) for ISSUE-3 texture overwrite tests.
+            const auto buildCrumblingTexFs = []() {
+                SpvBuilder b;
+                SpvBuilder::Emit(b.Caps, 17u, {1u});
+                const uint32_t glsl = b.Id();
+                SpvBuilder::EmitString(b.ExtImports, 11u, {glsl}, "GLSL.std.450", {});
+                const uint32_t tVoid = b.Id();
+                const uint32_t tFn = b.Id();
+                const uint32_t tBool = b.Id();
+                const uint32_t tF32 = b.Id();
+                const uint32_t tVec2 = b.Id();
+                const uint32_t tVec4 = b.Id();
+                const uint32_t tImg = b.Id();
+                const uint32_t tSamp = b.Id();
+                const uint32_t tSampledImg = b.Id();
+                const uint32_t pIn = b.Id();
+                const uint32_t pOut4 = b.Id();
+                const uint32_t pOut1 = b.Id();
+                const uint32_t pImg = b.Id();
+                const uint32_t pSamp = b.Id();
+                const uint32_t inCol = b.Id();
+                const uint32_t outColor = b.Id();
+                const uint32_t outMask = b.Id();
+                const uint32_t texVar = b.Id();
+                const uint32_t sampVar = b.Id();
+                const uint32_t fnId = b.Id();
+                SpvBuilder::Emit(b.Types, 19u, {tVoid});
+                SpvBuilder::Emit(b.Types, 33u, {tFn, tVoid});
+                SpvBuilder::Emit(b.Types, 20u, {tBool});
+                SpvBuilder::Emit(b.Types, 22u, {tF32, 32u});
+                SpvBuilder::Emit(b.Types, 23u, {tVec2, tF32, 2u});
+                SpvBuilder::Emit(b.Types, 23u, {tVec4, tF32, 4u});
+                SpvBuilder::Emit(b.Types, 25u, {tImg, tF32, 1u, 0u, 0u, 0u, 1u, 0u});  // OpTypeImage 2D Sampled
+                SpvBuilder::Emit(b.Types, 26u, {tSamp});                               // OpTypeSampler
+                SpvBuilder::Emit(b.Types, 27u, {tSampledImg, tImg});                   // OpTypeSampledImage
+                SpvBuilder::Emit(b.Types, 32u, {pIn, 1u, tVec4});
+                SpvBuilder::Emit(b.Types, 32u, {pOut4, 3u, tVec4});
+                SpvBuilder::Emit(b.Types, 32u, {pOut1, 3u, tF32});
+                SpvBuilder::Emit(b.Types, 32u, {pImg, 0u, tImg});
+                SpvBuilder::Emit(b.Types, 32u, {pSamp, 0u, tSamp});
+                const uint32_t cZero = b.ConstF32(tF32, 0.0f);
+                const uint32_t cHalf = b.ConstF32(tF32, 0.5f);
+                const uint32_t cOne = b.ConstF32(tF32, 1.0f);
+                const uint32_t cTwo = b.ConstF32(tF32, 2.0f);
+                const uint32_t cGamma = b.ConstF32(tF32, 2.2f);
+                const uint32_t cCut = b.ConstF32(tF32, 0.1f);
+                const uint32_t cQuarter = b.ConstF32(tF32, 0.25f);
+                const uint32_t cUv = b.Id();
+                SpvBuilder::Emit(b.Types, 44u, {tVec2, cUv, cHalf, cHalf});
+                SpvBuilder::Emit(b.Types, 59u, {pIn, inCol, 1u});
+                SpvBuilder::Emit(b.Types, 59u, {pOut4, outColor, 3u});
+                SpvBuilder::Emit(b.Types, 59u, {pOut1, outMask, 3u});
+                SpvBuilder::Emit(b.Types, 59u, {pImg, texVar, 0u});
+                SpvBuilder::Emit(b.Types, 59u, {pSamp, sampVar, 0u});
+                SpvBuilder::EmitString(b.EntryPoints, 15u, {4u, fnId}, "PSMain", {inCol, outColor, outMask});
+                SpvBuilder::Emit(b.ExecModes, 16u, {fnId, 7u});
+                SpvBuilder::Emit(b.Decorations, 71u, {inCol, 30u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {outColor, 30u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {outMask, 30u, 1u});
+                SpvBuilder::Emit(b.Decorations, 71u, {texVar, 34u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {texVar, 33u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {sampVar, 34u, 0u});
+                SpvBuilder::Emit(b.Decorations, 71u, {sampVar, 33u, 1u});
+                SpvBuilder::EmitString(b.Names, 5u, {outMask}, "ReactiveMask", {});
+
+                SpvBuilder::Emit(b.Code, 54u, {tVoid, fnId, 0u, tFn});
+                SpvBuilder::Emit(b.Code, 248u, {b.Id()});
+                const uint32_t imgVal = b.Id();
+                const uint32_t sampVal = b.Id();
+                const uint32_t comb = b.Id();
+                const uint32_t col = b.Id();
+                const uint32_t alpha = b.Id();
+                const uint32_t doKill = b.Id();
+                const uint32_t lblKill = b.Id();
+                const uint32_t lblKeep = b.Id();
+                SpvBuilder::Emit(b.Code, 61u, {tImg, imgVal, texVar});
+                SpvBuilder::Emit(b.Code, 61u, {tSamp, sampVal, sampVar});
+                SpvBuilder::Emit(b.Code, 86u, {tSampledImg, comb, imgVal, sampVal});  // OpSampledImage
+                SpvBuilder::Emit(b.Code, 88u, {tVec4, col, comb, cUv, 2u, cZero});    // OpImageSampleExplicitLod
+                SpvBuilder::Emit(b.Code, 81u, {tF32, alpha, col, 3u});
+                SpvBuilder::Emit(b.Code, 184u, {tBool, doKill, alpha, cCut});
+                SpvBuilder::Emit(b.Code, 247u, {lblKeep, 0u});
+                SpvBuilder::Emit(b.Code, 250u, {doKill, lblKill, lblKeep});
+                SpvBuilder::Emit(b.Code, 248u, {lblKill});
+                SpvBuilder::Emit(b.Code, 252u, {});
+                SpvBuilder::Emit(b.Code, 248u, {lblKeep});
+                std::array<uint32_t, 4> ch{};
+                for (uint32_t i = 0u; i < 3u; ++i) {
+                    const uint32_t c = b.Id();
+                    const uint32_t dbl = b.Id();
+                    const uint32_t scaled = b.Id();
+                    const uint32_t pos = b.Id();
+                    const uint32_t below = b.Id();
+                    const uint32_t safeBase = b.Id();
+                    const uint32_t pw = b.Id();
+                    const uint32_t upper = b.Id();
+                    const uint32_t res = b.Id();
+                    SpvBuilder::Emit(b.Code, 81u, {tF32, c, col, i});
+                    SpvBuilder::Emit(b.Code, 133u, {tF32, dbl, c, cTwo});
+                    SpvBuilder::Emit(b.Code, 12u, {tF32, scaled, glsl, 43u, dbl, cZero, cOne});
+                    SpvBuilder::Emit(b.Code, 186u, {tBool, pos, scaled, cZero});
+                    SpvBuilder::Emit(b.Code, 184u, {tBool, below, scaled, cOne});
+                    SpvBuilder::Emit(b.Code, 169u, {tF32, safeBase, pos, scaled, cOne});
+                    SpvBuilder::Emit(b.Code, 12u, {tF32, pw, glsl, 26u, safeBase, cGamma});
+                    SpvBuilder::Emit(b.Code, 169u, {tF32, upper, below, pw, cOne});
+                    SpvBuilder::Emit(b.Code, 169u, {tF32, res, pos, upper, cZero});
+                    ch[i] = res;
+                }
+                ch[3] = cOne;
+                const uint32_t minRg = b.Id();
+                const uint32_t minRgb = b.Id();
+                const uint32_t dark = b.Id();
+                const uint32_t reactive = b.Id();
+                const uint32_t outVec = b.Id();
+                SpvBuilder::Emit(b.Code, 12u, {tF32, minRg, glsl, 37u, ch[0], ch[1]});
+                SpvBuilder::Emit(b.Code, 12u, {tF32, minRgb, glsl, 37u, minRg, ch[2]});
+                SpvBuilder::Emit(b.Code, 131u, {tF32, dark, cOne, minRgb});
+                SpvBuilder::Emit(b.Code, 12u, {tF32, reactive, glsl, 43u, dark, cQuarter, cOne});
+                SpvBuilder::Emit(b.Code, 80u, {tVec4, outVec, ch[0], ch[1], ch[2], ch[3]});
+                SpvBuilder::Emit(b.Code, 62u, {outColor, outVec});
+                SpvBuilder::Emit(b.Code, 62u, {outMask, reactive});
+                SpvBuilder::Emit(b.Code, 253u, {});
+                SpvBuilder::Emit(b.Code, 56u, {});
+                return b.Finish();
+            };
+
+            const bool isD3D12 = (backend == radray::gpu::GpuBackend::D3D12);
+            const auto vsSpv = buildOverlayVs(isD3D12);
+            const auto crumbleFsSpv = buildCrumblingFs();
+            const auto crumbleUboFsSpv = buildCrumblingUboFs();
+            const auto crumbleTexFsSpv = buildCrumblingTexFs();
+            const auto transFsSpv = buildTranslucentFs();
+
+            enum class OverlayPipeMode { Opaque,
+                                         Translucent,
+                                         Crumbling };
+            RhiPipelineLibrary pipeLib(*h->DeviceCtx, suiteCaps);
+            auto registerOverlayPipe = [&](uint64_t matId, std::string_view shaderId, std::span<const uint32_t> fsSpv,
+                                           OverlayPipeMode mode, luciora_gpu_pipeline& outPipe) -> bool {
+                const ProgramInput progIn{vsSpv, fsSpv, {}};
+                radray::vector<radray::byte> packBytes;
+                if (!CompileProgram(shaderId, isD3D12, {&progIn, 1u}, packBytes)) return false;
+                auto source = radray::make_shared<ProgramSource>();
+                if (!ReadProgram(packBytes, source->Pack)) return false;
+                const MaterialChange change = RegisterPackMaterial{matId, source, radray::string{shaderId}};
+                if (!pipeLib.Publish({&change, 1u})) return false;
+
+                using radray::gpu::BlendFactor;
+                using radray::gpu::BlendOperation;
+                const bool crumbling = (mode == OverlayPipeMode::Crumbling);
+                const bool opaque = (mode == OverlayPipeMode::Opaque);
+                const uint32_t vf4 = static_cast<uint32_t>(radray::gpu::VertexFormat::FLOAT32X4);
+                std::vector<uint32_t> words{
+                    0u,                                                                 // TriangleList
+                    0u,                                                                 // Cull=None, Fill, !Points
+                    static_cast<uint32_t>(radray::gpu::CompareFunction::GreaterEqual),  // DepthCompare
+                    opaque ? 1u : 0u,                                                   // writeDepth
+                    crumbling ? std::bit_cast<uint32_t>(10.0f) : 0u,                    // DepthBiasConstant
+                    crumbling ? std::bit_cast<uint32_t>(1.0f) : 0u,                     // DepthBiasSlope
+                    1u,                                                                 // 1 vertex binding
+                    2u,                                                                 // 2 vertex attributes
+                    2u,                                                                 // 2 color targets
+                    // Binding 0: stride=32, per-vertex
+                    0u,
+                    static_cast<uint32_t>(sizeof(OverlayVertex)),
+                    0u,
+                    // Attr 0 (loc 0, offset 0, FLOAT32X4), Attr 1 (loc 1, offset 16, FLOAT32X4)
+                    0u,
+                    0u,
+                    0u,
+                    vf4,
+                    0u,
+                    1u,
+                    16u,
+                    vf4,
+                };
+                if (crumbling) {
+                    // Target 0 (RGBA16F): RGB = Zero*Src + Src*Dst; Alpha = Zero*Src + One*Dst.
+                    words.insert(words.end(), {static_cast<uint32_t>(LUCIORA_GPU_PIXEL_RGBA16F), 15u, 1u,
+                                               static_cast<uint32_t>(BlendFactor::Zero), static_cast<uint32_t>(BlendFactor::Src), static_cast<uint32_t>(BlendOperation::Add),
+                                               static_cast<uint32_t>(BlendFactor::Zero), static_cast<uint32_t>(BlendFactor::One), static_cast<uint32_t>(BlendOperation::Add),
+                                               // Target 1 (R8): BlendOp::Max preserving higher existing reactivity.
+                                               static_cast<uint32_t>(LUCIORA_GPU_PIXEL_R8), 1u, 1u,
+                                               static_cast<uint32_t>(BlendFactor::One), static_cast<uint32_t>(BlendFactor::One), static_cast<uint32_t>(BlendOperation::Max),
+                                               static_cast<uint32_t>(BlendFactor::One), static_cast<uint32_t>(BlendFactor::One), static_cast<uint32_t>(BlendOperation::Max)});
+                } else if (opaque) {
+                    // Opaque Target 0 (RGBA16F): blend disabled; Target 1 (R8): blend disabled.
+                    words.insert(words.end(), {static_cast<uint32_t>(LUCIORA_GPU_PIXEL_RGBA16F), 15u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+                                               static_cast<uint32_t>(LUCIORA_GPU_PIXEL_R8), 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u});
+                } else {
+                    // Translucent Target 0 (RGBA16F): standard SrcAlpha / OneMinusSrcAlpha.
+                    words.insert(words.end(), {static_cast<uint32_t>(LUCIORA_GPU_PIXEL_RGBA16F), 15u, 1u,
+                                               static_cast<uint32_t>(BlendFactor::SrcAlpha), static_cast<uint32_t>(BlendFactor::OneMinusSrcAlpha), static_cast<uint32_t>(BlendOperation::Add),
+                                               static_cast<uint32_t>(BlendFactor::One), static_cast<uint32_t>(BlendFactor::OneMinusSrcAlpha), static_cast<uint32_t>(BlendOperation::Add),
+                                               // Target 1 (R8): overwrite with 1.0.
+                                               static_cast<uint32_t>(LUCIORA_GPU_PIXEL_R8), 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u});
+                }
+
+                luciora_gpu_pipeline_desc desc{};
+                desc.struct_size = sizeof(desc);
+                desc.program = shaderId.data();
+                desc.words = words.data();
+                desc.word_count = static_cast<uint32_t>(words.size());
+                desc.light_mode = "luciora:immediate";
+                desc.variant = "Default";
+                desc.keyword_mask = 0u;
+                outPipe.Owner = h->FakeOwner;
+                outPipe.Live = true;
+                outPipe.MaterialHandle = matId;
+                outPipe.Impl = ImmediatePipeline::Create(h->DeviceCtx->GetDevice(), desc, pipeLib, matId);
+                return outPipe.Impl != nullptr;
+            };
+
+            luciora_gpu_pipeline crumblingPipe{};
+            luciora_gpu_pipeline translucentPipe{};
+            luciora_gpu_pipeline opaquePipe{};
+            luciora_gpu_pipeline crumblingUboPipe{};
+            luciora_gpu_pipeline crumblingTexPipe{};
+            CHECK(registerOverlayPipe(101u, "luciora:test/crumbling_overlay", crumbleFsSpv, OverlayPipeMode::Crumbling, crumblingPipe));
+            CHECK(registerOverlayPipe(102u, "luciora:test/translucent_overlay", transFsSpv, OverlayPipeMode::Translucent, translucentPipe));
+            CHECK(registerOverlayPipe(103u, "luciora:test/opaque_overlay", transFsSpv, OverlayPipeMode::Opaque, opaquePipe));
+            CHECK(registerOverlayPipe(104u, "luciora:test/crumbling_ubo_overlay", crumbleUboFsSpv, OverlayPipeMode::Crumbling, crumblingUboPipe));
+            CHECK(registerOverlayPipe(105u, "luciora:test/crumbling_tex_overlay", crumbleTexFsSpv, OverlayPipeMode::Crumbling, crumblingTexPipe));
+
+            // 13.0: Verify IsCrumblingOverlayNode invariants using a scoped monotonic arena (no PMR leak).
+            {
+                ImmediateDraw dummyDraw{};
+                luciora_gpu_buffer vtxDummy{};
+                vtxDummy.Owner = h->FakeOwner;
+                vtxDummy.Live = true;
+                vtxDummy.Usage = LUCIORA_GPU_BUFFER_VERTEX;
+                vtxDummy.Size = 256u;
+                const std::array<radray::gpu::TextureFormat, 2> kLinFmt{
+                    radray::gpu::TextureFormat::RGBA16_FLOAT, radray::gpu::TextureFormat::R8_UNORM};
+                const RasterPassTargets linTargets{kLinFmt, kWidth, kHeight, nullptr};
+                std::vector<radray::byte> drawRec;
+                wire::Draw d{};
+                d.Opcode = 14u;
+                d.Size = sizeof(wire::Draw) + sizeof(wire::Binding);
+                d.Pipeline = &crumblingPipe;
+                d.Kind = 0u;
+                d.Count = 6u;
+                d.Instances = 1u;
+                d.Scissor = {0, 0, kWidth, kHeight};
+                d.Bindings = 1u;
+                AppendPod(drawRec, d);
+                wire::Binding vb{};
+                vb.Resource = reinterpret_cast<uint64_t>(&vtxDummy);
+                vb.Size = sizeof(OverlayVertex) * 6u;
+                vb.Kind = 0u;
+                vb.Slot = 0u;
+                AppendPod(drawRec, vb);
+                std::array<std::byte, 4096> scratchStorage{};
+                std::pmr::monotonic_buffer_resource mr(scratchStorage.data(), scratchStorage.size());
+                CHECK(dummyDraw.Decode(mr, drawRec, h->FakeOwner, linTargets, {0, 0, kWidth, kHeight},
+                                       h->Pipeline->StaticGeometry(), 0u, LUCIORA_CAP_SAFE_CANVAS_WRAP));
+
+                WorldNode validNode{};
+                validNode.ClaimedCanvas = true;
+                validNode.Semantic = SemanticKind::CrumblingOverlay;
+                validNode.Draw = &dummyDraw;
+                CHECK(IsCrumblingOverlayNode(validNode));
+
+                WorldNode unclaimed = validNode;
+                unclaimed.ClaimedCanvas = false;
+                CHECK(!IsCrumblingOverlayNode(unclaimed));
+
+                WorldNode wrongSem = validNode;
+                wrongSem.Semantic = SemanticKind::None;
+                CHECK(!IsCrumblingOverlayNode(wrongSem));
+
+                WorldNode noDraw = validNode;
+                noDraw.Draw = nullptr;
+                CHECK(!IsCrumblingOverlayNode(noDraw));
+            }
+
+            // Allocate reusable vertex buffers for overlay draws.
+            auto makeVertexBuf = [&](luciora_gpu_buffer& outBuf, std::span<const OverlayVertex> verts) -> bool {
+                outBuf.Owner = h->FakeOwner;
+                outBuf.Live = true;
+                outBuf.Usage = LUCIORA_GPU_BUFFER_VERTEX | LUCIORA_GPU_BUFFER_COPY_DST;
+                outBuf.Size = std::max<uint64_t>(256u, verts.size_bytes());
+                outBuf.Gpu = radray::GpuBuffer::Create(
+                                 h->DeviceCtx->GetDevice(),
+                                 {.Size = outBuf.Size,
+                                  .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::CopyDestination})
+                                 .Release();
+                if (!outBuf.Gpu) return false;
+                std::vector<radray::byte> cmds;
+                std::vector<radray::byte> up;
+                AppendBytes(up, verts.data(), verts.size_bytes());
+                struct WireWrite {
+                    uint32_t Op, Size;
+                    luciora_gpu_buffer* Id;
+                    uint64_t Offset, ByteSize, UploadOffset;
+                } cmd{8u, sizeof(WireWrite), &outBuf, 0u, verts.size_bytes(), 0u};
+                AppendPod(cmds, cmd);
+                return h->ExecuteBatch(*vanilla, cmds, up, false, false, UINT32_MAX, nullptr);
+            };
+
+            // 13.1: Direct RGBA16F + R8_UNORM (BlendOp::Max) + DepthStencilRead + discard (<0.1) readback test.
+            {
+                std::vector<OverlayVertex> verts;
+                // Q1 [0..16): neutral grey 0.5 -> M == 1.0 (lossless!), ReactiveMask == 0.25.
+                appendOverlayQuad(verts, 0.0f, 0.0f, 16.0f, float(kHeight), 0.05f, {0.5f, 0.5f, 0.5f, 1.0f});
+                // Q2 [16..32): dark crack 0.25 -> M == pow(0.5, 2.2), ReactiveMask == 1 - M.
+                appendOverlayQuad(verts, 16.0f, 0.0f, 32.0f, float(kHeight), 0.05f, {0.25f, 0.25f, 0.25f, 1.0f});
+                // Q3 [32..48): pitch-black 0.0 -> M == 0.0 (no NaN!), ReactiveMask == 1.0.
+                appendOverlayQuad(verts, 32.0f, 0.0f, 48.0f, float(kHeight), 0.05f, {0.0f, 0.0f, 0.0f, 1.0f});
+                // Q4 [48..64): alpha 0.05 < 0.1 -> discarded (hdrColor and reactive untouched!).
+                appendOverlayQuad(verts, 48.0f, 0.0f, 64.0f, float(kHeight), 0.05f, {0.0f, 0.0f, 0.0f, 0.05f});
+
+                luciora_gpu_buffer vtxBuf{};
+                CHECK(makeVertexBuf(vtxBuf, verts));
+
+                auto& dev = h->DeviceCtx->GetDevice();
+                const uint64_t hdrRow = uint64_t(kWidth) * 8u;
+                const uint64_t hdrAlign = std::lcm(uint64_t(8u), std::max<uint64_t>(8u, suiteCaps.TextureDataPitchAlignment));
+                const uint32_t hdrPitch = static_cast<uint32_t>((hdrRow + hdrAlign - 1u) / hdrAlign * hdrAlign);
+                const uint64_t r8Row = uint64_t(kWidth);
+                const uint64_t r8Align = std::max<uint64_t>(1u, suiteCaps.TextureDataPitchAlignment);
+                const uint32_t r8Pitch = static_cast<uint32_t>((r8Row + r8Align - 1u) / r8Align * r8Align);
+
+                auto hdrRb = dev.CreateBuffer({.Size = uint64_t(hdrPitch) * kHeight,
+                                               .Memory = radray::gpu::MemoryType::HostReadBack,
+                                               .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                                 .Release();
+                auto r8Rb = dev.CreateBuffer({.Size = uint64_t(r8Pitch) * kHeight,
+                                              .Memory = radray::gpu::MemoryType::HostReadBack,
+                                              .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                                .Release();
+                CHECK(hdrRb && r8Rb);
+
+                struct DirectHook {
+                    TestHarness* Harness{};
+                    luciora_gpu_pipeline* Pipe{};
+                    luciora_gpu_buffer* Vtx{};
+                    uint32_t VertCount{};
+                    radray::gpu::Buffer* HdrRb{};
+                    radray::gpu::Buffer* R8Rb{};
+                } hook{h.get(), &crumblingPipe, &vtxBuf, static_cast<uint32_t>(verts.size()), hdrRb.get(), r8Rb.get()};
+
+                TestFramePipeline::RunParams rp{};
+                rp.HookData = &hook;
+                rp.SetupHook = +[](void* ud, radray::RDGBuilder& graph, radray::FrameSlot& slot) -> bool {
+                    auto* st = static_cast<DirectHook*>(ud);
+                    auto& mem = slot.GetMemoryResource();
+                    using radray::gpu::TextureDimension;
+                    using radray::gpu::TextureFormat;
+                    using radray::gpu::TextureUse;
+                    const auto hdrTex = graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                             .Width = kWidth,
+                                                             .Height = kHeight,
+                                                             .DepthOrArraySize = 1u,
+                                                             .MipLevels = 1u,
+                                                             .SampleCount = 1u,
+                                                             .Format = TextureFormat::RGBA16_FLOAT,
+                                                             .Usage = TextureUse::RenderTarget | TextureUse::CopySource});
+                    const auto reactTex = graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                               .Width = kWidth,
+                                                               .Height = kHeight,
+                                                               .DepthOrArraySize = 1u,
+                                                               .MipLevels = 1u,
+                                                               .SampleCount = 1u,
+                                                               .Format = TextureFormat::R8_UNORM,
+                                                               .Usage = TextureUse::RenderTarget | TextureUse::CopySource | TextureUse::CopyDestination});
+                    const auto depthTex = graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                               .Width = kWidth,
+                                                               .Height = kHeight,
+                                                               .DepthOrArraySize = 1u,
+                                                               .MipLevels = 1u,
+                                                               .SampleCount = 1u,
+                                                               .Format = TextureFormat::D32_FLOAT,
+                                                               .Usage = TextureUse::DepthStencilWrite | TextureUse::DepthStencilRead});
+                    // Clear HDR to (2.0, 1.0, 0.5, 0.75), depth to 0.05, reactive top=0.0 / bottom=0.9 (230/255).
+                    graph.AddClearColor(hdrTex, radray::gpu::ColorClearValue{{2.0f, 1.0f, 0.5f, 0.75f}}, radray::RDGAttachmentSlice{0u, 0u, 1u});
+                    graph.AddClearDepthStencil(depthTex, {0.05f, 0u}, true, false);
+                    std::vector<uint8_t> initReact(size_t(kWidth) * kHeight, 0u);
+                    for (uint32_t y = kHeight / 2u; y < kHeight; ++y) {
+                        std::fill(initReact.begin() + size_t(y) * kWidth, initReact.begin() + size_t(y + 1u) * kWidth, uint8_t(230u));
+                    }
+                    graph.UploadTexture(
+                        reactTex,
+                        {0u, 0u, 0u, 0u, kWidth, kHeight},
+                        radray::RDGTextureUploadSource::OwnedBytes(
+                            radray::vector<radray::byte>(reinterpret_cast<const radray::byte*>(initReact.data()),
+                                                         reinterpret_cast<const radray::byte*>(initReact.data() + initReact.size())),
+                            kWidth));
+
+                    static constexpr std::array<TextureFormat, 2> kFmts{TextureFormat::RGBA16_FLOAT, TextureFormat::R8_UNORM};
+                    auto* targets = FrameArray<RasterPassTargets>(mem, 1u).data();
+                    *targets = {kFmts, kWidth, kHeight, nullptr};
+                    std::vector<radray::byte> rec;
+                    wire::Draw dw{};
+                    dw.Opcode = 14u;
+                    dw.Size = sizeof(wire::Draw) + sizeof(wire::Binding);
+                    dw.Pipeline = st->Pipe;
+                    dw.Kind = 0u;
+                    dw.Count = st->VertCount;
+                    dw.Instances = 1u;
+                    dw.Scissor = {0, 0, kWidth, kHeight};
+                    dw.Bindings = 1u;
+                    AppendPod(rec, dw);
+                    wire::Binding vb{};
+                    vb.Resource = reinterpret_cast<uint64_t>(st->Vtx);
+                    vb.Size = uint64_t(st->VertCount) * sizeof(OverlayVertex);
+                    vb.Kind = 0u;
+                    vb.Slot = 0u;
+                    AppendPod(rec, vb);
+                    auto recBuf = FrameArray<radray::byte>(mem, rec.size());
+                    std::copy(rec.begin(), rec.end(), recBuf.begin());
+                    auto* draw = FrameArray<ImmediateDraw>(mem, 1u).data();
+                    if (!draw->Decode(mem, recBuf, st->Harness->FakeOwner, *targets, {0, 0, kWidth, kHeight},
+                                      st->Harness->Pipeline->StaticGeometry(), 0u, LUCIORA_CAP_SAFE_CANVAS_WRAP)) {
+                        return false;
+                    }
+                    FrameTextureImports imports{graph, slot, st->Harness->Pipeline->Luisa().Caps()};
+                    draw->Import(graph, imports);
+                    struct PassData {
+                        ImmediateDraw* Draw{};
+                    };
+                    auto pass = graph.AddRasterPass(
+                        "Suite13.DirectCrumbling",
+                        PassData{draw},
+                        +[](radray::RDGRasterPassBuilder& b, PassData& d) { d.Draw->Declare(b); },
+                        +[](const PassData& d, radray::RDGRasterPassContext& ctx) noexcept {
+                            auto& enc = ctx.GetEncoder();
+                            enc.SetViewport({0.0f, 0.0f, float(kWidth), float(kHeight), 0.0f, 1.0f});
+                            enc.SetScissor({0, 0, kWidth, kHeight});
+                            ImmediatePassStateCache cache{};
+                            cache.SeedScissor({0, 0, kWidth, kHeight});
+                            return d.Draw->Record(enc, cache) && enc.IsValid();
+                        },
+                        +[](PassData& d, radray::RDGPrepareContext& ctx) noexcept {
+                            return d.Draw->Prepare(ctx, TextureFormat::D32_FLOAT);
+                        });
+                    pass.SetRenderArea({0, 0, kWidth, kHeight});
+                    pass.WriteColor(0, hdrTex, radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store);
+                    pass.WriteColor(1, reactTex, radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store);
+                    pass.SetDepthStencil(depthTex, radray::gpu::TextureSyncState::DepthStencilRead(),
+                                         radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store,
+                                         radray::gpu::LoadAction::DontCare, radray::gpu::StoreAction::Discard, {0.0f, 0u});
+
+                    auto addCopy = [&](radray::RDGTextureHandle srcTex, radray::gpu::Buffer* dstBuf, std::string_view copyName) {
+                        const auto dstH = graph.ImportBuffer(dstBuf, radray::gpu::BufferSyncState::Undefined(), radray::gpu::BufferSyncState::HostRead());
+                        struct Cpy {
+                            radray::RDGTextureHandle Tex;
+                            radray::RDGBufferHandle Buf;
+                            radray::gpu::Texture* Img{};
+                        };
+                        auto cp = graph.AddCopyPass(
+                            copyName, Cpy{srcTex, dstH},
+                            +[](const Cpy& c, radray::RDGCopyPassContext& ctx) noexcept {
+                                const auto s = ctx.ResolveBuffer(c.Buf);
+                                auto& cmd = ctx.GetCommandBuffer();
+                                cmd.CopyTextureToBuffer(s.Buffer.Get(), s.Offset, c.Img, {0u, 1u, 0u, 1u, radray::gpu::TextureAspect::Color});
+                                return cmd.IsValid();
+                            },
+                            +[](Cpy& c, radray::RDGPrepareContext& ctx) noexcept {
+                                c.Img = &ctx.Resolve(c.Tex);
+                                return true;
+                            });
+                        cp.ReadTexture(srcTex, {0u, 1u, 0u, 1u}).WriteBuffer(dstH);
+                        graph.MarkOutput(dstH);
+                    };
+                    addCopy(hdrTex, st->HdrRb, "Suite13.CopyHdr");
+                    addCopy(reactTex, st->R8Rb, "Suite13.CopyReactive");
+                    return true;
+                };
+
+                h->Scheduler->BeginFrame();
+                h->Pipeline->Active = &rp;
+                const auto run = h->Scheduler->RunFrame();
+                h->Scheduler->WaitIdle();
+                h->Pipeline->Active = nullptr;
+                CHECK(run != radray::FrameRunResult::DeviceLost && rp.Ok);
+
+                auto f16ToF32 = [](uint16_t bits) -> float {
+                    const uint32_t sign = static_cast<uint32_t>(bits & 0x8000u) << 16u;
+                    const uint32_t exp = (bits >> 10u) & 0x1Fu;
+                    const uint32_t mant = bits & 0x03FFu;
+                    if (exp == 0u) {
+                        if (mant == 0u) return std::bit_cast<float>(sign);
+                        float v = std::ldexp(static_cast<float>(mant), -24);
+                        return sign ? -v : v;
+                    }
+                    if (exp == 31u) {
+                        const uint32_t out = sign | 0x7F800000u | (mant << 13u);
+                        return std::bit_cast<float>(out);
+                    }
+                    const uint32_t out = sign | ((exp + 112u) << 23u) | (mant << 13u);
+                    return std::bit_cast<float>(out);
+                };
+
+                CHECK(hdrRb->InvalidateMappedRange({0u, uint64_t(hdrPitch) * kHeight}));
+                CHECK(r8Rb->InvalidateMappedRange({0u, uint64_t(r8Pitch) * kHeight}));
+                const auto* hdrBytes = static_cast<const uint8_t*>(hdrRb->GetMappedData().Get());
+                const auto* r8Bytes = static_cast<const uint8_t*>(r8Rb->GetMappedData().Get());
+                auto readHdr = [&](uint32_t x, uint32_t y) -> std::array<float, 4> {
+                    uint16_t raw[4]{};
+                    std::memcpy(raw, hdrBytes + size_t(y) * hdrPitch + size_t(x) * 8u, sizeof(raw));
+                    return {f16ToF32(raw[0]), f16ToF32(raw[1]), f16ToF32(raw[2]), f16ToF32(raw[3])};
+                };
+                auto readReact = [&](uint32_t x, uint32_t y) -> uint8_t {
+                    return r8Bytes[size_t(y) * r8Pitch + size_t(x)];
+                };
+
+                const float expectedM = std::pow(0.5f, 2.2f);
+                const auto q1Top = readHdr(8u, 16u);
+                const auto q1Bot = readHdr(8u, 48u);
+                const auto q2Top = readHdr(24u, 16u);
+                const auto q3Top = readHdr(40u, 16u);
+                const auto q4Top = readHdr(56u, 16u);
+                // Q1 neutral grey (0.5): lossless HDR + reactive=0.25 on top, preserves 0.90 on bottom!
+                CHECK(std::fabs(q1Top[0] - 2.0f) < 1e-2f && std::fabs(q1Top[1] - 1.0f) < 1e-2f &&
+                      std::fabs(q1Top[2] - 0.5f) < 1e-2f && std::fabs(q1Top[3] - 0.75f) < 1e-2f);
+                CHECK(std::fabs(q1Bot[0] - 2.0f) < 1e-2f && std::fabs(q1Bot[3] - 0.75f) < 1e-2f);
+                CHECK(std::abs(int(readReact(8u, 16u)) - 64) <= 2);   // 0.25 * 255
+                CHECK(std::abs(int(readReact(8u, 48u)) - 230) <= 2);  // BlendOp::Max preserves 0.9!
+
+                // Q2 dark crack (0.25): attenuates RGB by pow(0.5, 2.2), preserves alpha 0.75, raises reactive to ~0.782 on top & keeps 0.9 on bottom!
+                CHECK(std::fabs(q2Top[0] - 2.0f * expectedM) < 0.02f &&
+                      std::fabs(q2Top[1] - 1.0f * expectedM) < 0.02f &&
+                      std::fabs(q2Top[2] - 0.5f * expectedM) < 0.02f &&
+                      std::fabs(q2Top[3] - 0.75f) < 1e-2f);
+                const int expectedReactDark = static_cast<int>(std::lround((1.0f - expectedM) * 255.0f));
+                CHECK(std::abs(int(readReact(24u, 16u)) - expectedReactDark) <= 3);
+                CHECK(std::abs(int(readReact(24u, 48u)) - 230) <= 2);
+
+                // Q3 pitch-black (0.0): exact 0.0 RGB (finite, no NaN!), preserves alpha 0.75, reactive == 1.0 (255).
+                CHECK(std::isfinite(q3Top[0]) && std::isfinite(q3Top[1]) && std::isfinite(q3Top[2]));
+                CHECK(q3Top[0] == 0.0f && q3Top[1] == 0.0f && q3Top[2] == 0.0f && std::fabs(q3Top[3] - 0.75f) < 1e-2f);
+                CHECK(readReact(40u, 16u) == 255u);
+                CHECK(readReact(40u, 48u) == 255u);
+
+                // Q4 alpha < 0.1 discarded: hdrColor and reactive completely untouched!
+                CHECK(std::fabs(q4Top[0] - 2.0f) < 1e-2f && std::fabs(q4Top[1] - 1.0f) < 1e-2f &&
+                      std::fabs(q4Top[2] - 0.5f) < 1e-2f && std::fabs(q4Top[3] - 0.75f) < 1e-2f);
+                CHECK(readReact(56u, 16u) == 0u);
+                CHECK(readReact(56u, 48u) == 230u);
+            }
+
+            // 13.2 - 13.4: End-to-end TitanWorldPipeline tests through full TapeCompiler + FrameTapePlan + TitanWorldPipeline!
+            {
+                auto titanCrumble = WorldPipeline::Create("luciora:titan");
+                CHECK(titanCrumble != nullptr);
+                CHECK(titanCrumble->Configure(R"({"autoExposure":false,"exposureEv":0.0,"bloomStrength":0.0,"viewTransform":"clamp","ao":"off","shadows":false})"));
+                auto* titanPtr = static_cast<TitanWorldPipeline*>(titanCrumble.get());
+
+                std::vector<uint8_t> heap;
+                luciora_terrain_section_desc solidSec{};
+                luciora_terrain_section_desc cutoutSec{};
+                // Left [0..48) SOLID block at d = 2.0 (z_ndc = 0.05), right [48..64) CUTOUT block at d = 2.0.
+                const QuadSpec qSolid = MakeFrontQuad(2.0f, 0.0f, 0.0f, 48.0f, float(kHeight));
+                const QuadSpec qCutout = MakeFrontQuad(2.0f, 48.0f, 0.0f, 64.0f, float(kHeight));
+                CHECK(AppendSectionToHeap(heap, 1u, {-2, -2, -2}, LUCIORA_SOLID,
+                                          LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, false,
+                                          {&qSolid, 1u}, 1u, solidSec));
+                CHECK(AppendSectionToHeap(heap, 2u, {0, -2, -2}, LUCIORA_CUTOUT,
+                                          LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, false,
+                                          {&qCutout, 1u}, 1u, cutoutSec));
+                CHECK(h->UploadHeap(*titanCrumble, heap));
+
+                // Vertex buffers for 13.2 (neutral + dark + occluded), 13.3 (translucent blue + pitch-black crack), 13.4 (ForwardOrdered0A).
+                std::vector<OverlayVertex> v13_2;
+                appendOverlayQuad(v13_2, 4.0f, 8.0f, 20.0f, 56.0f, 0.05f, {0.5f, 0.5f, 0.5f, 1.0f});      // neutral
+                appendOverlayQuad(v13_2, 24.0f, 8.0f, 40.0f, 52.0f, 0.05f, {0.25f, 0.25f, 0.25f, 1.0f});  // dark crack
+                appendOverlayQuad(v13_2, 24.0f, 54.0f, 40.0f, 62.0f, 0.02f, {0.0f, 0.0f, 0.0f, 1.0f});    // behind block (occluded!)
+                luciora_gpu_buffer vb13_2{};
+                CHECK(makeVertexBuf(vb13_2, v13_2));
+
+                std::vector<OverlayVertex> v13_3Trans;
+                // Semi-transparent bright blue glass in front (z_ndc = 0.08 > 0.05) covering [24..40) x [8..56).
+                appendOverlayQuad(v13_3Trans, 24.0f, 8.0f, 40.0f, 56.0f, 0.08f, {0.0f, 0.2f, 1.0f, 0.6f});
+                luciora_gpu_buffer vb13_3Trans{};
+                CHECK(makeVertexBuf(vb13_3Trans, v13_3Trans));
+
+                std::vector<OverlayVertex> v13_3Crack;
+                // Pitch-black crack (M == 0.0) covering [16..40) x [8..56) at block depth z = 0.05:
+                // [16..24) is un-glassed (must be pitch black), [24..40) is BEHIND blue glass (must show bright blue!).
+                appendOverlayQuad(v13_3Crack, 16.0f, 8.0f, 40.0f, 56.0f, 0.05f, {0.0f, 0.0f, 0.0f, 1.0f});
+                luciora_gpu_buffer vb13_3Crack{};
+                CHECK(makeVertexBuf(vb13_3Crack, v13_3Crack));
+
+                struct ImmediateItem {
+                    bool IsTerrain{};
+                    uint32_t TerrainLayer{};
+                    radray::Rect Scissor{0, 0, kWidth, kHeight};
+                    luciora_gpu_pipeline* Pipe{};
+                    luciora_gpu_buffer* Vtx{};
+                    uint32_t VertCount{};
+                    SemanticKind Semantic{SemanticKind::None};
+                    uint32_t AlphaMode{0u};
+                };
+
+                auto runTitanCanvasFrame = [&](uint64_t epoch, std::span<const luciora_terrain_section_desc> updates,
+                                               std::span<const uint32_t> visIds, std::span<const ImmediateItem> items,
+                                               FrameReadout& out) -> bool {
+                    std::vector<radray::byte> cmds;
+                    struct PhaseCmd {
+                        uint32_t Op, Size, Phase, Reserved;
+                    };
+                    AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+
+                    // Scene packet
+                    {
+                        const luciora_world_view_desc view = MakeBaseView();
+                        WorldFrameContext ctx{};
+                        ctx.Block = &h->AtlasTex;
+                        ctx.Lightmap = &h->LightTex;
+                        ctx.MainDepth = &h->DepthTex;
+                        ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                        ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+                        ctx.AtlasSamplerFormat = 28u;
+                        ctx.AtlasSampling = {0u, kAtlasMips, 1000.0f, 4u};
+
+                        std::vector<radray::byte> corePayload;
+                        AppendPod(corePayload, view);
+                        Pad8(corePayload);
+                        AppendPod(corePayload, ctx);
+
+                        struct ResEntry {
+                            uint64_t Id;
+                            luciora_gpu_buffer* Buf;
+                        } resEntry{1u, &h->HeapBuf};
+                        std::vector<radray::byte> resPayload;
+                        AppendPod(resPayload, resEntry);
+
+                        std::vector<radray::byte> deltaPayload;
+                        const uint32_t upB = static_cast<uint32_t>(updates.size_bytes());
+                        const uint32_t visB = static_cast<uint32_t>(visIds.size_bytes());
+                        const uint32_t zero = 0u;
+                        AppendPod(deltaPayload, upB);
+                        AppendPod(deltaPayload, visB);
+                        AppendPod(deltaPayload, zero);
+                        AppendPod(deltaPayload, zero);
+                        if (upB) AppendBytes(deltaPayload, updates.data(), upB);
+                        if (visB) AppendBytes(deltaPayload, visIds.data(), visB);
+
+                        std::vector<radray::byte> body;
+                        auto addChunk = [&](uint32_t tag, const std::vector<radray::byte>& p) {
+                            struct Hdr {
+                                uint32_t Tag, Bytes;
+                            } hdr{tag, static_cast<uint32_t>(p.size())};
+                            AppendPod(body, hdr);
+                            body.insert(body.end(), p.begin(), p.end());
+                            Pad8(body);
+                        };
+                        addChunk(1u, corePayload);
+                        addChunk(2u, resPayload);
+                        addChunk(3u, deltaPayload);
+
+                        struct SceneEnv {
+                            uint32_t Op, TotalSize;
+                            uint64_t Epoch;
+                            uint32_t Options, ChunkCount;
+                            int64_t Now, Fade;
+                        } env{26u, static_cast<uint32_t>(sizeof(SceneEnv) + body.size()), epoch, 0u, 3u, 1000, 0};
+                        AppendPod(cmds, env);
+                        cmds.insert(cmds.end(), body.begin(), body.end());
+                    }
+
+                    // BeginCanvas (opcode 28)
+                    {
+                        wire::Pass pass{};
+                        pass.Opcode = 28u;
+                        pass.Size = sizeof(wire::Pass) + 2u * sizeof(wire::Attachment);
+                        pass.Colors = 1u;
+                        pass.Depth = 1u;
+                        pass.Area = {0, 0, kWidth, kHeight};
+                        AppendPod(cmds, pass);
+
+                        wire::Attachment cAtt{};
+                        cAtt.View = {&h->ColorTex, 0u, 0u};
+                        cAtt.Clear = 1u;
+                        cAtt.Value = {{0.05f, 0.1f, 0.25f, 1.0f}};
+                        AppendPod(cmds, cAtt);
+
+                        wire::Attachment dAtt{};
+                        dAtt.View = {&h->DepthTex, 0u, 0u};
+                        dAtt.Clear = 1u;
+                        dAtt.Value = {{0.0f, 0.0f, 0.0f, 0.0f}};
+                        AppendPod(cmds, dAtt);
+
+                        for (const auto& item : items) {
+                            WorldDraw domain{};
+                            domain.Opcode = 27u;
+                            domain.Size = sizeof(WorldDraw);
+                            domain.Domain = item.IsTerrain ? LUCIORA_WORLD_LIT : LUCIORA_WORLD_VFX;
+                            domain.Layer = item.IsTerrain ? item.TerrainLayer : 0u;
+                            domain.Atlas = item.IsTerrain ? 0u : UINT32_MAX;
+                            domain.Light = item.IsTerrain ? 1u : UINT32_MAX;
+                            domain.Capabilities = item.IsTerrain ? LUCIORA_CAP_RESIDENT_360_SCENE : LUCIORA_CAP_SAFE_CANVAS_WRAP;
+                            domain.Semantic = static_cast<uint32_t>(item.IsTerrain ? SemanticKind::ManagedTerrain : item.Semantic) |
+                                              (item.AlphaMode << 8u);
+                            domain.Sky = UINT32_MAX;
+                            domain.Clouds = UINT32_MAX;
+                            domain.CloudsDepth = UINT32_MAX;
+                            domain.Water = UINT32_MAX;
+                            domain.Overlay = UINT32_MAX;
+                            AppendPod(cmds, domain);
+
+                            if (item.IsTerrain) {
+                                wire::Draw d{};
+                                d.Opcode = 14u;
+                                d.Size = sizeof(wire::Draw) + 2u * sizeof(wire::Binding);
+                                d.Kind = 3u;
+                                d.Count = 1u;
+                                d.Instances = 1u;
+                                d.Scissor = item.Scissor;
+                                d.Bindings = 2u;
+                                AppendPod(cmds, d);
+
+                                wire::Binding bA{};
+                                bA.Resource = reinterpret_cast<uint64_t>(&h->AtlasTex);
+                                bA.Kind = 5u;
+                                bA.Format = 28u;
+                                bA.Slot = 0u;
+                                bA.Sampling = {0u, kAtlasMips, 1000.0f, 4u};
+                                AppendPod(cmds, bA);
+
+                                wire::Binding bL{};
+                                bL.Resource = reinterpret_cast<uint64_t>(&h->LightTex);
+                                bL.Kind = 5u;
+                                bL.Format = 12u;
+                                bL.Slot = 1u;
+                                bL.Sampling = {0u, 1u, 0.0f, 1u};
+                                AppendPod(cmds, bL);
+                            } else {
+                                wire::Draw d{};
+                                d.Opcode = 14u;
+                                d.Size = sizeof(wire::Draw) + sizeof(wire::Binding);
+                                d.Pipeline = item.Pipe;
+                                d.Kind = 0u;
+                                d.Count = item.VertCount;
+                                d.Instances = 1u;
+                                d.Scissor = item.Scissor;
+                                d.Bindings = 1u;
+                                AppendPod(cmds, d);
+
+                                wire::Binding bV{};
+                                bV.Resource = reinterpret_cast<uint64_t>(item.Vtx);
+                                bV.Size = uint64_t(item.VertCount) * sizeof(OverlayVertex);
+                                bV.Kind = 0u;
+                                bV.Slot = 0u;
+                                AppendPod(cmds, bV);
+                            }
+                        }
+
+                        struct EndPassCmd {
+                            uint32_t Op, Size;
+                        };
+                        AppendPod(cmds, EndPassCmd{13u, sizeof(EndPassCmd)});
+                    }
+
+                    AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+                    return h->ExecuteBatch(*titanCrumble, cmds, {}, true, true, UINT32_MAX, &out);
+                };
+
+                const std::array<luciora_terrain_section_desc, 2> bothSecs{solidSec, cutoutSec};
+                const std::array<uint32_t, 2> bothVis{1u, 2u};
+
+                // Baseline frame (no crumbling): SOLID + CUTOUT.
+                FrameReadout rBase{};
+                const std::array<ImmediateItem, 2> baseItems{
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 1u},
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 2u},
+                };
+                CHECK(runTitanCanvasFrame(1300u, bothSecs, bothVis, baseItems, rBase));
+                CHECK(!titanPtr->LastFrameRanOrderedForward());
+                CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 0u);
+                const uint8_t baseNeutralR = rBase.Color[(32u * kWidth + 12u) * 4u + 0u];
+                const uint8_t baseCrackR = rBase.Color[(32u * kWidth + 32u) * 4u + 0u];
+                const uint8_t baseOcclR = rBase.Color[(58u * kWidth + 32u) * 4u + 0u];
+                CHECK(baseNeutralR > 80u && baseCrackR > 80u && baseOcclR > 80u);
+
+                // 13.2: SOLID -> CrumblingOverlay -> CUTOUT (opaque AFTER crumbling must stay deferred!).
+                FrameReadout r13_2{};
+                const std::array<ImmediateItem, 3> items13_2{
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 1u},
+                    ImmediateItem{.IsTerrain = false, .Pipe = &crumblingPipe, .Vtx = &vb13_2, .VertCount = static_cast<uint32_t>(v13_2.size()), .Semantic = SemanticKind::CrumblingOverlay, .AlphaMode = 2u},
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 2u},
+                };
+                CHECK(runTitanCanvasFrame(1300u, {}, bothVis, items13_2, r13_2));
+                CHECK(!titanPtr->LastFrameRanOrderedForward());
+                CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 1u);
+                // Neutral grey M == 1.0 -> lossless match against baseline!
+                CHECK(std::abs(int(r13_2.Color[(32u * kWidth + 12u) * 4u + 0u]) - int(baseNeutralR)) <= 1);
+                CHECK(std::abs(int(r13_2.Color[(32u * kWidth + 12u) * 4u + 1u]) - int(rBase.Color[(32u * kWidth + 12u) * 4u + 1u])) <= 1);
+                CHECK(std::abs(int(r13_2.Color[(32u * kWidth + 12u) * 4u + 2u]) - int(rBase.Color[(32u * kWidth + 12u) * 4u + 2u])) <= 1);
+                // Dark crack (0.25 -> M ≈ 0.2176) darkens lit HDR significantly!
+                const uint8_t crackedR = r13_2.Color[(32u * kWidth + 32u) * 4u + 0u];
+                CHECK(crackedR < baseCrackR * 3u / 4u && crackedR > 5u);
+                // Occluded crack (behind opaque block) fails GEQUAL depth test -> untouched!
+                CHECK(std::abs(int(r13_2.Color[(58u * kWidth + 32u) * 4u + 0u]) - int(baseOcclR)) <= 1);
+                // Opaque CUTOUT drawn AFTER crumbling rendered cleanly in deferred path!
+                CHECK(r13_2.MainDepth[32u * kWidth + 52u] > 0.04f);
+
+                // 13.3: Translucent blue glass BEFORE pitch-black crumbling in command stream ->
+                // Titan.CrumblingOverlay still executes BEFORE Titan.Translucent so blue glass renders IN FRONT OF crack!
+                FrameReadout r13_3{};
+                const std::array<ImmediateItem, 3> items13_3{
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 1u},
+                    ImmediateItem{.IsTerrain = false, .Pipe = &translucentPipe, .Vtx = &vb13_3Trans, .VertCount = static_cast<uint32_t>(v13_3Trans.size()), .Semantic = SemanticKind::None, .AlphaMode = 2u},
+                    ImmediateItem{.IsTerrain = false, .Pipe = &crumblingPipe, .Vtx = &vb13_3Crack, .VertCount = static_cast<uint32_t>(v13_3Crack.size()), .Semantic = SemanticKind::CrumblingOverlay, .AlphaMode = 2u},
+                };
+                CHECK(runTitanCanvasFrame(1300u, {}, bothVis, items13_3, r13_3));
+                CHECK(!titanPtr->LastFrameRanOrderedForward());
+                CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 1u);
+                // Un-glassed pitch-black cracked pixel [20, 32]: dark (< 12 in all channels).
+                CHECK(r13_3.Color[(32u * kWidth + 20u) * 4u + 0u] < 12u);
+                CHECK(r13_3.Color[(32u * kWidth + 20u) * 4u + 2u] < 12u);
+                // Glass-in-front-of-crack pixel [32, 32]: bright blue translucent tint blended OVER black crack!
+                CHECK(r13_3.Color[(32u * kWidth + 32u) * 4u + 2u] > 120u);
+                CHECK(r13_3.Color[(32u * kWidth + 32u) * 4u + 0u] < 20u);
+
+                // 13.4: ForwardOrdered0A (2 SOLID terrain draws) + foreground translucent glass + black crumbling overlay.
+                // 13.4a: No opaque-after-translucent -> opaque draws run in ForwardOrdered0A while CrumblingOverlay STILL
+                // executes AFTER DeferredLighting and BEFORE Translucent glass (matching unobstructed crack!).
+                FrameReadout r13_4Base{};
+                const std::array<ImmediateItem, 2> items13_4Base{
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 1u, .Scissor = {0, 0, 44u, kHeight}},
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 1u, .Scissor = {44, 0, 4u, kHeight}},
+                };
+                CHECK(runTitanCanvasFrame(1300u, {}, bothVis, items13_4Base, r13_4Base));
+                CHECK(titanPtr->LastFrameRanOrderedForward());
+                CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 0u);
+                const uint8_t fwdBaseNeutralR = r13_4Base.Color[(32u * kWidth + 12u) * 4u + 0u];
+                const uint8_t fwdBaseCrackR = r13_4Base.Color[(32u * kWidth + 32u) * 4u + 0u];
+                CHECK(fwdBaseNeutralR > 80u && fwdBaseCrackR > 80u);
+
+                FrameReadout r13_4Crack{};
+                const std::array<ImmediateItem, 3> items13_4Crack{
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 1u, .Scissor = {0, 0, 44u, kHeight}},
+                    ImmediateItem{.IsTerrain = false, .Pipe = &crumblingPipe, .Vtx = &vb13_2, .VertCount = static_cast<uint32_t>(v13_2.size()), .Semantic = SemanticKind::CrumblingOverlay, .AlphaMode = 2u},
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 1u, .Scissor = {44, 0, 4u, kHeight}},
+                };
+                CHECK(runTitanCanvasFrame(1300u, {}, bothVis, items13_4Crack, r13_4Crack));
+                CHECK(titanPtr->LastFrameRanOrderedForward());
+                CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 1u);
+                CHECK(std::abs(int(r13_4Crack.Color[(32u * kWidth + 12u) * 4u + 0u]) - int(fwdBaseNeutralR)) <= 1);
+                CHECK(r13_4Crack.Color[(32u * kWidth + 32u) * 4u + 0u] < fwdBaseCrackR * 3u / 4u);
+
+                // 13.4a-glass: SOLID A -> SOLID B -> Translucent blue glass -> Black crumbling overlay:
+                // Foreground blue glass MUST composite OVER the black crack, while unobstructed crack matches black!
+                FrameReadout r13_4Glass{};
+                const std::array<ImmediateItem, 4> items13_4Glass{
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 1u, .Scissor = {0, 0, 44u, kHeight}},
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 1u, .Scissor = {44, 0, 4u, kHeight}},
+                    ImmediateItem{.IsTerrain = false, .Pipe = &translucentPipe, .Vtx = &vb13_3Trans, .VertCount = static_cast<uint32_t>(v13_3Trans.size()), .Semantic = SemanticKind::None, .AlphaMode = 2u},
+                    ImmediateItem{.IsTerrain = false, .Pipe = &crumblingPipe, .Vtx = &vb13_3Crack, .VertCount = static_cast<uint32_t>(v13_3Crack.size()), .Semantic = SemanticKind::CrumblingOverlay, .AlphaMode = 2u},
+                };
+                CHECK(runTitanCanvasFrame(1300u, {}, bothVis, items13_4Glass, r13_4Glass));
+                CHECK(titanPtr->LastFrameRanOrderedForward());
+                CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 1u);
+                // Unobstructed crack [20, 32] matches pitch black (< 12 in all channels), matching deferred Suite 13.3!
+                CHECK(r13_4Glass.Color[(32u * kWidth + 20u) * 4u + 0u] < 12u);
+                CHECK(r13_4Glass.Color[(32u * kWidth + 20u) * 4u + 2u] < 12u);
+                CHECK(std::abs(int(r13_4Glass.Color[(32u * kWidth + 20u) * 4u + 0u]) - int(r13_3.Color[(32u * kWidth + 20u) * 4u + 0u])) <= 2);
+                // Foreground blue glass [32, 32] over black crack MUST remain bright blue!
+                CHECK(r13_4Glass.Color[(32u * kWidth + 32u) * 4u + 2u] > 120u);
+                CHECK(r13_4Glass.Color[(32u * kWidth + 32u) * 4u + 0u] < 20u);
+
+                // 13.4b: Genuinely incompatible sequence (opaque terrain AFTER translucent) -> conservative full-order fallback.
+                FrameReadout r13_4Incompat{};
+                const std::array<ImmediateItem, 4> items13_4Incompat{
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 1u},
+                    ImmediateItem{.IsTerrain = false, .Pipe = &translucentPipe, .Vtx = &vb13_3Trans, .VertCount = static_cast<uint32_t>(v13_3Trans.size()), .Semantic = SemanticKind::None, .AlphaMode = 2u},
+                    ImmediateItem{.IsTerrain = true, .TerrainLayer = 2u},
+                    ImmediateItem{.IsTerrain = false, .Pipe = &crumblingPipe, .Vtx = &vb13_2, .VertCount = static_cast<uint32_t>(v13_2.size()), .Semantic = SemanticKind::CrumblingOverlay, .AlphaMode = 2u},
+                };
+                CHECK(runTitanCanvasFrame(1300u, {}, bothVis, items13_4Incompat, r13_4Incompat));
+                CHECK(titanPtr->LastFrameRanOrderedForward());
+                CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 0u);
+
+                // Helper for custom multi-pass / unmanaged / side-effect / viewport / timestamp Titan frames.
+                auto appendCanvasPassHeader = [&](std::vector<radray::byte>& cmds, bool clearTargets) {
+                    wire::Pass pass{};
+                    pass.Opcode = 28u;
+                    pass.Size = sizeof(wire::Pass) + 2u * sizeof(wire::Attachment);
+                    pass.Colors = 1u;
+                    pass.Depth = 1u;
+                    pass.Area = {0, 0, kWidth, kHeight};
+                    AppendPod(cmds, pass);
+
+                    wire::Attachment cAtt{};
+                    cAtt.View = {&h->ColorTex, 0u, 0u};
+                    cAtt.Clear = clearTargets ? 1u : 0u;
+                    cAtt.Value = {{0.05f, 0.1f, 0.25f, 1.0f}};
+                    AppendPod(cmds, cAtt);
+
+                    wire::Attachment dAtt{};
+                    dAtt.View = {&h->DepthTex, 0u, 0u};
+                    dAtt.Clear = clearTargets ? 1u : 0u;
+                    dAtt.Value = {{0.0f, 0.0f, 0.0f, 0.0f}};
+                    AppendPod(cmds, dAtt);
+                };
+                auto appendEndPass = [&](std::vector<radray::byte>& cmds) {
+                    struct EndPassCmd {
+                        uint32_t Op, Size;
+                    };
+                    AppendPod(cmds, EndPassCmd{13u, sizeof(EndPassCmd)});
+                };
+                auto appendScenePacket = [&](std::vector<radray::byte>& cmds, uint64_t epoch, std::span<const uint32_t> visIds) {
+                    const luciora_world_view_desc view = MakeBaseView();
+                    WorldFrameContext ctx{};
+                    ctx.Block = &h->AtlasTex;
+                    ctx.Lightmap = &h->LightTex;
+                    ctx.MainDepth = &h->DepthTex;
+                    ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                    ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+                    ctx.AtlasSamplerFormat = 28u;
+                    ctx.AtlasSampling = {0u, kAtlasMips, 1000.0f, 4u};
+
+                    std::vector<radray::byte> corePayload;
+                    AppendPod(corePayload, view);
+                    Pad8(corePayload);
+                    AppendPod(corePayload, ctx);
+
+                    struct ResEntry {
+                        uint64_t Id;
+                        luciora_gpu_buffer* Buf;
+                    } resEntry{1u, &h->HeapBuf};
+                    std::vector<radray::byte> resPayload;
+                    AppendPod(resPayload, resEntry);
+
+                    std::vector<radray::byte> deltaPayload;
+                    const uint32_t visB = static_cast<uint32_t>(visIds.size_bytes());
+                    const uint32_t zero = 0u;
+                    AppendPod(deltaPayload, zero);
+                    AppendPod(deltaPayload, visB);
+                    AppendPod(deltaPayload, zero);
+                    AppendPod(deltaPayload, zero);
+                    if (visB) AppendBytes(deltaPayload, visIds.data(), visB);
+
+                    std::vector<radray::byte> body;
+                    auto addChunk = [&](uint32_t tag, const std::vector<radray::byte>& p) {
+                        struct Hdr {
+                            uint32_t Tag, Bytes;
+                        } hdr{tag, static_cast<uint32_t>(p.size())};
+                        AppendPod(body, hdr);
+                        body.insert(body.end(), p.begin(), p.end());
+                        Pad8(body);
+                    };
+                    addChunk(1u, corePayload);
+                    addChunk(2u, resPayload);
+                    addChunk(3u, deltaPayload);
+
+                    struct SceneEnv {
+                        uint32_t Op, TotalSize;
+                        uint64_t Epoch;
+                        uint32_t Options, ChunkCount;
+                        int64_t Now, Fade;
+                    } env{26u, static_cast<uint32_t>(sizeof(SceneEnv) + body.size()), epoch, 0u, 3u, 1000, 0};
+                    AppendPod(cmds, env);
+                    cmds.insert(cmds.end(), body.begin(), body.end());
+                };
+                auto appendDomainAndTerrain = [&](std::vector<radray::byte>& cmds, uint32_t layer, radray::Rect scissor = {0, 0, kWidth, kHeight}) {
+                    WorldDraw domain{};
+                    domain.Opcode = 27u;
+                    domain.Size = sizeof(WorldDraw);
+                    domain.Domain = LUCIORA_WORLD_LIT;
+                    domain.Layer = layer;
+                    domain.Atlas = 0u;
+                    domain.Light = 1u;
+                    domain.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                    domain.Semantic = static_cast<uint32_t>(SemanticKind::ManagedTerrain);
+                    domain.Sky = UINT32_MAX;
+                    domain.Clouds = UINT32_MAX;
+                    domain.CloudsDepth = UINT32_MAX;
+                    domain.Water = UINT32_MAX;
+                    domain.Overlay = UINT32_MAX;
+                    AppendPod(cmds, domain);
+
+                    wire::Draw d{};
+                    d.Opcode = 14u;
+                    d.Size = sizeof(wire::Draw) + 2u * sizeof(wire::Binding);
+                    d.Kind = 3u;
+                    d.Count = 1u;
+                    d.Instances = 1u;
+                    d.Scissor = scissor;
+                    d.Bindings = 2u;
+                    AppendPod(cmds, d);
+
+                    wire::Binding bA{};
+                    bA.Resource = reinterpret_cast<uint64_t>(&h->AtlasTex);
+                    bA.Kind = 5u;
+                    bA.Format = 28u;
+                    bA.Slot = 0u;
+                    bA.Sampling = {0u, kAtlasMips, 1000.0f, 4u};
+                    AppendPod(cmds, bA);
+
+                    wire::Binding bL{};
+                    bL.Resource = reinterpret_cast<uint64_t>(&h->LightTex);
+                    bL.Kind = 5u;
+                    bL.Format = 12u;
+                    bL.Slot = 1u;
+                    bL.Sampling = {0u, 1u, 0.0f, 1u};
+                    AppendPod(cmds, bL);
+                };
+                auto appendDomainAndDraw = [&](std::vector<radray::byte>& cmds, luciora_gpu_pipeline* pipe,
+                                               luciora_gpu_buffer* vtx, uint32_t vertCount, SemanticKind sem, uint32_t alphaMode,
+                                               std::span<const wire::Binding> extraBindings = {}) {
+                    WorldDraw domain{};
+                    domain.Opcode = 27u;
+                    domain.Size = sizeof(WorldDraw);
+                    domain.Domain = LUCIORA_WORLD_VFX;
+                    domain.Atlas = UINT32_MAX;
+                    domain.Light = UINT32_MAX;
+                    domain.Capabilities = LUCIORA_CAP_SAFE_CANVAS_WRAP;
+                    domain.Semantic = static_cast<uint32_t>(sem) | (alphaMode << 8u);
+                    domain.Sky = UINT32_MAX;
+                    domain.Clouds = UINT32_MAX;
+                    domain.CloudsDepth = UINT32_MAX;
+                    domain.Water = UINT32_MAX;
+                    domain.Overlay = UINT32_MAX;
+                    AppendPod(cmds, domain);
+
+                    const uint32_t bindCount = 1u + static_cast<uint32_t>(extraBindings.size());
+                    wire::Draw d{};
+                    d.Opcode = 14u;
+                    d.Size = sizeof(wire::Draw) + bindCount * sizeof(wire::Binding);
+                    d.Pipeline = pipe;
+                    d.Kind = 0u;
+                    d.Count = vertCount;
+                    d.Instances = 1u;
+                    d.Scissor = {0, 0, kWidth, kHeight};
+                    d.Bindings = bindCount;
+                    AppendPod(cmds, d);
+
+                    wire::Binding bV{};
+                    bV.Resource = reinterpret_cast<uint64_t>(vtx);
+                    bV.Size = uint64_t(vertCount) * sizeof(OverlayVertex);
+                    bV.Kind = 0u;
+                    bV.Slot = 0u;
+                    AppendPod(cmds, bV);
+                    for (const auto& eb : extraBindings) AppendPod(cmds, eb);
+                };
+
+                struct PhaseCmd {
+                    uint32_t Op, Size, Phase, Reserved;
+                };
+
+                // 13.2b (ISSUE-2): Unmanaged Titan frame (NO Opcode::Scene packet! frame.Scene == nullptr) with
+                // Opaque block (AlphaMode=0) -> Translucent blue glass (AlphaMode=2) -> Pitch-black crumbling overlay:
+                // Glass MUST composite OVER the black crack!
+                {
+                    std::vector<OverlayVertex> vOpaque;
+                    appendOverlayQuad(vOpaque, 0.0f, 0.0f, float(kWidth), float(kHeight), 0.05f, {0.8f, 0.8f, 0.8f, 1.0f});
+                    luciora_gpu_buffer vbOpaque{};
+                    CHECK(makeVertexBuf(vbOpaque, vOpaque));
+
+                    std::vector<radray::byte> cmds;
+                    AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+                    appendCanvasPassHeader(cmds, true);
+                    appendDomainAndDraw(cmds, &opaquePipe, &vbOpaque, static_cast<uint32_t>(vOpaque.size()), SemanticKind::None, 0u);
+                    appendDomainAndDraw(cmds, &translucentPipe, &vb13_3Trans, static_cast<uint32_t>(v13_3Trans.size()), SemanticKind::None, 2u);
+                    appendDomainAndDraw(cmds, &crumblingPipe, &vb13_3Crack, static_cast<uint32_t>(v13_3Crack.size()), SemanticKind::CrumblingOverlay, 2u);
+                    appendEndPass(cmds);
+                    AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+
+                    FrameReadout rUnmanaged{};
+                    CHECK(h->ExecuteBatch(*titanCrumble, cmds, {}, true, true, UINT32_MAX, &rUnmanaged));
+                    CHECK(!titanPtr->LastFrameRanOrderedForward());
+                    CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 1u);
+                    // Un-glassed crack pixel [20, 32] is pitch black (< 12).
+                    CHECK(rUnmanaged.Color[(32u * kWidth + 20u) * 4u + 0u] < 12u);
+                    CHECK(rUnmanaged.Color[(32u * kWidth + 20u) * 4u + 2u] < 12u);
+                    // Glass-in-front-of-crack pixel [32, 32] MUST show bright blue glass over the black crack!
+                    CHECK(rUnmanaged.Color[(32u * kWidth + 32u) * 4u + 2u] > 120u);
+                    CHECK(rUnmanaged.Color[(32u * kWidth + 32u) * 4u + 0u] < 20u);
+                }
+
+                // 13.5 (ISSUE-3): Same-split resource overwrites between two claimed passes (UBO & sampled texture).
+                {
+                    std::vector<OverlayVertex> vFullCrack;
+                    appendOverlayQuad(vFullCrack, 24.0f, 8.0f, 40.0f, 52.0f, 0.05f, {1.0f, 1.0f, 1.0f, 1.0f});
+                    luciora_gpu_buffer vbCrackGeom{};
+                    CHECK(makeVertexBuf(vbCrackGeom, vFullCrack));
+
+                    // Uniform buffer (512 bytes: slice 0 [0..256) used by crack, slice 1 [256..512) non-overlapping).
+                    luciora_gpu_buffer uboBuf{};
+                    uboBuf.Owner = h->FakeOwner;
+                    uboBuf.Live = true;
+                    uboBuf.Usage = LUCIORA_GPU_BUFFER_UNIFORM | LUCIORA_GPU_BUFFER_COPY_DST;
+                    uboBuf.Size = 512u;
+                    uboBuf.Gpu = radray::GpuBuffer::Create(
+                                     h->DeviceCtx->GetDevice(),
+                                     {.Size = 512u,
+                                      .Usage = radray::gpu::BufferUse::CBuffer | radray::gpu::BufferUse::CopyDestination})
+                                     .Release();
+                    CHECK(uboBuf.Gpu != nullptr);
+
+                    struct WireWriteBuf {
+                        uint32_t Op, Size;
+                        luciora_gpu_buffer* Id;
+                        uint64_t Offset, ByteSize, UploadOffset;
+                    };
+                    const std::array<float, 4> kDarkColor{0.25f, 0.25f, 0.25f, 1.0f};
+                    const std::array<float, 4> kNeutralColor{0.5f, 0.5f, 0.5f, 1.0f};
+
+                    wire::Binding uboBind{};
+                    uboBind.Resource = reinterpret_cast<uint64_t>(&uboBuf);
+                    uboBind.Offset = 0u;
+                    uboBind.Size = 256u;
+                    uboBind.Kind = 3u;  // Uniform buffer
+                    uboBind.Slot = 0u;
+                    uboBind.Routing = 0u;  // group 0
+
+                    // 13.5a-1: Overlapping UBO write between Pass A (crack) and Pass B (CUTOUT) on same side of split:
+                    // crack MUST observe pre-overwrite dark 0.25 (NOT overwritten neutral 0.5)!
+                    {
+                        std::vector<radray::byte> cmds;
+                        std::vector<radray::byte> uploads;
+                        AppendBytes(uploads, kDarkColor.data(), sizeof(kDarkColor));
+                        const uint64_t neutralOff = uploads.size();
+                        AppendBytes(uploads, kNeutralColor.data(), sizeof(kNeutralColor));
+
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+                        appendScenePacket(cmds, 1300u, bothVis);
+                        // Initial UBO slice 0 = dark crack (0.25).
+                        AppendPod(cmds, WireWriteBuf{8u, sizeof(WireWriteBuf), &uboBuf, 0u, sizeof(kDarkColor), 0u});
+                        // Pass A: SOLID + crumbling crack reading UBO[0..256).
+                        appendCanvasPassHeader(cmds, true);
+                        appendDomainAndTerrain(cmds, 1u);
+                        appendDomainAndDraw(cmds, &crumblingUboPipe, &vbCrackGeom, static_cast<uint32_t>(vFullCrack.size()),
+                                            SemanticKind::CrumblingOverlay, 2u, {&uboBind, 1u});
+                        appendEndPass(cmds);
+                        // Intervening same-split overwrite of UBO[0..16) -> neutral grey (0.5)!
+                        AppendPod(cmds, WireWriteBuf{8u, sizeof(WireWriteBuf), &uboBuf, 0u, sizeof(kNeutralColor), neutralOff});
+                        // Pass B: another opaque object (CUTOUT) on the same side of the split.
+                        appendCanvasPassHeader(cmds, false);
+                        appendDomainAndTerrain(cmds, 2u);
+                        appendEndPass(cmds);
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+
+                        FrameReadout rUboOverwrite{};
+                        CHECK(h->ExecuteBatch(*titanCrumble, cmds, uploads, true, true, UINT32_MAX, &rUboOverwrite));
+                        CHECK(titanPtr->LastFrameRanOrderedForward());
+                        CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 0u);
+                        // Crack MUST have observed dark 0.25 (NOT neutral 0.5)!
+                        CHECK(rUboOverwrite.Color[(32u * kWidth + 32u) * 4u + 0u] < fwdBaseCrackR * 3u / 4u);
+                        CHECK(rUboOverwrite.MainDepth[32u * kWidth + 52u] > 0.04f);
+                    }
+
+                    // 13.5a-2: Non-overlapping UBO slice write [256..272) between Pass A and Pass B stays deferred!
+                    {
+                        std::vector<radray::byte> cmds;
+                        std::vector<radray::byte> uploads;
+                        AppendBytes(uploads, kDarkColor.data(), sizeof(kDarkColor));
+                        const uint64_t neutralOff = uploads.size();
+                        AppendBytes(uploads, kNeutralColor.data(), sizeof(kNeutralColor));
+
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+                        appendScenePacket(cmds, 1300u, bothVis);
+                        AppendPod(cmds, WireWriteBuf{8u, sizeof(WireWriteBuf), &uboBuf, 0u, sizeof(kDarkColor), 0u});
+                        appendCanvasPassHeader(cmds, true);
+                        appendDomainAndTerrain(cmds, 1u);
+                        appendDomainAndDraw(cmds, &crumblingUboPipe, &vbCrackGeom, static_cast<uint32_t>(vFullCrack.size()),
+                                            SemanticKind::CrumblingOverlay, 2u, {&uboBind, 1u});
+                        appendEndPass(cmds);
+                        // Write strictly outside [0..256) at offset 256.
+                        AppendPod(cmds, WireWriteBuf{8u, sizeof(WireWriteBuf), &uboBuf, 256u, sizeof(kNeutralColor), neutralOff});
+                        appendCanvasPassHeader(cmds, false);
+                        appendDomainAndTerrain(cmds, 2u);
+                        appendEndPass(cmds);
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+
+                        FrameReadout rUboDisjoint{};
+                        CHECK(h->ExecuteBatch(*titanCrumble, cmds, uploads, true, true, UINT32_MAX, &rUboDisjoint));
+                        CHECK(!titanPtr->LastFrameRanOrderedForward());
+                        CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 1u);
+                        CHECK(rUboDisjoint.Color[(32u * kWidth + 32u) * 4u + 0u] < baseCrackR * 3u / 4u);
+                    }
+
+                    // 13.5b: Sampled texture UploadTexture overwrite between Pass A and Pass B on same side of split!
+                    auto makeSmallTex = [&](luciora_gpu_texture& tex) -> bool {
+                        tex.Owner = h->FakeOwner;
+                        tex.Live = true;
+                        tex.Flags = 0u;
+                        tex.Desc = {.Dim = radray::gpu::TextureDimension::Dim2D,
+                                    .Width = 2u,
+                                    .Height = 2u,
+                                    .ArrayLayers = 1u,
+                                    .MipLevels = 1u,
+                                    .Format = radray::gpu::TextureFormat::RGBA8_UNORM,
+                                    .Usage = radray::gpu::TextureUse::Resource | radray::gpu::TextureUse::CopyDestination};
+                        tex.Texture = radray::GpuTexture::Create(h->DeviceCtx->GetDevice(), tex.Desc).Release();
+                        return tex.Texture != nullptr;
+                    };
+                    luciora_gpu_texture crackTex{};
+                    luciora_gpu_texture unrelatedTex{};
+                    CHECK(makeSmallTex(crackTex) && makeSmallTex(unrelatedTex));
+
+                    struct WireTexUpload {
+                        uint32_t Op, Size;
+                        luciora_gpu_texture* Id;
+                        uint32_t Mip, Layer, X, Y, W, H;
+                        uint32_t Pitch, Pad;
+                        uint64_t UploadOffset;
+                    };
+                    const std::array<uint8_t, 16> kDarkTexels{
+                        64, 64, 64, 255, 64, 64, 64, 255,
+                        64, 64, 64, 255, 64, 64, 64, 255};
+                    const std::array<uint8_t, 16> kNeutralTexels{
+                        128, 128, 128, 255, 128, 128, 128, 255,
+                        128, 128, 128, 255, 128, 128, 128, 255};
+
+                    wire::Binding texBind{};
+                    texBind.Resource = reinterpret_cast<uint64_t>(&crackTex);
+                    texBind.Kind = 5u;
+                    texBind.Format = 0u;
+                    texBind.Slot = 0u;              // Texture binding 0
+                    texBind.Routing = (2u << 16u);  // group 0, sampler binding 1 ((2 - 1) = 1)
+                    texBind.Sampling = {0u, 1u, 0.0f, 1u};
+
+                    // 13.5b-1: Overwrite crackTex between Pass A and Pass B -> crack observes pre-overwrite dark texels!
+                    {
+                        std::vector<radray::byte> cmds;
+                        std::vector<radray::byte> uploads;
+                        AppendBytes(uploads, kDarkTexels.data(), kDarkTexels.size());
+                        const uint64_t neutralOff = uploads.size();
+                        AppendBytes(uploads, kNeutralTexels.data(), kNeutralTexels.size());
+
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+                        appendScenePacket(cmds, 1300u, bothVis);
+                        AppendPod(cmds, WireTexUpload{4u, sizeof(WireTexUpload), &crackTex, 0u, 0u, 0u, 0u, 2u, 2u, 8u, 0u, 0u});
+                        appendCanvasPassHeader(cmds, true);
+                        appendDomainAndTerrain(cmds, 1u);
+                        appendDomainAndDraw(cmds, &crumblingTexPipe, &vbCrackGeom, static_cast<uint32_t>(vFullCrack.size()),
+                                            SemanticKind::CrumblingOverlay, 2u, {&texBind, 1u});
+                        appendEndPass(cmds);
+                        // Intervening UploadTexture overwriting crackTex to neutral grey!
+                        AppendPod(cmds, WireTexUpload{4u, sizeof(WireTexUpload), &crackTex, 0u, 0u, 0u, 0u, 2u, 2u, 8u, 0u, neutralOff});
+                        appendCanvasPassHeader(cmds, false);
+                        appendDomainAndTerrain(cmds, 2u);
+                        appendEndPass(cmds);
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+
+                        FrameReadout rTexOverwrite{};
+                        CHECK(h->ExecuteBatch(*titanCrumble, cmds, uploads, true, true, UINT32_MAX, &rTexOverwrite));
+                        CHECK(titanPtr->LastFrameRanOrderedForward());
+                        CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 0u);
+                        CHECK(rTexOverwrite.Color[(32u * kWidth + 32u) * 4u + 0u] < fwdBaseCrackR * 3u / 4u);
+                    }
+
+                    // 13.5b-2: Upload to unrelatedTex between Pass A and Pass B stays deferred!
+                    {
+                        std::vector<radray::byte> cmds;
+                        std::vector<radray::byte> uploads;
+                        AppendBytes(uploads, kDarkTexels.data(), kDarkTexels.size());
+                        const uint64_t neutralOff = uploads.size();
+                        AppendBytes(uploads, kNeutralTexels.data(), kNeutralTexels.size());
+
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+                        appendScenePacket(cmds, 1300u, bothVis);
+                        AppendPod(cmds, WireTexUpload{4u, sizeof(WireTexUpload), &crackTex, 0u, 0u, 0u, 0u, 2u, 2u, 8u, 0u, 0u});
+                        appendCanvasPassHeader(cmds, true);
+                        appendDomainAndTerrain(cmds, 1u);
+                        appendDomainAndDraw(cmds, &crumblingTexPipe, &vbCrackGeom, static_cast<uint32_t>(vFullCrack.size()),
+                                            SemanticKind::CrumblingOverlay, 2u, {&texBind, 1u});
+                        appendEndPass(cmds);
+                        AppendPod(cmds, WireTexUpload{4u, sizeof(WireTexUpload), &unrelatedTex, 0u, 0u, 0u, 0u, 2u, 2u, 8u, 0u, neutralOff});
+                        appendCanvasPassHeader(cmds, false);
+                        appendDomainAndTerrain(cmds, 2u);
+                        appendEndPass(cmds);
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+
+                        FrameReadout rTexUnrelated{};
+                        CHECK(h->ExecuteBatch(*titanCrumble, cmds, uploads, true, true, UINT32_MAX, &rTexUnrelated));
+                        CHECK(!titanPtr->LastFrameRanOrderedForward());
+                        CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 1u);
+                        CHECK(rTexUnrelated.Color[(32u * kWidth + 32u) * 4u + 0u] < baseCrackR * 3u / 4u);
+                    }
+
+                    // 13.5c: Post-split UBO overwrite between two translucent claimed passes -> conservative fallback
+                    // preserves pre-overwrite dark 0.25 for Pass A's crack draw!
+                    {
+                        std::vector<OverlayVertex> vPostCrack;
+                        appendOverlayQuad(vPostCrack, 12.0f, 8.0f, 22.0f, 52.0f, 0.05f, {1.0f, 1.0f, 1.0f, 1.0f});
+                        luciora_gpu_buffer vbPostCrack{};
+                        CHECK(makeVertexBuf(vbPostCrack, vPostCrack));
+
+                        std::vector<radray::byte> cmds;
+                        std::vector<radray::byte> uploads;
+                        AppendBytes(uploads, kDarkColor.data(), sizeof(kDarkColor));
+                        const uint64_t neutralOff = uploads.size();
+                        AppendBytes(uploads, kNeutralColor.data(), sizeof(kNeutralColor));
+
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+                        appendScenePacket(cmds, 1300u, bothVis);
+                        AppendPod(cmds, WireWriteBuf{8u, sizeof(WireWriteBuf), &uboBuf, 0u, sizeof(kDarkColor), 0u});
+                        // Pass A: SOLID + Glass + post-split Crack reading UBO[0..256).
+                        appendCanvasPassHeader(cmds, true);
+                        appendDomainAndTerrain(cmds, 1u);
+                        appendDomainAndDraw(cmds, &translucentPipe, &vb13_3Trans, static_cast<uint32_t>(v13_3Trans.size()), SemanticKind::None, 2u);
+                        appendDomainAndDraw(cmds, &crumblingUboPipe, &vbPostCrack, static_cast<uint32_t>(vPostCrack.size()),
+                                            SemanticKind::CrumblingOverlay, 2u, {&uboBind, 1u});
+                        appendEndPass(cmds);
+                        // Intervening overwrite of UBO[0..16) -> neutral grey (0.5) on the post-split side!
+                        AppendPod(cmds, WireWriteBuf{8u, sizeof(WireWriteBuf), &uboBuf, 0u, sizeof(kNeutralColor), neutralOff});
+                        // Pass B: another translucent draw on the post-split side.
+                        appendCanvasPassHeader(cmds, false);
+                        appendDomainAndDraw(cmds, &translucentPipe, &vb13_3Trans, static_cast<uint32_t>(v13_3Trans.size()), SemanticKind::None, 2u);
+                        appendEndPass(cmds);
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+
+                        FrameReadout rPostUboOverwrite{};
+                        CHECK(h->ExecuteBatch(*titanCrumble, cmds, uploads, true, true, UINT32_MAX, &rPostUboOverwrite));
+                        CHECK(titanPtr->LastFrameRanOrderedForward());
+                        CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 0u);
+                        // Crack at [16, 32] (outside glass [24..40)) MUST have observed pre-overwrite dark 0.25!
+                        CHECK(rPostUboOverwrite.Color[(32u * kWidth + 16u) * 4u + 0u] < fwdBaseNeutralR * 3u / 4u);
+                    }
+                }
+
+                // 13.6 (ISSUE-5): Multi-pass viewport reset across independent claimed BeginCanvas passes
+                // + explicit in-pass SetViewport replay within Pass B!
+                {
+                    struct WireViewportCmd {
+                        uint32_t Op, Size;
+                        radray::Rect Area;
+                    };
+                    // Small opaque quad drawn in Pass A under half-width viewport (doesn't touch x >= 32).
+                    std::vector<OverlayVertex> vSmallLeft;
+                    appendOverlayQuad(vSmallLeft, 0.0f, 0.0f, 8.0f, 8.0f, 0.05f, {0.5f, 0.5f, 0.5f, 1.0f});
+                    luciora_gpu_buffer vbSmallLeft{};
+                    CHECK(makeVertexBuf(vbSmallLeft, vSmallLeft));
+
+                    // Dark crack 1 positioned in [36..46) x [8..56) under full-target viewport.
+                    // If Pass A's half-width viewport (0, 0, 32, 64) leaked into Pass B, this quad would shrink into [18..23)!
+                    std::vector<OverlayVertex> vRightCrack;
+                    appendOverlayQuad(vRightCrack, 36.0f, 8.0f, 46.0f, 56.0f, 0.05f, {0.25f, 0.25f, 0.25f, 1.0f});
+                    luciora_gpu_buffer vbRightCrack{};
+                    CHECK(makeVertexBuf(vbRightCrack, vRightCrack));
+
+                    // Dark crack 2 covering full NDC [-1..1] -> under explicit in-pass SetViewport(50, 0, 12, 64),
+                    // MUST land strictly inside [50..62) (on CUTOUT block) and NOT darken [22, 32] or [12, 32]!
+                    std::vector<OverlayVertex> vFullNdcCrack;
+                    appendOverlayQuad(vFullNdcCrack, 0.0f, 0.0f, float(kWidth), float(kHeight), 0.05f, {0.25f, 0.25f, 0.25f, 1.0f});
+                    luciora_gpu_buffer vbFullNdcCrack{};
+                    CHECK(makeVertexBuf(vbFullNdcCrack, vFullNdcCrack));
+
+                    std::vector<radray::byte> cmds;
+                    AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+                    appendScenePacket(cmds, 1300u, bothVis);
+                    // Pass 0: full-screen SOLID [0..48) + CUTOUT [48..64) at depth 0.05.
+                    appendCanvasPassHeader(cmds, true);
+                    appendDomainAndTerrain(cmds, 1u);
+                    appendDomainAndTerrain(cmds, 2u);
+                    appendEndPass(cmds);
+                    // Pass A: sets half-width viewport (0, 0, 32, 64) and draws a small left-corner quad.
+                    appendCanvasPassHeader(cmds, false);
+                    AppendPod(cmds, WireViewportCmd{20u, sizeof(WireViewportCmd), {0, 0, kWidth / 2u, kHeight}});
+                    appendDomainAndDraw(cmds, &opaquePipe, &vbSmallLeft, static_cast<uint32_t>(vSmallLeft.size()), SemanticKind::None, 0u);
+                    appendEndPass(cmds);
+                    // Pass B: independent BeginCanvas pass with NO initial SetViewport -> MUST reset to full-target (0, 0, 64, 64),
+                    // then replay explicit in-pass SetViewport(50, 0, 12, 64) for crack 2!
+                    appendCanvasPassHeader(cmds, false);
+                    appendDomainAndDraw(cmds, &crumblingPipe, &vbRightCrack, static_cast<uint32_t>(vRightCrack.size()),
+                                        SemanticKind::CrumblingOverlay, 2u);
+                    AppendPod(cmds, WireViewportCmd{20u, sizeof(WireViewportCmd), {50, 0, 12u, kHeight}});
+                    appendDomainAndDraw(cmds, &crumblingPipe, &vbFullNdcCrack, static_cast<uint32_t>(vFullNdcCrack.size()),
+                                        SemanticKind::CrumblingOverlay, 2u);
+                    appendEndPass(cmds);
+                    AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+
+                    FrameReadout rVpReset{};
+                    CHECK(h->ExecuteBatch(*titanCrumble, cmds, {}, true, true, UINT32_MAX, &rVpReset));
+                    CHECK(!titanPtr->LastFrameRanOrderedForward());
+                    CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 2u);
+                    // Crack 1 at [40, 32] (default full-target viewport) MUST be darkened!
+                    const uint8_t baseRightR = rBase.Color[(32u * kWidth + 40u) * 4u + 0u];
+                    const uint8_t baseCutoutR = rBase.Color[(32u * kWidth + 56u) * 4u + 0u];
+                    const uint8_t baseLeftR = rBase.Color[(32u * kWidth + 20u) * 4u + 0u];
+                    CHECK(baseRightR > 80u && baseCutoutR > 80u && baseLeftR > 80u);
+                    CHECK(rVpReset.Color[(32u * kWidth + 40u) * 4u + 0u] < baseRightR * 3u / 4u);
+                    // Crack 2 at [56, 32] (in-pass SetViewport(50, 0, 12, 64)) MUST be darkened!
+                    CHECK(rVpReset.Color[(32u * kWidth + 56u) * 4u + 0u] < baseCutoutR * 3u / 4u);
+                    // Left half [20, 32] (where a leaked Pass A half-width viewport would have placed crack 1) MUST be untouched!
+                    CHECK(std::abs(int(rVpReset.Color[(32u * kWidth + 20u) * 4u + 0u]) - int(baseLeftR)) <= 1);
+                }
+
+                // 13.7 (ISSUE-6): Inline GPU timestamp ordering with crumbling draws.
+                if (suiteCaps.TimestampQueries) {
+                    luciora_gpu_query_pool pool{};
+                    pool.Owner = h->FakeOwner;
+                    pool.Live = true;
+                    pool.Storage = radray::IntrusivePtr<QueryPoolStorage>(new QueryPoolStorage(4u));
+
+                    struct WireTimestampCmd {
+                        uint32_t Op, Size;
+                        luciora_gpu_query_pool* Pool;
+                        uint32_t Slot, Reserved;
+                    };
+                    const std::array<luciora_gpu_timestamp_write, 2> queryDecls{
+                        luciora_gpu_timestamp_write{&pool, 0u, 0u},
+                        luciora_gpu_timestamp_write{&pool, 1u, 0u},
+                    };
+
+                    // 13.7a: SOLID -> Ts0 -> Crumbling -> Ts1 -> Translucent glass:
+                    // Both Ts0 & Ts1 move with Crumbling into Titan.CrumblingOverlay, preserving deferred path & bracket!
+                    {
+                        std::vector<radray::byte> cmds;
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+                        appendScenePacket(cmds, 1300u, bothVis);
+                        appendCanvasPassHeader(cmds, true);
+                        appendDomainAndTerrain(cmds, 1u);
+                        AppendPod(cmds, WireTimestampCmd{7u, sizeof(WireTimestampCmd), &pool, 0u, 0u});
+                        appendDomainAndDraw(cmds, &crumblingPipe, &vb13_3Crack, static_cast<uint32_t>(v13_3Crack.size()),
+                                            SemanticKind::CrumblingOverlay, 2u);
+                        AppendPod(cmds, WireTimestampCmd{7u, sizeof(WireTimestampCmd), &pool, 1u, 0u});
+                        appendDomainAndDraw(cmds, &translucentPipe, &vb13_3Trans, static_cast<uint32_t>(v13_3Trans.size()),
+                                            SemanticKind::None, 2u);
+                        appendEndPass(cmds);
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+
+                        FrameReadout rTsDeferred{};
+                        radray::vector<PublishedTimestamp> tsOut;
+                        CHECK(h->ExecuteBatch(*titanCrumble, cmds, {}, true, true, UINT32_MAX, &rTsDeferred, {}, false, {}, queryDecls, &tsOut));
+                        CHECK(!titanPtr->LastFrameRanOrderedForward());
+                        CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 1u);
+                        CHECK(tsOut.size() == 2u);
+                        CHECK(tsOut[0].Slot == 0u && tsOut[1].Slot == 1u);
+                        CHECK(tsOut[1].Ticks >= tsOut[0].Ticks);
+                        CHECK(rTsDeferred.Color[(32u * kWidth + 32u) * 4u + 2u] > 120u);
+                    }
+
+                    // 13.7b: SOLID -> Translucent glass -> Ts0 -> Crumbling -> Ts1:
+                    // Relocating Crumbling before Glass would invert Ts0 relative to Glass/Crumbling -> conservative fallback!
+                    {
+                        std::vector<radray::byte> cmds;
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+                        appendScenePacket(cmds, 1300u, bothVis);
+                        appendCanvasPassHeader(cmds, true);
+                        appendDomainAndTerrain(cmds, 1u);
+                        appendDomainAndDraw(cmds, &translucentPipe, &vb13_3Trans, static_cast<uint32_t>(v13_3Trans.size()),
+                                            SemanticKind::None, 2u);
+                        AppendPod(cmds, WireTimestampCmd{7u, sizeof(WireTimestampCmd), &pool, 0u, 0u});
+                        appendDomainAndDraw(cmds, &crumblingPipe, &vb13_2, static_cast<uint32_t>(v13_2.size()),
+                                            SemanticKind::CrumblingOverlay, 2u);
+                        AppendPod(cmds, WireTimestampCmd{7u, sizeof(WireTimestampCmd), &pool, 1u, 0u});
+                        appendEndPass(cmds);
+                        AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+
+                        FrameReadout rTsFallback{};
+                        radray::vector<PublishedTimestamp> tsOut;
+                        CHECK(h->ExecuteBatch(*titanCrumble, cmds, {}, true, true, UINT32_MAX, &rTsFallback, {}, false, {}, queryDecls, &tsOut));
+                        CHECK(titanPtr->LastFrameRanOrderedForward());
+                        CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 0u);
+                        CHECK(tsOut.size() == 2u);
+                        CHECK(tsOut[0].Slot == 0u && tsOut[1].Slot == 1u);
+                        CHECK(tsOut[1].Ticks >= tsOut[0].Ticks);
+                    }
+                }
+
+                // 13.8 (ISSUE-9): RollbackFrameState MUST preserve previously committed diagnostics and NOT publish discarded frame!
+                {
+                    // Commit a known deferred frame with 1 crumbling draw.
+                    FrameReadout rCommit{};
+                    CHECK(runTitanCanvasFrame(1300u, {}, bothVis, items13_2, rCommit));
+                    CHECK(!titanPtr->LastFrameRanOrderedForward());
+                    CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 1u);
+
+                    // Build a 2-SOLID ForwardOrdered0A frame with 0 crumbling draws, then abort & roll back before GPU submit!
+                    std::vector<radray::byte> cmds;
+                    AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 1u, 0u});
+                    appendScenePacket(cmds, 1300u, bothVis);
+                    appendCanvasPassHeader(cmds, true);
+                    appendDomainAndTerrain(cmds, 1u, {0, 0, 44u, kHeight});
+                    appendDomainAndTerrain(cmds, 1u, {44, 0, 4u, kHeight});
+                    appendEndPass(cmds);
+                    AppendPod(cmds, PhaseCmd{25u, sizeof(PhaseCmd), 2u, 0u});
+
+                    CHECK(h->ExecuteBatch(*titanCrumble, cmds, {}, false, false, UINT32_MAX, nullptr, {}, true));
+                    // Diagnostics MUST still reflect the last COMMITTED frame, NOT the rolled-back frame!
+                    CHECK(!titanPtr->LastFrameRanOrderedForward());
+                    CHECK(titanPtr->LastFrameCrumblingOverlayDraws() == 1u);
+                }
+
+                titanCrumble->OnDeactivate();
+                std::printf("world_depth_test: %s Suite13 CP-04 Titan.CrumblingOverlay PASS\n", backendName);
             }
         }
     }

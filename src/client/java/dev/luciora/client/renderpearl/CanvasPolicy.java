@@ -5,9 +5,16 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.pipeline.BlendFactor;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
+import com.mojang.renderpearl.api.pipeline.BlendOp;
+import com.mojang.renderpearl.api.pipeline.CompareOp;
+import com.mojang.renderpearl.api.pipeline.PolygonMode;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.luciora.bridge.Capabilities;
 import dev.luciora.client.WorldScene;
@@ -17,10 +24,18 @@ import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.Arrays;
 
+import net.minecraft.resources.Identifier;
+
 /**
  * Record original commands first. A veto discards only the patch list, including all earlier draws.
  */
 public final class CanvasPolicy {
+    static final BlendFunction CRUMBLING_BLEND = new BlendFunction(
+        BlendFactor.DST_COLOR, BlendFactor.SRC_COLOR, BlendOp.ADD,
+        BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD);
+    private static final Identifier CRUMBLING_PIPELINE = Identifier.withDefaultNamespace("pipeline/crumbling");
+    private static final Identifier CRUMBLING_SHADER = Identifier.withDefaultNamespace("core/rendertype_crumbling");
+
     public enum CanvasVetoReason {
         NONE,
         NO_COLOR_DEPTH_PAIR,
@@ -28,6 +43,7 @@ public final class CanvasPolicy {
         UNSUPPORTED_BLEND,
         UNSUPPORTED_WRITE_MASK,
         MAIN_TEXTURE_HAZARD,
+        RESOURCE_HAZARD,
         DISCARDED_DRAW_GROUP,
         SHADER_COMPILING,
         SHADER_FAILED,
@@ -54,6 +70,10 @@ public final class CanvasPolicy {
     private final LongArrayList capOffsets = new LongArrayList();
     private final LongArrayList handles = new LongArrayList();
     private final LongArrayList descriptors = new LongArrayList();
+    private final ArrayList<GpuTexture> crumblingTextures = new ArrayList<>();
+    private final ArrayList<GpuBuffer> crumblingBuffers = new ArrayList<>();
+    private final LongArrayList crumblingBufferStarts = new LongArrayList();
+    private final LongArrayList crumblingBufferEnds = new LongArrayList();
     private boolean main;
     private boolean compatible;
     private boolean reported;
@@ -102,7 +122,55 @@ public final class CanvasPolicy {
         this.projection = projection;
     }
 
+    public static boolean isCrumblingOverlayState(RenderPipeline pipeline) {
+        if (pipeline == null
+            || !CRUMBLING_PIPELINE.equals(pipeline.getLocation())
+            || pipeline.getPolygonMode() != PolygonMode.FILL) {
+            return false;
+        }
+        var topology = pipeline.getPrimitiveTopology();
+        if (topology != PrimitiveTopology.QUADS && topology != PrimitiveTopology.TRIANGLES) {
+            return false;
+        }
+        var shaders = pipeline.getShaders();
+        if (shaders.size() != 2
+            || !CRUMBLING_SHADER.equals(shaders.get(ShaderType.VERTEX))
+            || !CRUMBLING_SHADER.equals(shaders.get(ShaderType.FRAGMENT))) {
+            return false;
+        }
+        var defines = pipeline.getShaderDefines();
+        if (!defines.flags().isEmpty() || !defines.values().isEmpty()) {
+            return false;
+        }
+        var colors = pipeline.getColorTargetStates();
+        if (colors.size() != 1 || colors.getFirst() == null) {
+            return false;
+        }
+        var target = colors.getFirst();
+        if ((target.writeMask() & 15) != 15 || !CRUMBLING_BLEND.equals(target.blendFunction().orElse(null))) {
+            return false;
+        }
+        var depth = pipeline.getDepthStencilState();
+        if (depth == null
+            || depth.depthTest() != CompareOp.GREATER_THAN_OR_EQUAL
+            || depth.writeDepth()
+            || depth.stencilTest() != null) {
+            return false;
+        }
+        float biasSlope = depth.depthBiasScaleFactor();
+        float biasConstant = depth.depthBiasConstant();
+        return Float.isFinite(biasSlope)
+            && Float.isFinite(biasConstant)
+            && (double) biasConstant >= Integer.MIN_VALUE
+            && (double) biasConstant <= Integer.MAX_VALUE
+            && (biasSlope != 0.0F || (int) biasConstant != 0);
+    }
+
     static CanvasVetoReason evaluate(RenderPipeline pipeline) {
+        return evaluate(pipeline, false);
+    }
+
+    static CanvasVetoReason evaluate(RenderPipeline pipeline, boolean crumblingOverlay) {
         var colors = pipeline.getColorTargetStates();
         if (colors.size() != 1 || colors.getFirst() == null) {
             return CanvasVetoReason.INCOMPATIBLE_ATTACHMENT;
@@ -111,6 +179,9 @@ public final class CanvasPolicy {
         if ((target.writeMask() & 15) != 15) {
             return CanvasVetoReason.UNSUPPORTED_WRITE_MASK;
         }
+        if (crumblingOverlay && isCrumblingOverlayState(pipeline)) {
+            return CanvasVetoReason.NONE;
+        }
         if (!blend(target.blendFunction().orElse(null))) {
             return CanvasVetoReason.UNSUPPORTED_BLEND;
         }
@@ -118,7 +189,11 @@ public final class CanvasPolicy {
     }
 
     static boolean accepts(RenderPipeline pipeline) {
-        return evaluate(pipeline) == CanvasVetoReason.NONE;
+        return accepts(pipeline, false);
+    }
+
+    static boolean accepts(RenderPipeline pipeline, boolean crumblingOverlay) {
+        return evaluate(pipeline, crumblingOverlay) == CanvasVetoReason.NONE;
     }
 
     static boolean blend(BlendFunction function) {
@@ -162,6 +237,58 @@ public final class CanvasPolicy {
         }
     }
 
+    void trackCrumblingTexture(GpuTexture texture) {
+        if (!main || !compatible || texture == null || vetoReason != CanvasVetoReason.NONE) {
+            return;
+        }
+        for (int i = 0; i < crumblingTextures.size(); ++i) {
+            if (crumblingTextures.get(i) == texture) {
+                return;
+            }
+        }
+        crumblingTextures.add(texture);
+    }
+
+    void trackCrumblingBuffer(GpuBuffer buffer, long offset, long size) {
+        if (!main || !compatible || buffer == null || size <= 0L || vetoReason != CanvasVetoReason.NONE) {
+            return;
+        }
+        long end = size > Long.MAX_VALUE - offset ? Long.MAX_VALUE : offset + size;
+        crumblingBuffers.add(buffer);
+        crumblingBufferStarts.add(offset);
+        crumblingBufferEnds.add(end);
+    }
+
+    void textureWrite(GpuTexture texture, String operation) {
+        if (texture == null || crumblingTextures.isEmpty() || vetoReason != CanvasVetoReason.NONE) {
+            return;
+        }
+        for (int i = 0; i < crumblingTextures.size(); ++i) {
+            if (crumblingTextures.get(i) == texture) {
+                veto(CanvasVetoReason.RESOURCE_HAZARD, null, "crumbling texture mutated (" + operation + ")");
+                return;
+            }
+        }
+    }
+
+    void bufferWrite(GpuBuffer buffer, long offset, long size, String operation) {
+        if (buffer == null || size <= 0L || crumblingBuffers.isEmpty() || vetoReason != CanvasVetoReason.NONE) {
+            return;
+        }
+        long writeEnd = size > Long.MAX_VALUE - offset ? Long.MAX_VALUE : offset + size;
+        for (int i = 0; i < crumblingBuffers.size(); ++i) {
+            if (crumblingBuffers.get(i) != buffer) {
+                continue;
+            }
+            long start = crumblingBufferStarts.getLong(i);
+            long end = crumblingBufferEnds.getLong(i);
+            if (offset < end && start < writeEnd) {
+                veto(CanvasVetoReason.RESOURCE_HAZARD, null, "crumbling buffer mutated (" + operation + ")");
+                return;
+            }
+        }
+    }
+
     void discardDrawGroup() {
         discardDrawGroup(null);
     }
@@ -188,6 +315,14 @@ public final class CanvasPolicy {
             }
         }
         if (!main) {
+            if (!crumblingTextures.isEmpty()) {
+                for (int i = 0; i < count; ++i) {
+                    var attachment = attachments.get(i);
+                    if (attachment.store() || attachment.clearValue() != null) {
+                        textureWrite(attachment.textureView().texture(), "offscreen render pass");
+                    }
+                }
+            }
             return;
         }
         var sub = desc.layout().subpass(0);
@@ -345,7 +480,7 @@ public final class CanvasPolicy {
             commands.set(JAVA_LONG, Math.abs(draws.getLong(i)) + 8L, handles.getLong(i));
             int flags = WorldScene.wrapped(descriptors.getLong(i));
             long capOffset = capOffsets.getLong(i);
-            if (WorldScene.MANAGED && capOffset >= 0L) {
+            if (capOffset >= 0L) {
                 commands.set(JAVA_INT, capOffset, (commands.get(JAVA_INT, capOffset) & ~Capabilities.DRAW_PASSTHROUGH) | flags);
             }
         }

@@ -580,7 +580,7 @@ bool TapeCompiler::Compile(
             case Opcode::Domain:
                 if (!raster || !Read(bytes, mark) || mark.Domain > 4 || mark.Reserved0 || mark.Reserved1 ||
                     (mark.Capabilities & ~4095u) || mark.Layer == 4 || mark.Layer > 7 ||
-                    (mark.Semantic >> 16) != 0 || mark.Kind() > SemanticKind::ManagedTerrain ||
+                    (mark.Semantic >> 16) != 0 || mark.Kind() > SemanticKind::CrumblingOverlay ||
                     mark.AlphaMode() > 2 || !std::isfinite(mark.AlphaCutoff)) return false;
                 if (!tiled && !rasterOps.empty() && !hasViewport) {
                     if (auto* next = raster->ContinueDomain(memory, mark.Domain, mark.Layer != 0)) {
@@ -983,9 +983,61 @@ bool FrameTapePlan::Replay(
     };
     auto emit = [&](size_t first, size_t end) { return emitRange(first, end, false); };
     auto emitSideEffects = [&](size_t first, size_t end) { return emitRange(first, end, true); };
+    auto passCommandIndex = [&](const RasterPassPlan* pass, size_t hint) -> size_t {
+        if (!pass) return hint;
+        for (size_t i = hint; i < _commands.size(); ++i) {
+            if (_commands[i].Get<RasterPassPlan>() == pass) return i;
+        }
+        return hint;
+    };
+    auto hasSideEffects = [&](size_t first, size_t end) -> bool {
+        if (first >= end) return false;
+        first = std::min(first, _commands.size());
+        end = std::min(end, _commands.size());
+        for (size_t i = first; i < end; ++i) {
+            if (auto* raster = _commands[i].Get<RasterPassPlan>(); raster && raster->IsClaimed()) continue;
+            return true;
+        }
+        return false;
+    };
+    auto hasInterveningWrite = [&](const ImmediateDraw& draw, size_t first, size_t end) -> bool {
+        if (first >= end) return false;
+        first = std::min(first, _commands.size());
+        end = std::min(end, _commands.size());
+        for (size_t i = first; i < end; ++i) {
+            const auto command = _commands[i];
+            if (auto* raster = command.Get<RasterPassPlan>()) {
+                if (!raster->IsClaimed() && raster->WritesAnyTextureOf(draw)) return true;
+            } else if (auto* tiled = command.Get<TiledRasterPlan>()) {
+                if (tiled->WritesAnyTextureOf(draw)) return true;
+            } else if (auto* write = command.Get<WriteBuffer>()) {
+                if (draw.ReadsBufferRange(write->Target, write->Offset, write->Borrowed.size())) return true;
+            } else if (auto* copyBuf = command.Get<CopyBuffer>()) {
+                if (draw.ReadsBufferRange(copyBuf->Destination, copyBuf->DstOffset, copyBuf->Size)) return true;
+            } else if (auto* upload = command.Get<Upload>()) {
+                if (draw.ReadsTexture(upload->Target.Texture)) return true;
+            } else if (auto* clear = command.Get<Clear>()) {
+                if (draw.ReadsTexture(clear->Target.Texture)) return true;
+            } else if (auto* copyImg = command.Get<Copy>()) {
+                if (draw.ReadsTexture(copyImg->Destination.Texture)) return true;
+            } else if (auto* ui = command.Get<CompositeUi>()) {
+                if (draw.ReadsTexture(ui->Mirror)) return true;
+            } else if (auto* transfer = command.Get<TextureBuffer>()) {
+                if (transfer->ToImage) {
+                    if (draw.ReadsTexture(transfer->Image.Texture)) return true;
+                } else {
+                    const uint64_t row = uint64_t(transfer->Image.Area.Width) *
+                                         radray::gpu::GetTextureFormatBytesPerPixel(transfer->Image.Texture->Desc.Format);
+                    const uint64_t bytes = (transfer->Image.Area.Height - 1u) * transfer->Pitch + row;
+                    if (draw.ReadsBufferRange(transfer->Buffer, transfer->Offset, bytes)) return true;
+                }
+            }
+        }
+        return false;
+    };
     if (!emit(0, _frame.Begin)) return false;
     if (_frame.Begin != _frame.End || _frame.Scene != nullptr) {
-        WorldGraph worldGraph{graph, imports, luisa, instanceBuffer, emit, emitSideEffects, {}, &timestamps};
+        WorldGraph worldGraph{graph, imports, luisa, instanceBuffer, emit, emitSideEffects, {}, &timestamps, passCommandIndex, hasSideEffects, hasInterveningWrite};
         if (!Pipeline || !Pipeline->SetupGraph(worldGraph, _frame)) return false;
         if (worldGraph.Display.IsValid()) output = {_frame.Canvas.Mirror, worldGraph.Display, {}};
     }

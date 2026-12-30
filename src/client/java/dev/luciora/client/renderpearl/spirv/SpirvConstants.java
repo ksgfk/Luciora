@@ -98,6 +98,7 @@ final class SpirvConstants {
     static final int SpvOpFAdd = 129;
     static final int SpvOpFDiv = 136;
     static final int SpvOpFMul = 133;
+    static final int SpvOpFSub = 131;
     static final int SpvOpFNegate = 127;
     static final int SpvOpFOrdGreaterThan = 186;
     static final int SpvOpFOrdLessThan = 184;

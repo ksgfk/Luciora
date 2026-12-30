@@ -55,6 +55,7 @@ public:
         std::span<const Target> colors, const Target* depth, std::string_view name);
     bool TryFoldClear(const luciora_gpu_texture* texture, uint32_t mip, uint32_t layer, const radray::gpu::ColorClearValue& value) noexcept;
     bool WritesColor(const luciora_gpu_texture* texture) const noexcept;
+    bool WritesAnyTextureOf(const ImmediateDraw& draw) const noexcept;
     bool AddDraw(
         std::pmr::memory_resource& memory,
         std::pmr::vector<RasterOp>& ops,
@@ -117,6 +118,7 @@ public:
     void Replay(radray::RDGBuilder& graph, FrameTextureImports& imports, const FrameTimestamps& timestamps,
                 radray::RDGBufferHandle instanceBuffer);
     bool WritesColor(const luciora_gpu_texture* texture) const noexcept;
+    bool WritesAnyTextureOf(const ImmediateDraw& draw) const noexcept;
     std::span<RasterPassPlan*> Stages;
 
 private:

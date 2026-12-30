@@ -351,8 +351,22 @@ bool RasterPassPlan::WritesColor(const luciora_gpu_texture* texture) const noexc
     return std::ranges::any_of(_colors, [texture](const Attachment& color) { return color.Texture == texture; });
 }
 
+bool RasterPassPlan::WritesAnyTextureOf(const ImmediateDraw& draw) const noexcept {
+    for (const auto& color : _colors) {
+        if (color.Texture && draw.ReadsTexture(color.Texture)) return true;
+    }
+    return _depth.Texture && draw.ReadsTexture(_depth.Texture);
+}
+
 bool TiledRasterPlan::WritesColor(const luciora_gpu_texture* texture) const noexcept {
     return std::ranges::any_of(Stages, [texture](const auto* stage) { return stage->WritesColor(texture); });
+}
+
+bool TiledRasterPlan::WritesAnyTextureOf(const ImmediateDraw& draw) const noexcept {
+    for (const auto& attachment : _attachments) {
+        if (attachment.Texture && draw.ReadsTexture(attachment.Texture)) return true;
+    }
+    return false;
 }
 
 TiledRasterPlan* TiledRasterPlan::Decode(radray::FrameSlot& slot, std::pmr::memory_resource& memory,

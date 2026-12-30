@@ -1269,6 +1269,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         // A foreign terrain registration must revoke elision before asynchronous preparation begins.
         boolean trusted = WorldScene.trusted(pipeline, source);
         boolean zeroBase = trusted && backend() == NativeEnvironment.Backend.D3D12 && WorldScene.supportsZeroBaseTerrain(pipeline, source);
+        boolean crumblingOverlay = WorldScene.crumblingOverlay(pipeline, source);
         if (pipeline.getPolygonMode() == PolygonMode.WIREFRAME && !backend.info.features().wireframeFillMode()) {
             LoggerFactory.getLogger("luciora").warn("Wireframe pipeline unavailable on this device: {}", pipeline.getLocation());
             return CompletableFuture.completedFuture(CompiledRenderPipeline.Pending.NULL);
@@ -1279,11 +1280,11 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
                 int pushBytes = pipeline.pushConstantSize();
                 if (pushBytes < 0 || pushBytes % 4 != 0 || pushBytes > backend.maxPushBytes)
                     throw new IllegalArgumentException("Unsupported push constant range " + pushBytes);
-                var prepared = programs.prepare(pipeline, subpass, source, trusted, false);
+                var prepared = programs.prepare(pipeline, subpass, source, trusted, false, crumblingOverlay);
                 LucioraPipeline.Layout packed = null;
                 if (zeroBase) {
                     try {
-                        var candidate = programs.prepare(pipeline, subpass, source, trusted, true);
+                        var candidate = programs.prepare(pipeline, subpass, source, trusted, true, false);
                         if (prepared.sameBindings(candidate)) {
                             packed = LucioraPipeline.prepare(backend.renderer, pipeline, subpass, candidate, null);
                         }

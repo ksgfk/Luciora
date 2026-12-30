@@ -78,6 +78,8 @@ public:
     [[nodiscard]] bool HasPendingFrameState() const noexcept;
     [[nodiscard]] uint64_t VisibleClusterCapacity() const noexcept;
     [[nodiscard]] uint64_t VisibleClusterUploadCount() const noexcept;
+    [[nodiscard]] bool LastFrameRanOrderedForward() const noexcept;
+    [[nodiscard]] uint32_t LastFrameCrumblingOverlayDraws() const noexcept;
 
 private:
     enum class HistoryAction : uint8_t {
@@ -123,6 +125,8 @@ private:
         uint32_t VisibleCutoutCount{0u};
         std::vector<VisiblePageKey> VisiblePages;
         std::vector<VisibleLayerKey> VisibleLayers;
+        bool RanOrderedForward{false};
+        uint32_t CrumblingOverlayDraws{0u};
     };
 
     bool EnsurePrograms(LuisaShaderRuntime& luisa);
@@ -165,6 +169,8 @@ private:
     std::vector<VisiblePageKey> _cachedVisiblePages;
     std::vector<VisibleLayerKey> _cachedVisibleLayers;
     uint64_t _visibleClusterUploadCount{0u};
+    bool _lastFrameRanOrderedForward{false};
+    uint32_t _lastFrameCrumblingOverlayDraws{0u};
     PendingFrameState _pendingFrame{};
 
     LuisaRasterProgram<shaders::WorldCanvasSignature> _canvasProgram;

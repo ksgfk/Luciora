@@ -39,7 +39,11 @@ final class LucioraPrograms {
     record Program(String program, Map<String, Input> inputs, Map<String, Resource> resources, int pushBytes, MaterialPass material) {}
     record Route(int group, int binding, int sampler, UniformType type, GpuFormat format, int dimension, char sampleType, int formatIndex, int inputAttachment) {}
     record InstancedPreparation(String mode, MaterialPass pass, String name, int[] words, List<Route> routes, List<String> uniforms) {}
-    record Preparation(String name, int[] words, List<Route> routes, List<String> uniforms, NativeProgram pack, InstancedPreparation instanced, boolean trusted, MaterialPass material, Supplier<ShaderProgramCache.Artifact> canvas) {
+    record Preparation(String name, int[] words, List<Route> routes, List<String> uniforms, NativeProgram pack, InstancedPreparation instanced, boolean trusted, MaterialPass material, Supplier<ShaderProgramCache.Artifact> canvas, boolean crumblingOverlay) {
+        Preparation(String name, int[] words, List<Route> routes, List<String> uniforms, NativeProgram pack, InstancedPreparation instanced, boolean trusted, MaterialPass material, Supplier<ShaderProgramCache.Artifact> canvas) {
+            this(name, words, routes, uniforms, pack, instanced, trusted, material, canvas, false);
+        }
+
         // Only the implicit D3D12 base parameter may differ. Both programs consume the same recorded bindings.
         boolean sameBindings(Preparation other) {
             return uniforms.equals(other.uniforms) && routes.equals(other.routes) && Arrays.equals(words, other.words);
@@ -117,6 +121,10 @@ final class LucioraPrograms {
     }
 
     Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, ShaderSource source, boolean trusted, boolean zeroBase) {
+        return prepare(pipeline, subpass, source, trusted, zeroBase, false);
+    }
+
+    Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, ShaderSource source, boolean trusted, boolean zeroBase, boolean crumblingOverlay) {
         var stages = pipeline.getShaders();
         var vertex = source.getShader(stages.get(ShaderType.VERTEX), ShaderType.VERTEX);
         var fragment = source.getShader(stages.get(ShaderType.FRAGMENT), ShaderType.FRAGMENT);
@@ -128,8 +136,9 @@ final class LucioraPrograms {
         if (companion != null && mode != null) {
             instanced = prepareInstanced(pipeline, subpass, BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()), mode, companion);
         }
-        var canvas = CanvasPolicy.accepts(pipeline) ? cache.canvas(pipeline, source, vertex, fragment, trusted, zeroBase) : null;
-        return new Preparation(prepared.name(), prepared.words(), prepared.routes(), prepared.uniforms(), prepared.pack(), instanced, prepared.trusted(), prepared.material(), canvas);
+        boolean overlay = crumblingOverlay && CanvasPolicy.isCrumblingOverlayState(pipeline);
+        var canvas = CanvasPolicy.accepts(pipeline, overlay) ? cache.canvas(pipeline, source, vertex, fragment, trusted, zeroBase, overlay) : null;
+        return new Preparation(prepared.name(), prepared.words(), prepared.routes(), prepared.uniforms(), prepared.pack(), instanced, prepared.trusted(), prepared.material(), canvas, overlay);
     }
 
     private static Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, Program program, NativeProgram pack, boolean trusted) {

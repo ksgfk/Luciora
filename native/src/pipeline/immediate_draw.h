@@ -38,6 +38,8 @@ public:
         uint32_t Format{};
     };
     bool FindTextureRoute(uint32_t route, TextureRouteInfo& out) const noexcept;
+    [[nodiscard]] bool ReadsBufferRange(const luciora_gpu_buffer* buffer, uint64_t offset, uint64_t size) const noexcept;
+    [[nodiscard]] bool ReadsTexture(const luciora_gpu_texture* texture) const noexcept;
     radray::Rect Scissor() const noexcept;
     const RasterPipelineState* PipelineState() const noexcept;
     void MeasureInstances(luciora_gpu_frame_metrics& metrics) const noexcept;

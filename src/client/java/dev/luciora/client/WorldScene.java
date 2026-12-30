@@ -128,6 +128,10 @@ public final class WorldScene {
         return Pipelines.trusted(pipeline, source);
     }
 
+    public static boolean crumblingOverlay(RenderPipeline pipeline, ShaderSource source) {
+        return Pipelines.crumblingOverlay(pipeline, source);
+    }
+
     private static boolean nativeWireframe() {
         return RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device && device.getDeviceInfo().features().wireframeFillMode();
     }

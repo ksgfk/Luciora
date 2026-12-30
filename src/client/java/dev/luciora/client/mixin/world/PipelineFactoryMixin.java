@@ -2,6 +2,7 @@ package dev.luciora.client.mixin.world;
 
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import dev.luciora.client.world.Pipelines;
+import net.minecraft.client.renderer.oit.OitStage;
 import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.client.renderer.pipeline.variant.BlockRenderPipelineVariant;
 import net.minecraft.client.renderer.pipeline.variant.ItemRenderPipelineVariant;
@@ -44,7 +45,12 @@ abstract class PipelineFactoryMixin {
         Pipelines.factory(result.getReturnValue(), true, true, false, false);
     }
 
-    @Inject(method = {"beaconBeam", "crumbling", "text", "additiveVisualEffect", "lines", "debugPrimitive", "worldBorder", "blitClouds"}, at = @At("RETURN"))
+    @Inject(method = "crumbling", at = @At("RETURN"))
+    private static void luciora$crumbling(OitStage stage, CallbackInfoReturnable<RenderPipeline> result) {
+        Pipelines.crumbling(result.getReturnValue(), stage == null);
+    }
+
+    @Inject(method = {"beaconBeam", "text", "additiveVisualEffect", "lines", "debugPrimitive", "worldBorder", "blitClouds"}, at = @At("RETURN"))
     private static void luciora$effect(CallbackInfoReturnable<RenderPipeline> result) {
         Pipelines.factory(result.getReturnValue(), false, true, false, false);
     }

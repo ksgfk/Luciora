@@ -12,6 +12,7 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import dev.luciora.bridge.Capabilities;
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.client.SceneResources;
 import dev.luciora.client.WorldScene;
@@ -354,6 +355,16 @@ public final class CommandTape implements AutoCloseable {
         if (canvas != null)
             canvas.uniform(slot, entry.address() + at - storage.commands.storage.address());
     }
+
+    void trackCrumblingBuffer(GpuBuffer buffer, long offset, long size) {
+        if (canvas != null)
+            canvas.trackCrumblingBuffer(buffer, offset, size);
+    }
+
+    void trackCrumblingTexture(GpuTexture texture) {
+        if (canvas != null)
+            canvas.trackCrumblingTexture(texture);
+    }
     private int managedLayers;
     private final int[] managedPassGen = {-1, -1, -1, -1};
     private final int[] managedScissor = new int[16];
@@ -447,8 +458,10 @@ public final class CommandTape implements AutoCloseable {
             throw new IllegalArgumentException("Invalid clear attachment");
     }
     public void clearColor(Region target, float red, float green, float blue, float alpha) {
-        if (canvas != null)
+        if (canvas != null) {
             canvas.hazard(target.texture, "main clear");
+            canvas.textureWrite(target.texture, "clearColor");
+        }
         validateAttachment(target, false);
         var entry = command(1, 56, target);
         entry.set(JAVA_FLOAT, 40, red);
@@ -457,6 +470,9 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_FLOAT, 52, alpha);
     }
     public void clearDepth(Region target, float depth) {
+        if (canvas != null) {
+            canvas.textureWrite(target.texture, "clearDepth");
+        }
         validateAttachment(target, true);
         if (!(depth >= 0 && depth <= 1))
             throw new IllegalArgumentException("Invalid depth");
@@ -467,6 +483,9 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_FLOAT, 52, 0f);
     }
     void clearStencil(Region target, byte value) {
+        if (canvas != null) {
+            canvas.textureWrite(target.texture, "clearStencil");
+        }
         validateAttachment(target, true);
         if (!target.texture.getFormat().hasStencilAspect())
             throw new IllegalArgumentException("Texture has no stencil aspect");
@@ -489,6 +508,9 @@ public final class CommandTape implements AutoCloseable {
     }
 
     public void uploadTexture(Region target, int pitch, MemorySegment pixels) {
+        if (canvas != null) {
+            canvas.textureWrite(target.texture, "uploadTexture");
+        }
         checkRecording();
         target.validate(renderer);
         if (target.depth())
@@ -508,6 +530,7 @@ public final class CommandTape implements AutoCloseable {
         if (canvas != null) {
             canvas.hazard(source.texture, "main copy source");
             canvas.hazard(destination.texture, "main copy destination");
+            canvas.textureWrite(destination.texture, "copyTexture");
         }
         checkRecording();
         source.validate(renderer);
@@ -1225,24 +1248,28 @@ public final class CommandTape implements AutoCloseable {
     }
 
     MemorySegment beginDraw(LucioraPipeline pipeline, boolean instanced, int managedLayer, int kind, int count, int instances, int first, int firstInstance, int baseVertex, int x, int y, int width, int height, int bindings, byte[] push, int pushLength, GpuBufferSlice indirect) {
+        return beginDraw(pipeline, instanced, managedLayer, kind, count, instances, first, firstInstance, baseVertex, x, y, width, height, bindings, push, pushLength, indirect, WorldScene.MANAGED);
+    }
+
+    MemorySegment beginDraw(LucioraPipeline pipeline, boolean instanced, int managedLayer, int kind, int count, int instances, int first, int firstInstance, int baseVertex, int x, int y, int width, int height, int bindings, byte[] push, int pushLength, GpuBufferSlice indirect, boolean managedWorldMode) {
         checkRecording();
         if (!rasterOpen || pipeline.owner != renderer || pipeline.isClosed())
             throw new IllegalStateException("Invalid draw pipeline");
         if (pushLength < 0 || pushLength > push.length)
             throw new IllegalArgumentException("Invalid push constant length");
         long capOffset = -1;
-        if (WorldScene.MANAGED) {
+        if (managedWorldMode || canvas != null) {
             long markStart = storage.commands.position();
             int layer = managedLayer;
-            int semanticKind = layer != 0 ? 4 : instanced ? ("entity".equals(pipeline.instancedMode) ? 1 : 2) : WorldScene.externalTerrain(kind) ? 3 : 0;
+            int semanticKind = layer != 0 ? 4 : pipeline.crumblingOverlay ? 5 : instanced ? ("entity".equals(pipeline.instancedMode) ? 1 : 2) : WorldScene.externalTerrain(kind) ? 3 : 0;
             var mark = storage.commands.append(64);
             mark.set(JAVA_INT, 0, 27);
             mark.set(JAVA_INT, 4, 64);
-            mark.set(JAVA_INT, 8, WorldScene.drawDomain());
+            mark.set(JAVA_INT, 8, managedWorldMode ? WorldScene.drawDomain() : 0);
             mark.set(JAVA_INT, 12, layer != 0 && pipeline.extendedColor ? layer | 4 : layer);
             mark.set(JAVA_INT, 16, pipeline.atlasRoute);
             mark.set(JAVA_INT, 20, pipeline.lightRoute);
-            mark.set(JAVA_INT, 24, WorldScene.drawCapabilities(instanced, layer != 0));
+            mark.set(JAVA_INT, 24, managedWorldMode ? WorldScene.drawCapabilities(instanced, layer != 0) : Capabilities.DRAW_PASSTHROUGH);
             mark.set(JAVA_INT, 28, semanticKind | (pipeline.alphaMode << 8));
             mark.set(JAVA_INT, 32, pipeline.skyRoute);
             mark.set(JAVA_INT, 36, pipeline.cloudsRoute);
@@ -1325,6 +1352,9 @@ public final class CommandTape implements AutoCloseable {
         checkRecording();
         long size = bytes.byteSize();
         target.checkRange(renderer, offset, size, GpuBuffer.USAGE_COPY_DST);
+        if (canvas != null) {
+            canvas.bufferWrite(target, offset, size, "writeBuffer");
+        }
         recordWriteBuffer(target.handle(), target.usage(), offset, bytes);
         retain(target);
     }
@@ -1351,6 +1381,9 @@ public final class CommandTape implements AutoCloseable {
         target.checkRange(renderer, dstOffset, size, GpuBuffer.USAGE_COPY_DST);
         if (source == target && srcOffset < dstOffset + size && dstOffset < srcOffset + size)
             throw new IllegalArgumentException("Overlapping buffer copy");
+        if (canvas != null) {
+            canvas.bufferWrite(target, dstOffset, size, "copyBuffer");
+        }
         var entry = storage.commands.append(48);
         entry.set(JAVA_INT, 0, 9);
         entry.set(JAVA_INT, 4, 48);
@@ -1387,7 +1420,15 @@ public final class CommandTape implements AutoCloseable {
         long row = (long)image.width * image.texture.format().bytesPerPixel();
         if (pitch < row)
             throw new IllegalArgumentException("Invalid texture row pitch");
-        buffer.checkRange(renderer, offset, (long)pitch * (image.height - 1) + row, toImage ? GpuBuffer.USAGE_COPY_SRC : GpuBuffer.USAGE_COPY_DST);
+        long transferSize = (long)pitch * (image.height - 1) + row;
+        buffer.checkRange(renderer, offset, transferSize, toImage ? GpuBuffer.USAGE_COPY_SRC : GpuBuffer.USAGE_COPY_DST);
+        if (canvas != null) {
+            if (toImage) {
+                canvas.textureWrite(image.texture, "bufferToTexture");
+            } else {
+                canvas.bufferWrite(buffer, offset, transferSize, "textureToBuffer");
+            }
+        }
         recordTextureBufferTransfer(toImage, image.texture.handle(), image.mip, image.layer, image.x, image.y, image.width, image.height, buffer.handle(), buffer.usage(), offset, pitch, image.texture);
         retain(image.texture);
         retain(buffer);

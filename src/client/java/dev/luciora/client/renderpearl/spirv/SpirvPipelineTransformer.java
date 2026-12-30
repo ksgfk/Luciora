@@ -13,7 +13,9 @@ import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpComposite
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpExtInst;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpFAdd;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpFMul;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpFOrdGreaterThan;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpFOrdLessThan;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpFSub;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpSelect;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpTypeFloat;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpTypeVector;
@@ -29,6 +31,10 @@ import java.util.List;
 import java.util.Map;
 
 public final class SpirvPipelineTransformer {
+    private static final int GLSL_POW = 26;
+    private static final int GLSL_FMIN = 37;
+    private static final int GLSL_FCLAMP = 43;
+
     public record Attribute(String name, int slot, int stride, boolean perInstance, int offset, String encoding, int bits, int components) {}
     public record Binding(String name, String type, String format) {}
     public record Stage(byte[] vulkan, byte[] d3d) {}
@@ -135,13 +141,69 @@ public final class SpirvPipelineTransformer {
                 int small = pixel.op(SpvOpFOrdLessThan, pixel.bool, v, pixel.f(0.04045f));
                 int base = pixel.op(SpvOpFMul, pixel.fp, pixel.op(SpvOpFAdd, pixel.fp, v, pixel.f(0.055f)), pixel.f(1f / 1.055f));
                 int positive = pixel.op(SpvOpSelect, pixel.fp, small, pixel.f(1f), base);
-                int high = pixel.op(SpvOpExtInst, pixel.fp, fs.glsl(), 26, positive, pixel.f(2.4f));
+                int high = pixel.op(SpvOpExtInst, pixel.fp, fs.glsl(), GLSL_POW, positive, pixel.f(2.4f));
                 v = pixel.op(SpvOpSelect, pixel.fp, small, low, high);
             }
             channels[i] = v;
         }
         pixel.store(color, pixel.op(SpvOpCompositeConstruct, vector, channels));
         pixel.store(mask, pixel.f(1f));
+        pixel.finish(false);
+        return fs.bytes();
+    }
+
+    /**
+     * Keep the original entry and its kill/return paths so discard (< 0.1) runs unchanged.
+     * Surviving fragments output linear HDR attenuation M = pow(clamp(2 * C_sRGB, 0, 1), 2.2)
+     * at location 0 and ReactiveMask = clamp(1 - min(M.r, min(M.g, M.b)), 0.25, 1) at location 1.
+     */
+    public static byte[] crumblingOverlay(byte[] original) {
+        var fs = parse(original);
+        var outputs = fs.globals(SpvStorageClassOutput);
+        if (fs.model() != SpvExecutionModelFragment || outputs.size() != 1) {
+            throw SpirvModule.invalid("crumblingOverlay requires a single fragment output");
+        }
+        int color = outputs.getFirst();
+        int vector = fs.pointee(color);
+        var type = fs.def(vector);
+        if (fs.decoration(color, -1, SpvDecorationLocation, -1) != 0
+            || type.op() != SpvOpTypeVector
+            || type.get(2) != 4
+            || fs.def(type.get(1)).op() != SpvOpTypeFloat
+            || fs.def(type.get(1)).get(1) != 32) {
+            throw SpirvModule.invalid("crumblingOverlay requires location zero float4");
+        }
+        var pixel = new EntryPointWrapper(fs, "PSMain");
+        int mask = fs.variable(SpvStorageClassOutput, pixel.fp);
+        fs.decorate(mask, SpvDecorationLocation, 1);
+        fs.name(mask, "ReactiveMask");
+        pixel.call();
+        int input = pixel.load(color);
+        int zero = pixel.f(0f);
+        int one = pixel.f(1f);
+        int two = pixel.f(2f);
+        int gamma = pixel.f(2.2f);
+        int glsl = fs.glsl();
+        int[] channels = new int[4];
+        for (int i = 0; i < 3; i++) {
+            int c = pixel.op(SpvOpCompositeExtract, pixel.fp, input, i);
+            int doubled = pixel.op(SpvOpFMul, pixel.fp, c, two);
+            int scaled = pixel.op(SpvOpExtInst, pixel.fp, glsl, GLSL_FCLAMP, doubled, zero, one);
+            // Guard Pow strictly inside (0, 1) to prevent log2(0) NaN and guarantee exact 0.0 / 1.0 endpoints.
+            int positive = pixel.op(SpvOpFOrdGreaterThan, pixel.bool, scaled, zero);
+            int belowOne = pixel.op(SpvOpFOrdLessThan, pixel.bool, scaled, one);
+            int safeBase = pixel.op(SpvOpSelect, pixel.fp, positive, scaled, one);
+            int powered = pixel.op(SpvOpExtInst, pixel.fp, glsl, GLSL_POW, safeBase, gamma);
+            int upper = pixel.op(SpvOpSelect, pixel.fp, belowOne, powered, one);
+            channels[i] = pixel.op(SpvOpSelect, pixel.fp, positive, upper, zero);
+        }
+        channels[3] = one;
+        int minRg = pixel.op(SpvOpExtInst, pixel.fp, glsl, GLSL_FMIN, channels[0], channels[1]);
+        int minRgb = pixel.op(SpvOpExtInst, pixel.fp, glsl, GLSL_FMIN, minRg, channels[2]);
+        int darkness = pixel.op(SpvOpFSub, pixel.fp, one, minRgb);
+        int reactive = pixel.op(SpvOpExtInst, pixel.fp, glsl, GLSL_FCLAMP, darkness, pixel.f(0.25f), one);
+        pixel.store(color, pixel.op(SpvOpCompositeConstruct, vector, channels));
+        pixel.store(mask, reactive);
         pixel.finish(false);
         return fs.bytes();
     }

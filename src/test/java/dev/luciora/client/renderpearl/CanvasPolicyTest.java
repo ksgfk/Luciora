@@ -11,12 +11,17 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.pipeline.BlendFactor;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
+import com.mojang.renderpearl.api.pipeline.BlendOp;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.CompareOp;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.PolygonMode;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
@@ -28,6 +33,11 @@ import dev.luciora.bridge.Capabilities;
 import dev.luciora.client.LucioraClientMod;
 import dev.luciora.client.WorldScene;
 import dev.luciora.client.renderpearl.CanvasPolicy.CanvasVetoReason;
+import dev.luciora.client.renderpearl.LucioraGpuDevice.CanvasPrewarmer;
+import dev.luciora.client.rhi.NativeProgram;
+import dev.luciora.client.rhi.NativeTexture;
+import dev.luciora.client.world.Pipelines;
+import dev.luciora.client.world.ShaderOrigins;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 
@@ -37,11 +47,16 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 
 import net.minecraft.client.renderer.ShaderDefines;
+import net.minecraft.client.renderer.oit.OitStage;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -54,17 +69,36 @@ import org.junit.jupiter.api.Test;
 final class CanvasPolicyTest {
     private static final class TestRenderPipeline extends RenderPipeline {
         TestRenderPipeline(String name, ColorTargetState... colors) {
-            super(
-                Identifier.parse(name),
+            this(
+                name,
                 Map.of(ShaderType.VERTEX, Identifier.parse("minecraft:core/test")),
                 ShaderDefines.EMPTY,
-                List.of(),
-                colors,
                 DepthStencilState.DEFAULT,
                 PolygonMode.FILL,
+                PrimitiveTopology.TRIANGLES,
+                colors);
+        }
+
+        TestRenderPipeline(
+            String name,
+            Map<ShaderType, Identifier> shaders,
+            ShaderDefines defines,
+            DepthStencilState depth,
+            PolygonMode polygonMode,
+            PrimitiveTopology topology,
+            ColorTargetState... colors
+        ) {
+            super(
+                Identifier.parse(name),
+                shaders,
+                defines,
+                List.of(),
+                colors,
+                depth,
+                polygonMode,
                 true,
                 new VertexFormat[0],
-                PrimitiveTopology.TRIANGLES,
+                topology,
                 0);
         }
     }
@@ -521,7 +555,18 @@ final class CanvasPolicyTest {
             assertEquals(1, logs.size());
             assertTrue(logs.getFirst().contains("reason=TILED_OIT"));
 
-            assertEquals(11, CanvasVetoReason.values().length);
+            // 12. RESOURCE_HAZARD (crumbling draw resource mutated after draw)
+            var crackTex = attachment(GpuFormat.RGBA8_UNORM);
+            policy = new CanvasPolicy(color.textureView().texture(), depth.textureView().texture(), projection);
+            policy.begin(validPass, 0L, false);
+            policy.trackCrumblingTexture(crackTex.textureView().texture());
+            policy.textureWrite(crackTex.textureView().texture(), "uploadTexture");
+            policy.finish(commands.contents());
+            seenReasons.add(policy.vetoReason());
+            assertEquals(CanvasVetoReason.RESOURCE_HAZARD, WorldScene.canvasVetoReason());
+            assertTrue(logs.getLast().contains("reason=RESOURCE_HAZARD"));
+
+            assertEquals(12, CanvasVetoReason.values().length);
             assertEquals(EnumSet.allOf(CanvasVetoReason.class), seenReasons);
         } finally {
             WorldScene.canvasMode(false);
@@ -845,6 +890,557 @@ final class CanvasPolicyTest {
             assertFalse(logs.get(8).contains("previous0B="));
             assertTrue(logs.get(8).contains("consecutive0B=52"));
             assertTrue(logs.get(8).contains("suppressed=2"));
+        } finally {
+            WorldScene.canvasMode(false);
+            LucioraDiagnostics.register(previousSink);
+        }
+    }
+
+    private static ShaderSource dummyShaderSource() {
+        return new ShaderSource() {
+            @Override
+            public String getShader(Identifier id, ShaderType type) {
+                return "";
+            }
+
+            @Override
+            public CachedIncludeSource getInclude(Identifier id) {
+                return null;
+            }
+
+            @Override
+            public void close() {}
+        };
+    }
+
+    private static ShaderOrigins crumblingOrigins(String vsPack, String fsPack, String fogPack) {
+        var origins = new ShaderOrigins();
+        origins.record("minecraft:shaders/include/fog.glsl", fogPack, "");
+        origins.record("minecraft:shaders/include/dynamictransforms.glsl", "vanilla", "");
+        origins.record("minecraft:shaders/include/projection.glsl", "vanilla", "");
+        origins.record("minecraft:shaders/include/oit.glsl", "vanilla", "");
+        origins.record(
+            "minecraft:shaders/core/rendertype_crumbling.vsh",
+            vsPack,
+            "#include <minecraft:fog.glsl>\n#include <minecraft:dynamictransforms.glsl>\n#include <minecraft:projection.glsl>\n");
+        origins.record(
+            "minecraft:shaders/core/rendertype_crumbling.fsh",
+            fsPack,
+            "#include <minecraft:fog.glsl>\n#include <minecraft:dynamictransforms.glsl>\n#include <minecraft:oit.glsl>\n");
+        return origins;
+    }
+
+    private static RenderPipeline vanillaCrumblingPipeline() {
+        var shader = Identifier.withDefaultNamespace("core/rendertype_crumbling");
+        return new TestRenderPipeline(
+            "minecraft:pipeline/crumbling",
+            Map.of(ShaderType.VERTEX, shader, ShaderType.FRAGMENT, shader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false, 1.0F, 10.0F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+    }
+
+    @Test
+    void crumblingOverlayRequiresVanillaProvenanceExactStateAndRespectsPendingReloadLifecycle() {
+        var vanillaCrumbling = vanillaCrumblingPipeline();
+        var crumblingShader = Identifier.withDefaultNamespace("core/rendertype_crumbling");
+        var foreignShader = Identifier.parse("mod:core/custom_multiply");
+        var terrainShader = Identifier.withDefaultNamespace("core/terrain");
+
+        // 1. State predicate accepts exact vanilla crumbling state (both real RenderPipelines.crumbling(null) and synthetic)
+        // and rejects any OIT stage variant, altered state, or foreign shader.
+        var realVanillaCrumbling = RenderPipelines.crumbling(null);
+        assertTrue(CanvasPolicy.isCrumblingOverlayState(realVanillaCrumbling));
+        for (var oitStage : OitStage.values()) {
+            assertFalse(CanvasPolicy.isCrumblingOverlayState(RenderPipelines.crumbling(oitStage)));
+        }
+        assertTrue(CanvasPolicy.isCrumblingOverlayState(vanillaCrumbling));
+        // Without positive provenance proof, crumbling multiplicative blend MUST remain vetoed!
+        assertEquals(CanvasVetoReason.UNSUPPORTED_BLEND, CanvasPolicy.evaluate(vanillaCrumbling));
+        assertEquals(CanvasVetoReason.UNSUPPORTED_BLEND, CanvasPolicy.evaluate(vanillaCrumbling, false));
+        assertEquals(CanvasVetoReason.NONE, CanvasPolicy.evaluate(vanillaCrumbling, true));
+
+        // Foreign custom multiplicative shader with identical blend/depth/bias MUST remain vetoed even if crumbling flag were true.
+        var foreignMult = new TestRenderPipeline(
+            "mod:pipeline/custom_multiply",
+            Map.of(ShaderType.VERTEX, foreignShader, ShaderType.FRAGMENT, foreignShader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false, 1.0F, 10.0F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+        assertFalse(CanvasPolicy.isCrumblingOverlayState(foreignMult));
+        assertEquals(CanvasVetoReason.UNSUPPORTED_BLEND, CanvasPolicy.evaluate(foreignMult, true));
+
+        // ISSUE-1: Foreign pipeline reusing BOTH vanilla crumbling shader IDs and exact vanilla blend/depth/bias
+        // MUST still be rejected because its pipeline identity is not canonical minecraft:pipeline/crumbling.
+        var foreignReusingVanillaShaders = new TestRenderPipeline(
+            "mod:pipeline/custom_multiply",
+            Map.of(ShaderType.VERTEX, crumblingShader, ShaderType.FRAGMENT, crumblingShader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false, 1.0F, 10.0F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+        assertFalse(CanvasPolicy.isCrumblingOverlayState(foreignReusingVanillaShaders));
+        assertEquals(CanvasVetoReason.UNSUPPORTED_BLEND, CanvasPolicy.evaluate(foreignReusingVanillaShaders, true));
+
+        // ConflictProbe-style foreign multiplicative terrain shader MUST remain vetoed.
+        var foreignTerrainMult = new TestRenderPipeline(
+            "luciora-harness:foreign/blend/core/terrain",
+            Map.of(ShaderType.VERTEX, terrainShader, ShaderType.FRAGMENT, terrainShader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false, 1.0F, 10.0F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+        assertFalse(CanvasPolicy.isCrumblingOverlayState(foreignTerrainMult));
+        assertEquals(CanvasVetoReason.UNSUPPORTED_BLEND, CanvasPolicy.evaluate(foreignTerrainMult, true));
+
+        // Wrong depth write / wrong depth compare / zero bias / fractional constant-only bias (ISSUE-7) /
+        // non-empty defines (OIT) / wrong blend / wireframe all rejected (even with canonical pipeline location!).
+        var writeDepthPipe = new TestRenderPipeline(
+            "minecraft:pipeline/crumbling",
+            Map.of(ShaderType.VERTEX, crumblingShader, ShaderType.FRAGMENT, crumblingShader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true, 1.0F, 10.0F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+        var noBiasPipe = new TestRenderPipeline(
+            "minecraft:pipeline/crumbling",
+            Map.of(ShaderType.VERTEX, crumblingShader, ShaderType.FRAGMENT, crumblingShader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false, 0.0F, 0.0F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+        var fractionalConstBiasPipe = new TestRenderPipeline(
+            "minecraft:pipeline/crumbling",
+            Map.of(ShaderType.VERTEX, crumblingShader, ShaderType.FRAGMENT, crumblingShader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false, 0.0F, 0.5F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+        var negFractionalConstBiasPipe = new TestRenderPipeline(
+            "minecraft:pipeline/crumbling",
+            Map.of(ShaderType.VERTEX, crumblingShader, ShaderType.FRAGMENT, crumblingShader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false, 0.0F, -0.5F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+        var outOfRangeBiasPipe = new TestRenderPipeline(
+            "minecraft:pipeline/crumbling",
+            Map.of(ShaderType.VERTEX, crumblingShader, ShaderType.FRAGMENT, crumblingShader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false, 0.0F, 1.0E20F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+        var integerConstBiasPipe = new TestRenderPipeline(
+            "minecraft:pipeline/crumbling",
+            Map.of(ShaderType.VERTEX, crumblingShader, ShaderType.FRAGMENT, crumblingShader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false, 0.0F, 1.0F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+        var wrongDepthTestPipe = new TestRenderPipeline(
+            "minecraft:pipeline/crumbling",
+            Map.of(ShaderType.VERTEX, crumblingShader, ShaderType.FRAGMENT, crumblingShader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.ALWAYS_PASS, false, 1.0F, 10.0F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+        var oitDefinesPipe = new TestRenderPipeline(
+            "minecraft:pipeline/crumbling",
+            Map.of(ShaderType.VERTEX, crumblingShader, ShaderType.FRAGMENT, crumblingShader),
+            ShaderDefines.builder().define("OIT_ACCUMULATE").build(),
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false, 1.0F, 10.0F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+        var wrongAlphaBlendPipe = new TestRenderPipeline(
+            "minecraft:pipeline/crumbling",
+            Map.of(ShaderType.VERTEX, crumblingShader, ShaderType.FRAGMENT, crumblingShader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false, 1.0F, 10.0F),
+            PolygonMode.FILL,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(new BlendFunction(BlendFactor.DST_COLOR, BlendFactor.SRC_COLOR, BlendOp.ADD, BlendFactor.ZERO, BlendFactor.ONE, BlendOp.ADD)));
+        var wireframePipe = new TestRenderPipeline(
+            "minecraft:pipeline/crumbling",
+            Map.of(ShaderType.VERTEX, crumblingShader, ShaderType.FRAGMENT, crumblingShader),
+            ShaderDefines.EMPTY,
+            new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false, 1.0F, 10.0F),
+            PolygonMode.WIREFRAME,
+            PrimitiveTopology.QUADS,
+            new ColorTargetState(CanvasPolicy.CRUMBLING_BLEND));
+
+        assertFalse(CanvasPolicy.isCrumblingOverlayState(writeDepthPipe));
+        assertFalse(CanvasPolicy.isCrumblingOverlayState(noBiasPipe));
+        assertFalse(CanvasPolicy.isCrumblingOverlayState(fractionalConstBiasPipe));
+        assertFalse(CanvasPolicy.isCrumblingOverlayState(negFractionalConstBiasPipe));
+        assertFalse(CanvasPolicy.isCrumblingOverlayState(outOfRangeBiasPipe));
+        assertTrue(CanvasPolicy.isCrumblingOverlayState(integerConstBiasPipe));
+        assertFalse(CanvasPolicy.isCrumblingOverlayState(wrongDepthTestPipe));
+        assertFalse(CanvasPolicy.isCrumblingOverlayState(oitDefinesPipe));
+        assertFalse(CanvasPolicy.isCrumblingOverlayState(wrongAlphaBlendPipe));
+        assertFalse(CanvasPolicy.isCrumblingOverlayState(wireframePipe));
+
+        // 2. Provenance (factory registration + pipeline identity + shader origins) + CP-03 pending vs active source lifecycle.
+        var unregisteredCanonicalSpoof = vanillaCrumblingPipeline();
+        var activeVanilla = dummyShaderSource();
+        var pendingReplacedFrag = dummyShaderSource();
+        var pendingReplacedVert = dummyShaderSource();
+        var pendingReplacedInclude = dummyShaderSource();
+        var pendingVanillaAbandoned = dummyShaderSource();
+        var unregisteredSource = dummyShaderSource();
+        try {
+            Pipelines.registerSource(activeVanilla, crumblingOrigins("vanilla", "vanilla", "vanilla"));
+            Pipelines.activateSource(activeVanilla);
+            // Without factory registration (RenderPipelines.crumbling(null)), even canonical identity + vanilla shaders MUST fail!
+            assertFalse(Pipelines.crumblingOverlay(unregisteredCanonicalSpoof, activeVanilla));
+            assertFalse(Pipelines.crumblingOverlay(foreignReusingVanillaShaders, activeVanilla));
+
+            // Register factory provenance for canonical vanilla crumbling pipelines (as PipelineFactoryMixin does).
+            Pipelines.crumbling(vanillaCrumbling, true);
+            Pipelines.crumbling(realVanillaCrumbling, true);
+            Pipelines.crumbling(foreignReusingVanillaShaders, true);
+            Pipelines.crumbling(RenderPipelines.crumbling(OitStage.ACCUMULATE), false);
+
+            assertTrue(Pipelines.crumblingOverlay(vanillaCrumbling, activeVanilla));
+            assertTrue(Pipelines.crumblingOverlay(realVanillaCrumbling, activeVanilla));
+            assertFalse(Pipelines.crumblingOverlay(unregisteredCanonicalSpoof, activeVanilla));
+            assertFalse(Pipelines.crumblingOverlay(foreignReusingVanillaShaders, activeVanilla));
+            assertFalse(Pipelines.crumblingOverlay(RenderPipelines.crumbling(OitStage.ACCUMULATE), activeVanilla));
+            assertFalse(Pipelines.crumblingOverlay(foreignMult, activeVanilla));
+            assertFalse(Pipelines.crumblingOverlay(vanillaCrumbling, unregisteredSource));
+            assertFalse(Pipelines.crumblingOverlay(vanillaCrumbling, null));
+
+            // Pending reload replacing crumbling fragment, vertex, or transitive include must return false
+            // without disturbing the active vanilla source.
+            Pipelines.registerSource(pendingReplacedFrag, crumblingOrigins("vanilla", "resourcepack:cracks", "vanilla"));
+            Pipelines.registerSource(pendingReplacedVert, crumblingOrigins("resourcepack:cracks", "vanilla", "vanilla"));
+            Pipelines.registerSource(pendingReplacedInclude, crumblingOrigins("vanilla", "vanilla", "resourcepack:fog"));
+            assertFalse(Pipelines.crumblingOverlay(vanillaCrumbling, pendingReplacedFrag));
+            assertFalse(Pipelines.crumblingOverlay(vanillaCrumbling, pendingReplacedVert));
+            assertFalse(Pipelines.crumblingOverlay(vanillaCrumbling, pendingReplacedInclude));
+            assertTrue(Pipelines.crumblingOverlay(vanillaCrumbling, activeVanilla));
+
+            // Pending vanilla reload is proven while pending, then rejected once abandoned.
+            var attempt = Pipelines.startShaderReload(null, Pipelines::abandonSource);
+            Pipelines.registerSource(pendingVanillaAbandoned, crumblingOrigins("vanilla", "vanilla", "vanilla"));
+            attempt.bindSource(pendingVanillaAbandoned);
+            assertTrue(Pipelines.crumblingOverlay(vanillaCrumbling, pendingVanillaAbandoned));
+            attempt.fail();
+            assertFalse(Pipelines.crumblingOverlay(vanillaCrumbling, pendingVanillaAbandoned));
+            assertTrue(Pipelines.crumblingOverlay(vanillaCrumbling, activeVanilla));
+
+            // Activating a replaced reload flips provenance off for the newly active source.
+            Pipelines.activateSource(pendingReplacedFrag);
+            Pipelines.removeSource(activeVanilla);
+            assertFalse(Pipelines.crumblingOverlay(vanillaCrumbling, pendingReplacedFrag));
+            assertFalse(Pipelines.crumblingOverlay(vanillaCrumbling, activeVanilla));
+        } finally {
+            Pipelines.removeSource(activeVanilla);
+            Pipelines.removeSource(pendingReplacedFrag);
+            Pipelines.removeSource(pendingReplacedVert);
+            Pipelines.removeSource(pendingReplacedInclude);
+            Pipelines.removeSource(pendingVanillaAbandoned);
+        }
+    }
+
+    @Test
+    void crumblingOverlayPrewarmsViaCanvasPrewarmerAndEncodesMultiplyPlusMaxReactiveBlend() throws Exception {
+        var crumblingPipeline = vanillaCrumblingPipeline();
+        var capturedWords = new AtomicReference<int[]>();
+        var registeredCount = new AtomicInteger();
+        var linearOps = new LucioraPipeline.LinearPipelineOps() {
+            @Override
+            public long registerMaterialPipeline(NativeProgram pack, String shader, String mode, String program, long mask, int[] words) {
+                capturedWords.set(words.clone());
+                return 900L + registeredCount.incrementAndGet();
+            }
+
+            @Override
+            public void destroyPipeline(long handle) {}
+        };
+        int[] baseWords = new int[18];
+        baseWords[2] = 6; // GREATER_THAN_OR_EQUAL
+        baseWords[3] = 0; // !writeDepth
+        baseWords[4] = Float.floatToIntBits(10.0F);
+        baseWords[5] = Float.floatToIntBits(1.0F);
+        baseWords[8] = 1;
+        baseWords[9] = NativeTexture.Format.RGBA8.ordinal();
+        baseWords[10] = 15;
+        baseWords[11] = 1;
+        baseWords[12] = 6; // DST_COLOR
+        baseWords[13] = 2; // SRC_COLOR
+        baseWords[14] = 0; // ADD
+        baseWords[15] = 1; // ONE
+        baseWords[16] = 0; // ZERO
+        baseWords[17] = 0; // ADD
+
+        var pass = new LucioraPrograms.MaterialPass("luciora:glsl/crumbling1-test", "luciora:immediate", 0L);
+        var program = new LucioraPrograms.Program("Default", Map.of(), Map.of(), 0, pass);
+        var artifact = new ShaderProgramCache.Artifact(program, null, null);
+        var derived = new CountDownLatch(1);
+        var prewarmPrep = new LucioraPrograms.Preparation(
+            "Default",
+            baseWords,
+            List.of(),
+            List.of(),
+            null,
+            null,
+            true,
+            pass,
+            () -> {
+                derived.countDown();
+                return artifact;
+            },
+            true);
+
+        // Unproven preparation (crumblingOverlay=false) must veto with UNSUPPORTED_BLEND.
+        var unprovenPrep = new LucioraPrograms.Preparation("Default", baseWords, List.of(), List.of(), null, null, false, pass, () -> artifact, false);
+        try (var prewarmer = new CanvasPrewarmer(1, 8)) {
+            var scope = prewarmer.currentScope();
+            var unproven = LucioraPipeline.createForTest(crumblingPipeline, unprovenPrep, 10L, 0L, null, linearOps, prewarmer, scope);
+            assertEquals(CanvasVetoReason.UNSUPPORTED_BLEND, unproven.wrapVeto());
+            unproven.close();
+
+            var proven = LucioraPipeline.createForTest(crumblingPipeline, prewarmPrep, 11L, 0L, null, linearOps, prewarmer, scope);
+            assertEquals(CanvasVetoReason.NONE, proven.wrapVeto());
+            assertTrue(proven.crumblingOverlay);
+            assertTrue(derived.await(5L, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
+            while (prewarmer.drainCompleted(() -> true) == 0 && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            long handle = proven.linear(false);
+            assertTrue(handle >= 901L);
+            int[] words = capturedWords.get();
+            assertNotNull(words);
+            assertEquals(27, words.length);
+            assertEquals(2, words[8]);
+            // Depth state preserved (GEQUAL, !writeDepth, bias 10.0 / 1.0).
+            assertEquals(6, words[2]);
+            assertEquals(0, words[3]);
+            assertEquals(Float.floatToIntBits(10.0F), words[4]);
+            assertEquals(Float.floatToIntBits(1.0F), words[5]);
+            // Target 0 (hdrColor RGBA16F): RGB Zero*Src + SrcColor*DstColor, Alpha Zero*Src + One*DstAlpha.
+            assertEquals(NativeTexture.Format.RGBA16F.ordinal(), words[9]);
+            assertEquals(15, words[10]);
+            assertEquals(1, words[11]);
+            assertEquals(0, words[12]); // ZERO
+            assertEquals(2, words[13]); // SRC_COLOR
+            assertEquals(0, words[14]); // ADD
+            assertEquals(0, words[15]); // ZERO
+            assertEquals(1, words[16]); // ONE
+            assertEquals(0, words[17]); // ADD
+            // Target 1 (reactive R8): BlendOp::Max preserving higher existing reactivity.
+            assertEquals(NativeTexture.Format.R8.ordinal(), words[18]);
+            assertEquals(1, words[19]);
+            assertEquals(1, words[20]);
+            assertEquals(1, words[21]); // ONE
+            assertEquals(1, words[22]); // ONE
+            assertEquals(4, words[23]); // MAX
+            assertEquals(1, words[24]); // ONE
+            assertEquals(1, words[25]); // ONE
+            assertEquals(4, words[26]); // MAX
+            proven.close();
+        }
+    }
+
+    private static GpuBuffer dummyBuffer() {
+        return (GpuBuffer) Proxy.newProxyInstance(
+            CanvasPolicyTest.class.getClassLoader(),
+            new Class<?>[]{GpuBuffer.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "size" -> 4096L;
+                case "usage" -> GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST;
+                case "isClosed" -> false;
+                default -> throw new AssertionError(method);
+            });
+    }
+
+    @Test
+    void unmanagedCanvasSerializesDomainAlphaAndSemanticMetadataForAllDraws() throws Exception {
+        var color = attachment(GpuFormat.RGBA8_UNORM);
+        var depth = attachment(GpuFormat.D32_FLOAT);
+        var pass = worldPass(color, depth);
+        var projection = new GpuBufferSlice(null, 0, 64);
+
+        var opaqueSpec = new TestRenderPipeline("minecraft:pipeline/solid_block", new ColorTargetState(Optional.empty(), 15));
+        var glassSpec = new TestRenderPipeline("minecraft:pipeline/translucent_glass", new ColorTargetState(BlendFunction.TRANSLUCENT));
+        var crumblingSpec = vanillaCrumblingPipeline();
+
+        var nextHandle = new AtomicInteger(1000);
+        var linearOps = new LucioraPipeline.LinearPipelineOps() {
+            @Override
+            public long registerMaterialPipeline(NativeProgram pack, String shader, String mode, String program, long mask, int[] words) {
+                return nextHandle.incrementAndGet();
+            }
+
+            @Override
+            public void destroyPipeline(long handle) {}
+        };
+        int[] baseWords = new int[18];
+        baseWords[8] = 1;
+        baseWords[9] = NativeTexture.Format.RGBA8.ordinal();
+        baseWords[10] = 15;
+        var passInfo = new LucioraPrograms.MaterialPass("luciora:glsl/test", "luciora:immediate", 0L);
+        var program = new LucioraPrograms.Program("Default", Map.of(), Map.of(), 0, passInfo);
+        var artifact = new ShaderProgramCache.Artifact(program, null, null);
+        var ordinaryPrep = new LucioraPrograms.Preparation("Default", baseWords, List.of(), List.of(), null, null, true, passInfo, () -> artifact, false);
+        var crumblingPrep = new LucioraPrograms.Preparation("Default", baseWords, List.of(), List.of(), null, null, true, passInfo, () -> artifact, true);
+
+        var previousSink = LucioraDiagnostics.register((warning, message, cause) -> {});
+        try (var prewarmer = new CanvasPrewarmer(1, 8);
+             var tape = new CommandTape(null, null)) {
+            var scope = prewarmer.currentScope();
+            var opaquePipe = LucioraPipeline.createForTest(opaqueSpec, ordinaryPrep, 10L, 0L, null, linearOps, prewarmer, scope);
+            var glassPipe = LucioraPipeline.createForTest(glassSpec, ordinaryPrep, 20L, 0L, null, linearOps, prewarmer, scope);
+            var crumblingPipe = LucioraPipeline.createForTest(crumblingSpec, crumblingPrep, 30L, 0L, null, linearOps, prewarmer, scope);
+            assertEquals(0, opaquePipe.alphaMode);
+            assertEquals(2, glassPipe.alphaMode);
+            assertEquals(2, crumblingPipe.alphaMode);
+            assertTrue(crumblingPipe.crumblingOverlay);
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
+            while ((opaquePipe.linear(false) == 0L || glassPipe.linear(false) == 0L || crumblingPipe.linear(false) == 0L)
+                && System.nanoTime() < deadline) {
+                prewarmer.drainCompleted(() -> true);
+                Thread.onSpinWait();
+            }
+            long opaqueLin = opaquePipe.linear(false);
+            long glassLin = glassPipe.linear(false);
+            long crumblingLin = crumblingPipe.linear(false);
+            assertTrue(opaqueLin > 1000L && glassLin > 1000L && crumblingLin > 1000L);
+
+            tape.canvas(color.textureView().texture(), depth.textureView().texture(), projection);
+            var canvasField = CommandTape.class.getDeclaredField("canvas");
+            canvasField.setAccessible(true);
+            var policy = (CanvasPolicy) canvasField.get(tape);
+            var storageField = CommandTape.class.getDeclaredField("storage");
+            storageField.setAccessible(true);
+            var storage = (CommandTape.Storage) storageField.get(tape);
+            var rasterOpenField = CommandTape.class.getDeclaredField("rasterOpen");
+            rasterOpenField.setAccessible(true);
+
+            long passOffset = storage.commands.reserve(8);
+            storage.commands.contents().set(JAVA_INT, passOffset, 12);
+            policy.begin(pass, passOffset, false);
+            rasterOpenField.setBoolean(tape, true);
+
+            // Emit all 3 draws with managedWorldMode = false (unmanaged Titan canvas).
+            long opaqueMarkPos = storage.commands.position();
+            tape.beginDraw(opaquePipe, false, 0, 0, 6, 1, 0, 0, 0, 0, 0, 64, 64, 0, new byte[0], 0, null, false);
+            long glassMarkPos = storage.commands.position();
+            tape.beginDraw(glassPipe, false, 0, 0, 6, 1, 0, 0, 0, 0, 0, 64, 64, 0, new byte[0], 0, null, false);
+            long crumblingMarkPos = storage.commands.position();
+            tape.beginDraw(crumblingPipe, false, 0, 0, 6, 1, 0, 0, 0, 0, 0, 64, 64, 0, new byte[0], 0, null, false);
+            rasterOpenField.setBoolean(tape, false);
+
+            var bytes = storage.commands.contents();
+            // Every draw inside an unmanaged canvas MUST emit Opcode::Domain (27) with accurate semantic + alphaMode!
+            assertEquals(27, bytes.get(JAVA_INT, opaqueMarkPos));
+            assertEquals(0 | (0 << 8), bytes.get(JAVA_INT, opaqueMarkPos + 28));
+            assertEquals(27, bytes.get(JAVA_INT, glassMarkPos));
+            assertEquals(0 | (2 << 8), bytes.get(JAVA_INT, glassMarkPos + 28));
+            assertEquals(27, bytes.get(JAVA_INT, crumblingMarkPos));
+            assertEquals(5 | (2 << 8), bytes.get(JAVA_INT, crumblingMarkPos + 28));
+
+            policy.finish(bytes);
+            assertEquals(CanvasVetoReason.NONE, policy.vetoReason());
+            assertEquals(28, bytes.get(JAVA_INT, passOffset));
+            // Verify patched linear handles and SAFE_CANVAS_WRAP capabilities for all three draws.
+            assertEquals(opaqueLin, bytes.get(JAVA_LONG, opaqueMarkPos + 64 + 8));
+            assertEquals(glassLin, bytes.get(JAVA_LONG, glassMarkPos + 64 + 8));
+            assertEquals(crumblingLin, bytes.get(JAVA_LONG, crumblingMarkPos + 64 + 8));
+            assertEquals(Capabilities.SAFE_CANVAS_WRAP, bytes.get(JAVA_INT, opaqueMarkPos + 24));
+            assertEquals(Capabilities.SAFE_CANVAS_WRAP, bytes.get(JAVA_INT, glassMarkPos + 24));
+            assertEquals(Capabilities.SAFE_CANVAS_WRAP, bytes.get(JAVA_INT, crumblingMarkPos + 24));
+
+            opaquePipe.close();
+            glassPipe.close();
+            crumblingPipe.close();
+        } finally {
+            WorldScene.canvasMode(false);
+            LucioraDiagnostics.register(previousSink);
+        }
+    }
+
+    @Test
+    void canvasPolicyVetoesWhenCrumblingTextureOrOverlappingBufferMutatesAfterDraw() {
+        var color = attachment(GpuFormat.RGBA8_UNORM);
+        var depth = attachment(GpuFormat.D32_FLOAT);
+        var pass = worldPass(color, depth);
+        var crackTex = attachment(GpuFormat.RGBA8_UNORM);
+        var otherTex = attachment(GpuFormat.RGBA8_UNORM);
+        var offscreenWritingCrack = new RenderPassDescriptor(
+            () -> "offscreen",
+            RenderPassLayout.simple("offscreen", GpuFormat.RGBA8_UNORM),
+            List.of(crackTex),
+            null);
+        var ubo = dummyBuffer();
+        var otherBuf = dummyBuffer();
+        var projection = new GpuBufferSlice(null, 0, 64);
+        var previousSink = LucioraDiagnostics.register((warning, message, cause) -> {});
+        try {
+            // 1. Writes BEFORE crumbling draw, unrelated textures, and non-overlapping buffer slices MUST NOT veto.
+            try (var commands = new CommandTape.Stream(128)) {
+                var policy = new CanvasPolicy(color.textureView().texture(), depth.textureView().texture(), projection);
+                policy.textureWrite(crackTex.textureView().texture(), "uploadTexture");
+                policy.bufferWrite(ubo, 64L, 128L, "writeBuffer");
+                policy.begin(pass, commands.reserve(8), false);
+                policy.trackCrumblingTexture(crackTex.textureView().texture());
+                policy.trackCrumblingBuffer(ubo, 64L, 128L);
+                policy.textureWrite(otherTex.textureView().texture(), "uploadTexture");
+                policy.bufferWrite(ubo, 0L, 64L, "writeBuffer");
+                policy.bufferWrite(ubo, 192L, 64L, "writeBuffer");
+                policy.bufferWrite(otherBuf, 64L, 128L, "writeBuffer");
+                policy.finish(commands.contents());
+                assertEquals(CanvasVetoReason.NONE, policy.vetoReason());
+            }
+
+            // 2. Texture upload overwriting crumbling draw's texture AFTER draw MUST veto with RESOURCE_HAZARD.
+            try (var commands = new CommandTape.Stream(128)) {
+                var policy = new CanvasPolicy(color.textureView().texture(), depth.textureView().texture(), projection);
+                policy.begin(pass, commands.reserve(8), false);
+                policy.trackCrumblingTexture(crackTex.textureView().texture());
+                policy.textureWrite(crackTex.textureView().texture(), "uploadTexture");
+                policy.finish(commands.contents());
+                assertEquals(CanvasVetoReason.RESOURCE_HAZARD, policy.vetoReason());
+                assertTrue(policy.vetoDetail().contains("uploadTexture"));
+            }
+
+            // 3. Offscreen render pass writing into crumbling draw's texture AFTER draw MUST veto with RESOURCE_HAZARD.
+            try (var commands = new CommandTape.Stream(128)) {
+                var policy = new CanvasPolicy(color.textureView().texture(), depth.textureView().texture(), projection);
+                policy.begin(pass, commands.reserve(8), false);
+                policy.trackCrumblingTexture(crackTex.textureView().texture());
+                policy.begin(offscreenWritingCrack, commands.reserve(8), false);
+                policy.finish(commands.contents());
+                assertEquals(CanvasVetoReason.RESOURCE_HAZARD, policy.vetoReason());
+                assertTrue(policy.vetoDetail().contains("offscreen render pass"));
+            }
+
+            // 4. Overlapping buffer write overwriting crumbling draw's uniform/vertex range AFTER draw MUST veto.
+            try (var commands = new CommandTape.Stream(128)) {
+                var policy = new CanvasPolicy(color.textureView().texture(), depth.textureView().texture(), projection);
+                policy.begin(pass, commands.reserve(8), false);
+                policy.trackCrumblingBuffer(ubo, 64L, 128L);
+                policy.bufferWrite(ubo, 128L, 128L, "writeBuffer");
+                policy.finish(commands.contents());
+                assertEquals(CanvasVetoReason.RESOURCE_HAZARD, policy.vetoReason());
+                assertTrue(policy.vetoDetail().contains("writeBuffer"));
+            }
         } finally {
             WorldScene.canvasMode(false);
             LucioraDiagnostics.register(previousSink);
