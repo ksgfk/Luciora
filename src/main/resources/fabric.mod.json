@@ -6,6 +6,7 @@
   "icon": "assets/luciora/icon.png",
   "description": "Minecraft 26.4.1 Fabric client mod.",
   "environment": "client",
+  "mixins": ["luciora.client.mixins.json"],
   "depends": {
     "fabricloader": ">=${loader_version}",
     "minecraft": "${minecraft_version}",

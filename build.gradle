@@ -57,6 +57,11 @@ loom {
             programArg file(gameRunDir).absolutePath
             vmArg '--enable-native-access=ALL-UNNAMED'
             vmArg "-Dluciora.runtime=${runtimeFile.absolutePath}"
+            if (localConfig('lucioraWorld')) {
+                programArg '--quickPlaySingleplayer'
+                programArg localConfig('lucioraWorld')
+            }
+            if (localConfig('lucioraSmoke', 'false').toBoolean()) vmArg '-Dluciora.smoke=true'
             if (localConfig('lucioraValidation', 'false').toBoolean()) {
                 programArg '--vulkanValidation'
                 vmArg '-Dluciora.validation=true'

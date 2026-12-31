@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "minVersion": "0.8.7",
+  "package": "dev.luciora.client.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "VulkanInstanceMixin",
+    "VulkanFeatureSetsMixin",
+    "VulkanDeviceMixin",
+    "VulkanGpuSurfaceMixin",
+    "VulkanCommandEncoderMixin",
+    "MinecraftMixin",
+    "SDLEventHandlerMixin"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}
