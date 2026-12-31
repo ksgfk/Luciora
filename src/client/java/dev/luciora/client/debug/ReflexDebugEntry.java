@@ -1,6 +1,8 @@
 package dev.luciora.client.debug;
 
-import dev.luciora.client.reflex.ReflexClient;
+import dev.luciora.client.config.ReflexOverlayMode;
+import dev.luciora.client.gui.ReflexText;
+import dev.luciora.client.reflex.ReflexController;
 import dev.luciora.client.reflex.ReflexFrameController;
 import dev.luciora.client.reflex.ReflexMode;
 import dev.luciora.diagnostics.LatencySample.Metric;
@@ -8,44 +10,52 @@ import dev.luciora.diagnostics.LatencyStatistics;
 import java.util.Locale;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.network.chat.Component;
+
+import static dev.luciora.client.gui.ReflexText.hud;
 
 public final class ReflexDebugEntry {
     private static final Metric[] METRICS = {Metric.INPUT_TO_GPU, Metric.FRAME_TO_GPU, Metric.QUEUE, Metric.GPU,
         Metric.SIMULATION, Metric.SUBMIT, Metric.DRIVER, Metric.PRESENT, Metric.SLEEP};
-    private static final String[] LABELS = {"Input > GPU end", "Frame > GPU end", "OS queue", "GPU", "Simulation",
-        "Render submit", "Driver", "Present call", "Sleep"};
     private static final int[] COLORS = {0xff78efb2, 0xffdbe6f0, 0xffffd274, 0xff76beff, 0xffdbe6f0,
         0xffdbe6f0, 0xffdbe6f0, 0xffdbe6f0, 0xffcf95ff};
     private static final int WIDTH = 188;
+    private final Component[] labels = new Component[METRICS.length];
     private final String[] medians = new String[METRICS.length];
     private final String[] tails = new String[METRICS.length];
-    private String header;
-    private String status;
-    private String coverage;
-    private String footer;
+    private Component header;
+    private Component status;
+    private Component coverage;
+    private Component footer;
     private long nextUpdate;
     private int rows;
     private int chartMaxMs = 40;
 
-    public void draw(Minecraft mc, GuiGraphicsExtractor g) {
+    public ReflexDebugEntry() {
+        for (int i = 0; i < METRICS.length; i++) labels[i] = hud("metric." + METRICS[i].name().toLowerCase(Locale.ROOT));
+    }
+
+    public void draw(Minecraft mc, GuiGraphicsExtractor g, ReflexController reflex) {
+        if (mc.gui.screen() != null || mc.gui.overlay() != null) return;
         boolean debug = mc.debugEntries.isOverlayVisible() && mc.getDebugOverlay().showDebugScreen();
-        var config = ReflexClient.CONFIG;
-        if (!debug && !config.chart && !config.flash) return;
+        var config = reflex.config();
+        boolean panel = debug || config.overlay() != ReflexOverlayMode.OFF;
+        if (!panel && !config.flash()) return;
         g.nextStratum();
-        if (config.flash) {
+        if (config.flash()) {
             int mid = g.guiHeight() / 2;
-            g.fill(0, mid - 10, 20, mid + 10, ReflexClient.flashing() ? 0xffffffff : 0xff202020);
+            g.fill(0, mid - 10, 20, mid + 10, reflex.flashing() ? 0xffffffff : 0xff202020);
         }
-        if (!debug && !config.chart) return;
-        var frames = ReflexClient.frames();
+        if (!panel) return;
+        var frames = reflex.frames();
         long now = System.nanoTime();
         if (header == null || now >= nextUpdate) {
             nextUpdate = now + 250_000_000L;
-            update(frames, now);
+            update(reflex, frames, now);
         }
         int x = g.guiWidth() - WIDTH - 5;
         int y = g.guiHeight() - 6;
-        if (config.chart && frames != null && frames.active()) {
+        if (config.overlay() == ReflexOverlayMode.CHART && frames != null && frames.active()) {
             LatencyChart.draw(g, mc.font, frames.samples(), x, y, WIDTH, chartMaxMs);
             y -= 49;
         }
@@ -60,46 +70,49 @@ public final class ReflexDebugEntry {
         }
         for (int i = 0; i < rows; i++) {
             int line = top + 34 + i * 10;
-            g.text(mc.font, LABELS[i], x, line, COLORS[i], false);
+            g.text(mc.font, labels[i], x, line, COLORS[i], false);
             g.text(mc.font, medians[i], x + 139 - mc.font.width(medians[i]), line, COLORS[i], false);
             g.text(mc.font, tails[i], x + WIDTH - mc.font.width(tails[i]), line, COLORS[i], false);
         }
         g.text(mc.font, footer, x, y - 9, 0xfff7db98, false);
     }
 
-    private void update(ReflexFrameController frames, long now) {
+    private void update(ReflexController reflex, ReflexFrameController frames, long now) {
         rows = 0;
-        header = "Luciora | Reflex unavailable";
-        status = "Pacing: Minecraft";
-        footer = "Ctrl+F10: mode / Ctrl+F9: A/B";
+        footer = hud("settings");
         if (frames == null || !frames.active() || frames.applied() == null) {
-            if (frames != null && frames.failureStatus() != 0) status += " | status " + frames.failureStatus();
+            header = hud("unavailable");
+            status = reflex.failureStatus() == 0 ? hud("vanilla") : hud("error", reflex.failureStatus());
             return;
         }
         ReflexMode mode = frames.applied();
         var snapshot = frames.samples().snapshot(now - 5_000_000_000L, frames.generation(), mode.ordinal(), frames.interval());
         chartMaxMs = LatencyChart.scale(snapshot);
-        header = "Reflex " + mode + " | NV rev " + ReflexClient.revision() + " | " + frames.timeouts() + " T/O";
+        header = hud("header", ReflexText.mode(mode), reflex.revision(), frames.timeouts());
         double frameMs = snapshot.get(Metric.FRAME_INTERVAL).mean();
-        status = (frames.lastPaced() ? "Driver" : "Minecraft") + " | " + (frameMs > 0 ? Math.round(1000 / frameMs) + " FPS" : "N/A")
-                + (frames.interval() == 0 ? "" : " | cap " + Math.round(1_000_000.0 / frames.interval()));
-        coverage = "ms    " + snapshot.get(Metric.INPUT_TO_GPU).count() + "/" + snapshot.frames();
+        var pacing = hud("pacing", frames.lastPaced() ? hud("metric.driver") : Component.literal("Minecraft"),
+                frameMs > 0 ? Math.round(1000 / frameMs) : "—");
+        if (frames.interval() > 0) pacing.append(hud("cap", Math.round(1_000_000.0 / frames.interval())));
+        status = pacing;
+        coverage = hud("coverage", snapshot.get(Metric.INPUT_TO_GPU).count(), snapshot.frames());
         rows = METRICS.length;
         for (int i = 0; i < rows; i++) {
             LatencyStatistics stat = snapshot.get(METRICS[i]);
             medians[i] = format(stat.p50());
             tails[i] = format(stat.p95());
         }
-        var result = ReflexClient.result();
-        if (ReflexClient.benchmark() != null) footer = ReflexClient.benchmark().progress(now);
+        var benchmarks = reflex.benchmarks();
+        var result = benchmarks.result();
+        if (benchmarks.active()) footer = ReflexText.progress(benchmarks.benchmark().progress(now));
         else if (result != null && result.offMs() > 0) {
-            double on = mode == ReflexMode.ON_BOOST ? result.boostMs() : result.onMs();
-            if (Double.isFinite(on)) footer = String.format(Locale.ROOT, "A/B %s saved %+.2f ms (%+.1f%%)",
-                    mode == ReflexMode.ON_BOOST ? "Boost" : "On", result.offMs() - on, 100 * (1 - on / result.offMs()));
+            ReflexMode compared = mode == ReflexMode.ON_BOOST ? ReflexMode.ON_BOOST : ReflexMode.ON;
+            double on = compared == ReflexMode.ON_BOOST ? result.boostMs() : result.onMs();
+            if (Double.isFinite(on)) footer = hud("saved", ReflexText.mode(compared),
+                    String.format(Locale.ROOT, "%+.2f", result.offMs() - on), String.format(Locale.ROOT, "%+.1f%%", 100 * (1 - on / result.offMs())));
         }
     }
 
     private static String format(double value) {
-        return Double.isFinite(value) ? String.format(Locale.ROOT, "%.2f", value) : "N/A";
+        return Double.isFinite(value) ? String.format(Locale.ROOT, "%.2f", value) : "—";
     }
 }

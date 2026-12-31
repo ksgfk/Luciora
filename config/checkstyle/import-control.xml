@@ -4,6 +4,8 @@
     "https://checkstyle.org/dtds/import_control_1_4.dtd">
 
 <import-control pkg="dev.luciora" strategyOnMismatch="allowed">
+    <disallow pkg="org.junit"/>
+    <disallow pkg="org.mockito"/>
     <!-- diagnostics: zero dependency on upper Luciora layers or Minecraft/RenderPearl -->
     <subpackage name="diagnostics" strategyOnMismatch="disallowed">
         <allow pkg="java"/>
@@ -20,14 +22,9 @@
     </subpackage>
 
     <subpackage name="harness" strategyOnMismatch="allowed">
-        <disallow pkg="dev.luciora.client"/>
         <disallow pkg="dev.luciora.bridge"/>
         <disallow pkg="org.spongepowered.asm.mixin"/>
         <disallow pkg="com.llamalad7.mixinextras"/>
-        <subpackage name="mixin">
-            <allow pkg="org.spongepowered.asm.mixin"/>
-            <allow pkg="com.llamalad7.mixinextras"/>
-        </subpackage>
     </subpackage>
 
     <!-- client: production mod must not depend on development harness -->

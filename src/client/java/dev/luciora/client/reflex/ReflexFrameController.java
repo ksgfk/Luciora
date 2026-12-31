@@ -50,8 +50,7 @@ public final class ReflexFrameController {
         cancel();
         if (!lost && issuedOrEnabled()) {
             int result = driver.mode(chain, false, false, 0);
-            if (result == LatencyDriver.DEVICE_LOST) lost = true;
-            else if (result != LatencyDriver.OK) throw new IllegalStateException("Cannot drain latency semaphore: " + result);
+            if (!success(result) && !lost) throw new IllegalStateException("Cannot drain latency semaphore: " + result);
         }
         chain = 0;
         applied = null;
@@ -151,6 +150,8 @@ public final class ReflexFrameController {
     }
 
     public boolean active() { return chain != 0 && !failed && !lost; }
+    public boolean attached() { return chain != 0; }
+    public long chain() { return chain; }
     public boolean lost() { return lost; }
     public int failureStatus() { return failureStatus; }
     public boolean lastPaced() { return lastPaced; }

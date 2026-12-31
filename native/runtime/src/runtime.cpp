@@ -37,6 +37,9 @@ struct luciora_runtime {
 };
 
 namespace {
+constexpr uint32_t kValidBorrowFlags =
+    LUCIORA_VULKAN_BORROW_VULKAN_VALIDATION | LUCIORA_VULKAN_BORROW_RHI_VALIDATION | LUCIORA_VULKAN_BORROW_PCL_STATS;
+
 bool extensions(const char* const* names, uint32_t count, std::vector<std::string_view>& out) {
     if (count > 4096 || (count && !names)) return false;
     for (uint32_t i = 0; i < count; ++i) {
@@ -57,7 +60,7 @@ int32_t luciora_runtime_create_borrowed_vulkan(const luciora_vulkan_borrow_desc*
     if (!out_runtime) return LUCIORA_RUNTIME_INVALID_ARGUMENT;
     *out_runtime = nullptr;
     if (!desc || desc->StructSize != sizeof(*desc) || desc->AbiVersion != 1 || !desc->Instance || !desc->GetInstanceProcAddr ||
-        !desc->PhysicalDevice || !desc->Device || !desc->Queues || !desc->QueueCount || desc->QueueCount > 256 || (desc->Flags & ~7u)) return LUCIORA_RUNTIME_INVALID_ARGUMENT;
+        !desc->PhysicalDevice || !desc->Device || !desc->Queues || !desc->QueueCount || desc->QueueCount > 256 || (desc->Flags & ~kValidBorrowFlags)) return LUCIORA_RUNTIME_INVALID_ARGUMENT;
     try {
         std::vector<std::string_view> instanceNames, deviceNames;
         if (!extensions(desc->InstanceExtensions, desc->InstanceExtensionCount, instanceNames) || !extensions(desc->DeviceExtensions, desc->DeviceExtensionCount, deviceNames)) return LUCIORA_RUNTIME_INVALID_ARGUMENT;
@@ -74,15 +77,15 @@ int32_t luciora_runtime_create_borrowed_vulkan(const luciora_vulkan_borrow_desc*
             f.SamplerAnisotropy != 0, f.FillModeNonSolid != 0, f.ShaderDrawParameters != 0, f.HostQueryReset != 0, f.Synchronization2 != 0,
             f.VertexAttributeInstanceRateDivisor != 0, f.MultiDraw != 0};
         auto ctx = std::make_unique<luciora_runtime>();
-        if (!gpu::BorrowVulkanEnv({desc->Instance, desc->GetInstanceProcAddr, instanceNames, (desc->Flags & 1u) != 0})) return LUCIORA_RUNTIME_ERROR;
+        if (!gpu::BorrowVulkanEnv({desc->Instance, desc->GetInstanceProcAddr, instanceNames, (desc->Flags & LUCIORA_VULKAN_BORROW_VULKAN_VALIDATION) != 0})) return LUCIORA_RUNTIME_ERROR;
         ctx->Borrowed = true;
         ctx->Device = gpu::CreateDevice(gpu::VulkanBorrowedDeviceDescriptor{desc->PhysicalDevice, desc->Device, queues, deviceNames, features},
-                                        {.IsEnabled = (desc->Flags & 2u) != 0})
+                                        {.IsEnabled = (desc->Flags & LUCIORA_VULKAN_BORROW_RHI_VALIDATION) != 0})
                           .Release();
         if (!ctx->Device) return LUCIORA_RUNTIME_ERROR;
         ctx->Latency = ctx->Device->GetExtension<gpu::LowLatencyExtension>().Get();
 #ifdef _WIN32
-        if (ctx->Latency && (desc->Flags & 4u)) {
+        if (ctx->Latency && (desc->Flags & LUCIORA_VULKAN_BORROW_PCL_STATS)) {
             ctx->Stats = std::make_unique<luciora::PclStats>();
             ctx->Stats->start();
         }

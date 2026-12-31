@@ -4,6 +4,7 @@
 
 static_assert(offsetof(luciora_vulkan_borrow_desc, Queues) == 40);
 static_assert(offsetof(luciora_vulkan_borrow_desc, QueueCount) == 64);
+static_assert(offsetof(luciora_vulkan_borrow_desc, Flags) == 76);
 static_assert(offsetof(luciora_vulkan_borrow_desc, Features) == 80);
 static_assert(offsetof(luciora_latency_timing_sample, GpuRenderEndTimeUs) == 104);
 

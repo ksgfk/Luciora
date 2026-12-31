@@ -10,9 +10,25 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 public final class RuntimeLayouts {
+    public enum BorrowFlag {
+        VULKAN_VALIDATION(1 << 0),
+        RHI_VALIDATION(1 << 1),
+        PCL_STATS(1 << 2);
+
+        private final int bit;
+
+        BorrowFlag(int bit) {
+            this.bit = bit;
+        }
+
+        public int bit() {
+            return bit;
+        }
+    }
+
     public record Queue(long handle, int type, int family, int index) {}
     public record Device(long instance, long loader, long physical, long device, Queue[] queues,
-                         Set<String> instanceExtensions, Set<String> deviceExtensions, int flags, boolean[] features) {}
+                         Set<String> instanceExtensions, Set<String> deviceExtensions, Set<BorrowFlag> flags, boolean[] features) {}
 
     static final MemoryLayout QUEUE = MemoryLayout.structLayout(ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
     static final MemoryLayout DESC = MemoryLayout.structLayout(JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS,
@@ -45,7 +61,9 @@ public final class RuntimeLayouts {
         desc.set(JAVA_INT, 64, device.queues.length);
         desc.set(JAVA_INT, 68, device.instanceExtensions.size());
         desc.set(JAVA_INT, 72, device.deviceExtensions.size());
-        desc.set(JAVA_INT, 76, device.flags);
+        int flags = 0;
+        for (BorrowFlag flag : device.flags) flags |= flag.bit();
+        desc.set(JAVA_INT, 76, flags);
         for (int i = 0; i < 12; i++) desc.set(JAVA_INT, 80 + 4L * i, device.features[i] ? 1 : 0);
         return desc;
     }

@@ -7,7 +7,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.mojang.renderpearl.api.device.GpuBackend;
 import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.backend.vulkan.VulkanBackend;
-import dev.luciora.client.reflex.ReflexClient;
+import dev.luciora.client.LucioraClientMod;
 import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -28,37 +28,41 @@ abstract class MinecraftMixin {
 
     @Inject(method = "run", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;pollEvents(Lcom/mojang/blaze3d/platform/SDLEventHandler;)V"))
     private void luciora$input(CallbackInfo ci) {
-        ReflexClient.poll((Minecraft) (Object) this, true);
+        LucioraClientMod.client().reflex().poll((Minecraft) (Object) this, true);
     }
 
     @Inject(method = {"doWorldLoad", "disconnect(Lnet/minecraft/client/gui/screens/Screen;ZZ)V"}, at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;pumpEvents(Lcom/mojang/blaze3d/platform/SDLEventHandler;)V"))
     private void luciora$modal(CallbackInfo ci) {
-        ReflexClient.poll((Minecraft) (Object) this, false);
+        LucioraClientMod.client().reflex().poll((Minecraft) (Object) this, false);
     }
 
     @Inject(method = "showWindow", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/platform/SDLEventHandler;pumpEvents()V"))
     private void luciora$initial(CallbackInfo ci) {
-        ReflexClient.poll((Minecraft) (Object) this, false);
+        LucioraClientMod.client().reflex().poll((Minecraft) (Object) this, false);
     }
 
     @WrapMethod(method = "renderFrame")
     private void luciora$renderFrame(boolean advance, Operation<Void> original) {
-        boolean frame = !windowSurface.isAcquired() && ReflexClient.frames() != null;
+        var reflex = LucioraClientMod.client().reflex();
+        boolean frame = !windowSurface.isAcquired() && reflex.frames() != null;
         try {
-            if (frame) ReflexClient.begin((Minecraft) (Object) this, false);
+            if (frame) reflex.begin((Minecraft) (Object) this, false);
             original.call(advance);
         } finally {
-            if (frame && ReflexClient.frames() != null) ReflexClient.frames().cancel();
+            var frames = reflex.frames();
+            if (frame && frames != null) frames.cancel();
         }
     }
 
     @Inject(method = "renderFrame", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;executePendingTasks()V"))
     private void luciora$render(CallbackInfo ci) {
-        if (ReflexClient.frames() != null) ReflexClient.frames().render(windowSurface.isAcquired());
+        var frames = LucioraClientMod.client().reflex().frames();
+        if (frames != null) frames.render(windowSurface.isAcquired());
     }
 
     @WrapWithCondition(method = "renderFrame", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/FramerateLimiter;limitDisplayFPS(I)V"))
     private boolean luciora$limit(int fps) {
-        return ReflexClient.frames() == null || !ReflexClient.frames().skipLimiter(fps);
+        var frames = LucioraClientMod.client().reflex().frames();
+        return frames == null || !frames.skipLimiter(fps);
     }
 }

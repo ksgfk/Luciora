@@ -31,7 +31,7 @@ int exercise(VkInstance instance, VkPhysicalDevice gpu, uint32_t family) {
     desc.Queues = roles;
     desc.QueueCount = 3;
     desc.Features.TimelineSemaphore = 1;
-    desc.Flags = 2;
+    desc.Flags = LUCIORA_VULKAN_BORROW_RHI_VALIDATION;
     int error = 0;
     for (int pass = 0; pass < 2; ++pass) {
         luciora_runtime* runtime{};

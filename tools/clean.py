@@ -29,7 +29,7 @@ def protected_paths(root):
             continue
         for line in properties.read_text(encoding='utf-8-sig').splitlines():
             key, _, value = line.partition('=')
-            if key.strip() in ('gameRunDir', 'luisaSourceDir', 'radraySourceDir') and value.strip():
+            if key.strip() in ('gameRunDir', 'harnessRunDir', 'luisaSourceDir', 'radraySourceDir') and value.strip():
                 paths.append(root / value.strip())
     return {path.resolve() for path in paths}
 

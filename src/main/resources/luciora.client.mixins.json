@@ -12,7 +12,8 @@
     "MinecraftMixin",
     "SDLEventHandlerMixin",
     "GuiMixin",
-    "KeyboardHandlerMixin"
+    "OptionsMixin",
+    "VideoSettingsScreenMixin"
   ],
   "injectors": { "defaultRequire": 1 }
 }

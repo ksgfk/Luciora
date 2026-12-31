@@ -20,6 +20,9 @@ parallel=8
 # Default game directory for interactive loom runClient* tasks.
 gameRunDir=run
 
+# Separate game directory for development harness runs (runSmoke / runBenchmark).
+# harnessRunDir=runs/harness
+
 # Optional local Git checkouts used directly by tools/dependencies.py without copying into external/.
 # tools/native.py uses the installed SDKs. Both checkouts must be clean at
 # the commits and recursive submodules pinned in dependencies.lock.json. When omitted, tools fall

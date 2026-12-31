@@ -17,6 +17,7 @@ extern "C" {
 #endif
 
 typedef struct luciora_runtime luciora_runtime;
+
 enum luciora_runtime_status {
     LUCIORA_RUNTIME_OK = 0,
     LUCIORA_RUNTIME_UNSUPPORTED = 1,
@@ -25,6 +26,7 @@ enum luciora_runtime_status {
     LUCIORA_RUNTIME_DEVICE_LOST = 4,
     LUCIORA_RUNTIME_ERROR = 5
 };
+
 enum luciora_latency_marker {
     LUCIORA_SIMULATION_START = 0,
     LUCIORA_SIMULATION_END = 1,
@@ -34,6 +36,13 @@ enum luciora_latency_marker {
     LUCIORA_PRESENT_END = 5,
     LUCIORA_INPUT_SAMPLE = 6,
     LUCIORA_TRIGGER_FLASH = 7
+};
+
+enum luciora_vulkan_borrow_flag {
+    LUCIORA_VULKAN_BORROW_NONE = 0,
+    LUCIORA_VULKAN_BORROW_VULKAN_VALIDATION = 1u << 0,
+    LUCIORA_VULKAN_BORROW_RHI_VALIDATION = 1u << 1,
+    LUCIORA_VULKAN_BORROW_PCL_STATS = 1u << 2
 };
 
 typedef struct luciora_vulkan_queue_desc {
@@ -61,7 +70,7 @@ typedef struct luciora_vulkan_borrow_desc {
     const char* const* InstanceExtensions;
     const char* const* DeviceExtensions;
     uint32_t QueueCount, InstanceExtensionCount, DeviceExtensionCount;
-    uint32_t Flags;  // bit 0: Vulkan validation, 1: RHI validation, 2: Windows PCL Stats
+    uint32_t Flags;  // bitmask of luciora_vulkan_borrow_flag
     luciora_vulkan_features Features;
 } luciora_vulkan_borrow_desc;
 

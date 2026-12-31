@@ -21,7 +21,10 @@ public final class LatencyBenchmark {
     private static final long END = WARMUP + ORDER.length * BLOCK;
     private static final int DELAY = 96;
     private static final int WIDTH = 4 + LatencySample.METRICS.length;
-    private final long start;
+    private long start;
+    private long resumeAt;
+    private boolean paused;
+    private long pausedElapsed;
     private final long generation;
     private final int limit;
     private final boolean vsync;
@@ -37,6 +40,7 @@ public final class LatencyBenchmark {
 
     public LatencyBenchmark(long now, long generation, long lastId, int limit, boolean vsync, int width, int height, int revision) {
         start = now;
+        resumeAt = now;
         this.generation = generation;
         nextId = lastId + 1;
         this.limit = limit;
@@ -50,27 +54,57 @@ public final class LatencyBenchmark {
         return generation == currentGeneration && limit == fps && vsync == sync && width == w && height == h;
     }
 
+    private long elapsed(long now) {
+        return paused ? pausedElapsed : Math.max(now, resumeAt) - start;
+    }
+
+    public void pause(long now, LatencyCollector collector) {
+        if (paused) return;
+        pausedElapsed = elapsed(now);
+        paused = true;
+        // The most recent frame may already contain the menu. Drain earlier samples before the ring wraps.
+        drain(collector, collector.newest() - 1);
+    }
+
+    public void resume(long now, LatencyCollector collector) {
+        if (!paused) return;
+        paused = false;
+        nextId = collector.newest() + 1;
+        resumeAt = now + SETTLE;
+        start = resumeAt - pausedElapsed;
+    }
+
     public int mode(long now) {
-        long t = now - start;
+        long t = elapsed(now);
         return t < WARMUP ? 0 : ORDER[(int) Math.min(ORDER.length - 1, (t - WARMUP) / BLOCK)];
     }
 
-    public String progress(long now) {
-        long t = now - start;
-        if (t < WARMUP) return "Warmup " + Math.ceilDiv(WARMUP - t, SECOND) + "s";
-        if (t >= END) return "Collecting final reports";
-        long elapsed = (t - WARMUP) % BLOCK;
-        return "Run " + ((t - WARMUP) / BLOCK + 1) + "/9 " + NAMES[mode(now)]
-                + (elapsed < SETTLE ? " settling" : " " + Math.ceilDiv(BLOCK - elapsed, SECOND) + "s");
+    public enum Stage { WARMUP, SETTLING, SAMPLING, COLLECTING }
+
+    public record Progress(Stage stage, int block, long seconds) {}
+
+    public Progress progress(long now) {
+        long t = elapsed(now);
+        if (t < WARMUP) return new Progress(Stage.WARMUP, 0, Math.ceilDiv(WARMUP - t, SECOND));
+        if (t >= END) return new Progress(Stage.COLLECTING, ORDER.length, 0);
+        long offset = (t - WARMUP) % BLOCK;
+        int block = (int) ((t - WARMUP) / BLOCK + 1);
+        if (offset < SETTLE || now < resumeAt) return new Progress(Stage.SETTLING, block, 0);
+        return new Progress(Stage.SAMPLING, block, Math.ceilDiv(BLOCK - offset, SECOND));
     }
 
     /** Keep frames in the ring long enough for delayed or initially incomplete GPU reports. */
     public boolean capture(long now, LatencyCollector collector) {
-        boolean done = now - start >= END + 2 * SECOND;
-        long last = collector.newest() - (done ? 0 : DELAY);
+        if (paused) return false;
+        boolean done = elapsed(now) >= END + 2 * SECOND;
+        drain(collector, collector.newest() - (done ? 0 : DELAY));
+        return done;
+    }
+
+    private void drain(LatencyCollector collector, long last) {
         while (nextId <= last) {
             LatencySample frame = collector.get(nextId++);
-            if (frame == null || frame.generation != generation) continue;
+            if (frame == null || frame.generation != generation || frame.timeNs < resumeAt) continue;
             long elapsed = frame.timeNs - start - WARMUP;
             if (elapsed < 0 || elapsed >= BLOCK * ORDER.length || elapsed % BLOCK < SETTLE) continue;
             int block = (int) (elapsed / BLOCK);
@@ -87,7 +121,6 @@ public final class LatencyBenchmark {
             rows[offset + 3] = frame.intervalUs;
             System.arraycopy(frame.us, 0, rows, offset + 4, frame.us.length);
         }
-        return done;
     }
 
     public record Result(Path directory, double offMs, double onMs, double boostMs) {

@@ -1,0 +1,234 @@
+package dev.luciora.harness.reflex;
+
+import dev.luciora.client.config.ReflexOverlayMode;
+import dev.luciora.client.reflex.ReflexController;
+import dev.luciora.client.reflex.ReflexMode;
+import dev.luciora.diagnostics.LatencySample.Metric;
+import dev.luciora.harness.LucioraHarness;
+import java.util.Objects;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.network.chat.Component;
+import org.lwjgl.sdl.SDLVideo;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public final class ReflexSmokeTest implements LucioraHarness.Task {
+    private static final Logger LOGGER = LoggerFactory.getLogger("LucioraHarness");
+    private static final long LOAD_TIMEOUT_NS = 90_000_000_000L;
+    private static final long RUN_TIMEOUT_NS = 120_000_000_000L;
+    private static final long STEP_INTERVAL_NS = 5_000_000_000L;
+
+    private final ReflexController reflex;
+    private final LucioraHarness.ResultSink sink;
+    private long started;
+    private long loaded;
+    private int step;
+    private boolean smokeFlash;
+    private boolean captureFlash;
+    private boolean captured;
+    private boolean restored;
+    private boolean done;
+    private ReflexMode savedMode;
+    private ReflexOverlayMode savedOverlay;
+    private boolean savedPcl;
+    private String savedLanguage;
+    private String savedHeader;
+    private ReflexVideoSmoke video;
+    private boolean benchmarkStarted;
+    private boolean menuTest;
+    private boolean savedFlash;
+    private boolean savedDebug;
+    private boolean savedVsync;
+    private boolean savedFullscreen;
+    private int savedLimit;
+    private int savedWidth;
+    private int savedHeight;
+
+    public ReflexSmokeTest(ReflexController reflex, LucioraHarness.ResultSink sink) {
+        this.reflex = Objects.requireNonNull(reflex, "reflex");
+        this.sink = sink;
+    }
+
+    @Override
+    public void beforePoll(Minecraft mc) {
+        if (done) return;
+        if (captureFlash) {
+            Screenshot.grab(mc, false);
+            captureFlash = false;
+        }
+        long now = System.nanoTime();
+        if (started == 0) started = now;
+        if (loaded == 0 && now - started > LOAD_TIMEOUT_NS) {
+            finish(mc, false, "timeout waiting for world load");
+            return;
+        }
+        if (loaded != 0 && now - loaded > RUN_TIMEOUT_NS) {
+            finish(mc, false, "timeout during smoke step " + step);
+            return;
+        }
+        if ((!menuTest && mc.level == null) || !mc.isGameLoadFinished() || mc.gui.overlay() != null) return;
+        if (loaded == 0) {
+            loaded = now;
+            captureState(mc);
+        }
+        if (now - loaded < STEP_INTERVAL_NS * (step + 1)) return;
+        logStats(now);
+        switch (step++) {
+            case 0 -> {
+                video = new ReflexVideoSmoke(mc, reflex);
+                video.verifyVsyncHint(mc.options);
+                video.togglePcl(mc, true);
+            }
+            case 1 -> {
+                Screenshot.grab(mc, false);
+                video.togglePcl(mc, false);
+                if (reflex.canChangeMode()) video.select("mode", ReflexMode.OFF);
+                video.select("overlay", ReflexOverlayMode.STATS);
+                video.select("flash", true);
+                mc.debugEntries.setOverlayVisible(false);
+                if (reflex.canStartBenchmark(true)) {
+                    video.press("benchmark");
+                    if (mc.gui.screen() != null || !reflex.benchmarks().active()) throw new IllegalStateException("Benchmark did not start");
+                    benchmarkStarted = true;
+                } else mc.gui.setScreen(null);
+            }
+            case 2 -> {
+                Screenshot.grab(mc, false);
+                video = new ReflexVideoSmoke(mc, reflex);
+            }
+            case 3 -> {
+                if (benchmarkStarted) {
+                    Screenshot.grab(mc, false);
+                    video.press("benchmark.cancel");
+                    if (reflex.benchmarks().active()) throw new IllegalStateException("Benchmark did not cancel");
+                }
+                if (reflex.canChangeMode()) video.select("mode", ReflexMode.ON);
+                video.select("overlay", ReflexOverlayMode.CHART);
+                mc.gui.setScreen(null);
+                mc.debugEntries.setOverlayVisible(true);
+                mc.getFramerateLimitTracker().setFramerateLimit(60);
+            }
+            case 4 -> {
+                Screenshot.grab(mc, false);
+                smokeFlash = true;
+                video = new ReflexVideoSmoke(mc, reflex);
+                if (reflex.canChangeMode()) video.select("mode", ReflexMode.ON_BOOST);
+                mc.gui.setScreen(null);
+                mc.getFramerateLimitTracker().setFramerateLimit(144);
+            }
+            case 5 -> {
+                mc.debugEntries.setOverlayVisible(false);
+                mc.getWindow().setWindowed(1080, 640);
+                mc.getFramerateLimitTracker().setFramerateLimit(240);
+            }
+            case 6 -> {
+                Screenshot.grab(mc, false);
+                mc.options.enableVsync().set(!savedVsync);
+                mc.getFramerateLimitTracker().setFramerateLimit(30);
+            }
+            case 7 -> {
+                mc.options.enableVsync().set(savedVsync);
+                mc.getFramerateLimitTracker().setFramerateLimit(savedLimit);
+                mc.options.fullscreen().set(!savedFullscreen);
+            }
+            case 8 -> mc.options.fullscreen().set(savedFullscreen);
+            case 9 -> SDLVideo.SDL_MinimizeWindow(mc.getWindow().handle());
+            case 10 -> SDLVideo.SDL_RestoreWindow(mc.getWindow().handle());
+            case 11 -> {
+                reflex.config().setMode(ReflexMode.OFF);
+                mc.getLanguageManager().setSelected("zh_cn".equals(savedLanguage) ? "en_us" : "zh_cn");
+                mc.reloadResourcePacks();
+            }
+            case 12 -> {
+                if (savedHeader.equals(Component.translatable("options.luciora.reflex.header").getString())) {
+                    throw new IllegalStateException("Latency header did not change language");
+                }
+                Screenshot.grab(mc, false);
+                menuTest = true;
+                mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
+                video = new ReflexVideoSmoke(mc, reflex);
+            }
+            default -> {
+                Screenshot.grab(mc, false);
+                finish(mc, true, "completed " + (step - 1) + " smoke steps");
+            }
+        }
+    }
+
+    @Override
+    public void afterBegin(Minecraft mc) {
+        if (done || !smokeFlash) return;
+        reflex.click();
+        captureFlash = true;
+        smokeFlash = false;
+    }
+
+    @Override
+    public void onStopping(Minecraft mc) {
+        restoreState(mc);
+        if (!done) {
+            done = true;
+            sink.fail(mc, "stopped at smoke step " + step);
+        }
+    }
+
+    private void captureState(Minecraft mc) {
+        savedMode = reflex.config().mode();
+        savedOverlay = reflex.config().overlay();
+        savedPcl = reflex.config().pcl();
+        savedLanguage = mc.getLanguageManager().getSelected();
+        savedHeader = Component.translatable("options.luciora.reflex.header").getString();
+        savedFlash = reflex.config().flash();
+        savedDebug = mc.debugEntries.isOverlayVisible();
+        savedVsync = mc.options.enableVsync().get();
+        savedFullscreen = mc.options.fullscreen().get();
+        savedLimit = mc.getFramerateLimitTracker().getFramerateLimit();
+        savedWidth = mc.getWindow().getWidth();
+        savedHeight = mc.getWindow().getHeight();
+        captured = true;
+    }
+
+    private void restoreState(Minecraft mc) {
+        smokeFlash = false;
+        captureFlash = false;
+        if (!captured || restored) return;
+        restored = true;
+        reflex.benchmarks().cancel("smoke cleanup");
+        reflex.config().setMode(savedMode);
+        reflex.config().setOverlay(savedOverlay);
+        reflex.config().setFlash(savedFlash);
+        reflex.config().setPcl(savedPcl);
+        reflex.config().save();
+        if (mc == null) return;
+        mc.getLanguageManager().setSelected(savedLanguage);
+        mc.debugEntries.setOverlayVisible(savedDebug);
+        mc.options.enableVsync().set(savedVsync);
+        mc.getFramerateLimitTracker().setFramerateLimit(savedLimit);
+        mc.options.fullscreen().set(savedFullscreen);
+        if (mc.getWindow().isIconified()) SDLVideo.SDL_RestoreWindow(mc.getWindow().handle());
+        if (!savedFullscreen && savedWidth > 0 && savedHeight > 0
+                && (mc.getWindow().getWidth() != savedWidth || mc.getWindow().getHeight() != savedHeight)) {
+            mc.getWindow().setWindowed(savedWidth, savedHeight);
+        }
+    }
+
+    private void finish(Minecraft mc, boolean passed, String detail) {
+        if (done) return;
+        done = true;
+        restoreState(mc);
+        if (passed) sink.pass(mc, detail);
+        else sink.fail(mc, detail);
+        mc.stop();
+    }
+
+    private void logStats(long now) {
+        var frames = reflex.frames();
+        if (frames == null || frames.applied() == null) return;
+        var snapshot = frames.samples().snapshot(now - 4_000_000_000L, frames.generation(), frames.applied().ordinal(), frames.interval());
+        LOGGER.info("Smoke {} ({} us): {} frames, {} timeouts; input {}, frame {}, queue {}, GPU {}, interval {}", frames.applied(), frames.interval(),
+                snapshot.frames(), frames.timeouts(), snapshot.get(Metric.INPUT_TO_GPU), snapshot.get(Metric.FRAME_TO_GPU), snapshot.get(Metric.QUEUE),
+                snapshot.get(Metric.GPU), snapshot.get(Metric.FRAME_INTERVAL));
+    }
+}

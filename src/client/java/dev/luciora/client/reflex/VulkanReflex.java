@@ -9,6 +9,7 @@ import com.mojang.renderpearl.backend.vulkan.init.VulkanPNextStruct;
 import dev.luciora.bridge.RuntimeLayouts;
 import it.unimi.dsi.fastutil.ints.IntIntPair;
 import java.nio.IntBuffer;
+import java.util.EnumSet;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.lwjgl.system.MemoryStack;
@@ -25,6 +26,8 @@ import org.lwjgl.vulkan.VkPhysicalDeviceSurfaceInfo2KHR;
 import org.lwjgl.vulkan.VkSurfaceCapabilities2KHR;
 
 public final class VulkanReflex {
+    static final int MIN_REVISION = 2;
+
     public interface InstanceLayers {
         boolean luciora$validationEnabled();
     }
@@ -32,7 +35,7 @@ public final class VulkanReflex {
     public static final FeatureSet FEATURES = new FeatureSet("Luciora Reflex",
             Set.of(KHRPresentId.VK_KHR_PRESENT_ID_EXTENSION_NAME, NVLowLatency2.VK_NV_LOW_LATENCY_2_EXTENSION_NAME),
             Set.of(new VulkanFeature(new VulkanPNextStruct(VkPhysicalDevicePresentIdFeaturesKHR.class), "presentId")),
-            physical -> revision(physical) >= 2);
+            physical -> revision(physical) >= MIN_REVISION);
 
     private VulkanReflex() {}
 
@@ -70,7 +73,7 @@ public final class VulkanReflex {
         return new RuntimeLayouts.Queue(queue.vkQueue().address(), type, queue.queueFamilyIndex(), index.rightInt());
     }
 
-    public static RuntimeLayouts.Device describe(VulkanDevice device, VulkanPhysicalDevice gpu, FeatureSet enabled) {
+    public static RuntimeLayouts.Device describe(VulkanDevice device, VulkanPhysicalDevice gpu, FeatureSet enabled, boolean pcl) {
         IntIntPair graphics = gpu.graphicsQueueFamilyAndIndex();
         IntIntPair compute = gpu.computeQueueFamilyAndIndex() == null ? graphics : gpu.computeQueueFamilyAndIndex();
         IntIntPair transfer = gpu.transferQueueFamilyAndIndex() == null ? compute : gpu.transferQueueFamilyAndIndex();
@@ -82,7 +85,10 @@ public final class VulkanReflex {
             names.contains("fillModeNonSolid"), names.contains("shaderDrawParameters"), names.contains("hostQueryReset"),
             names.contains("synchronization2"), names.contains("vertexAttributeInstanceRateDivisor"), names.contains("multiDraw")};
         boolean validation = ((InstanceLayers) device.instance()).luciora$validationEnabled();
-        int flags = (validation ? 1 : 0) | (Boolean.getBoolean("luciora.validation") ? 2 : 0) | (ReflexClient.CONFIG.pcl ? 4 : 0);
+        EnumSet<RuntimeLayouts.BorrowFlag> flags = EnumSet.noneOf(RuntimeLayouts.BorrowFlag.class);
+        if (validation) flags.add(RuntimeLayouts.BorrowFlag.VULKAN_VALIDATION);
+        if (Boolean.getBoolean("luciora.validation")) flags.add(RuntimeLayouts.BorrowFlag.RHI_VALIDATION);
+        if (pcl) flags.add(RuntimeLayouts.BorrowFlag.PCL_STATS);
         return new RuntimeLayouts.Device(device.instance().vkInstance().address(), VK.getFunctionProvider().getFunctionAddress("vkGetInstanceProcAddr"),
                 gpu.vkPhysicalDevice().address(), device.vkDevice().address(), queues, device.instance().getEnabledExtensions(), enabled.extensions(), flags, features);
     }

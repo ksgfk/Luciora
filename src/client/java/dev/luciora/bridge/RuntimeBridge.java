@@ -9,6 +9,7 @@ import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
 import java.security.NoSuchAlgorithmException;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -28,9 +29,9 @@ public final class RuntimeBridge implements LatencyDriver, AutoCloseable {
     private final MethodHandle timings;
     private MemorySegment handle = MemorySegment.NULL;
 
-    public RuntimeBridge() throws IOException, NoSuchAlgorithmException {
+    public RuntimeBridge(Path nativeCacheDir) throws IOException, NoSuchAlgorithmException {
         // Keep RadRay and its loader globals mapped until process shutdown.
-        SymbolLookup lib = SymbolLookup.libraryLookup(NativeLibrary.resolve(), Arena.global());
+        SymbolLookup lib = SymbolLookup.libraryLookup(NativeLibrary.resolve(nativeCacheDir), Arena.global());
         create = bind(lib, "create_borrowed_vulkan", ADDRESS, ADDRESS);
         destroy = Linker.nativeLinker().downcallHandle(lib.findOrThrow("luciora_runtime_destroy"), FunctionDescriptor.ofVoid(ADDRESS));
         supported = bind(lib, "has_low_latency", ADDRESS);

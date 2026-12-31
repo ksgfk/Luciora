@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "luciora_harness",
+  "version": "${version}",
+  "name": "Luciora Development Harness",
+  "environment": "client",
+  "depends": { "luciora": "=${version}" },
+  "entrypoints": { "client": ["dev.luciora.harness.LucioraHarness"] }
+}

@@ -4,24 +4,26 @@ Luciora 是 Minecraft 26.4.1 的 Fabric 客户端渲染实验模组。客户端�
 
 ## Reflex 与延迟监测
 
-在世界中关闭菜单后使用以下快捷键。配置保存在游戏目录 `config/luciora-reflex.properties`，默认 `mode=OFF`。支持扩展的设备在 Off 时继续采样。原生库缺失、设备不支持或呈现模式不适合时，游戏继续使用原版限帧。
+打开 **设置 → 视频设置**。在“显示”中选择 **NVIDIA Reflex 低延迟**，在下方“低延迟与遥测”中配置监测工具。Luciora 将图形 API 锁定为 Vulkan，关闭 DXGI 呈现，保留原版偏好。Reflex 设置单独保存到 `config/luciora-reflex.json`。旧配置的 `"chart": true` 和 `"chart": false` 分别对应 `"overlay": "CHART"` 和 `"overlay": "OFF"`，下次保存时自动迁移。
 
-| 快捷键 | 功能 |
+| 选项 | 功能 |
 | --- | --- |
-| F3 | 右下角显示实际模式、调度来源、FPS、超时计数、有效样本数和各阶段 P50/P95 |
-| Ctrl+F10 | 循环切换 `OFF`、`ON`、`ON_BOOST` |
-| Ctrl+F9 | 启动或取消三轮对比测试 |
-| Ctrl+F8 | 开关常驻面板和曲线。绿色为输入采样至 GPU 完成，黄色为 OS 队列，蓝色为 GPU，紫色为 Sleep。纵轴按近期 P95 在 5、10、20、40 ms 间自动切换，超出部分截顶 |
-| Ctrl+F7 | 开关屏幕左侧的光学测试方块。左键按下时从深灰变白约 80 ms |
+| NVIDIA Reflex 低延迟 | 关闭（默认）、开启、开启 + 增强。切换后按帧生效。增强档在 CPU 受限时保持 GPU 高频，可能增加功耗 |
+| 延迟监测面板 | 关闭（仅 F3 显示）、数值统计、统计与曲线。右下角显示实际模式、调度来源、FPS、超时计数、有效样本数和各阶段 P50/P95 |
+| 延迟闪光指示器 | 屏幕左侧的光学测试方块在按下鼠标左键时从深灰变白约 80 ms，关闭 Reflex 时也可使用 |
+| FrameView / PCL 遥测 | 仅 Windows。更改后需重启游戏，改回启动时的值即可撤销重启提示 |
+| 延迟对比基准测试 | 在世界内且 Reflex 交换链已激活时可启动，自动返回游戏。再次打开视频设置可以查看进度或取消 |
 
-`Input > GPU end` 计算同一渲染帧的 `GpuRenderEndTimeUs - InputSampleTimeUs`。它从 SDL 采样前开始，止于 GPU 完成，未包含采样前的等待、显示器扫描及像素响应。各阶段可以重叠。面板每秒更新 4 次，统计最近 5 秒内同一交换链代次、模式、驱动间隔的样本，最多保留最近 4096 个帧号。报告会延迟返回，空白或 `N/A` 表示缺少有效时间戳。
+支持 `VK_NV_low_latency2` 第 2 版及以上的设备在 Reflex 关闭时仍可采样。原生库缺失或设备不支持时，低延迟选项置灰并显示关闭，悬停可查看原因。当前交换链不兼容时，游戏使用原版限帧；已选档位会在兼容交换链就绪后自动应用。
 
-测试时保持场景和视角稳定，建议关闭 F3、曲线和验证层。预热 10 秒，依次运行 `OFF/ON/ON_BOOST`、反序、正序；每段跳过 4 秒再测 30 秒，末尾预留 2 秒收集报告，约 318 秒。测试期间保持活动帧率，结束时恢复配置模式。离开世界、打开菜单、改变限帧、最小化或重建交换链会中止测试。结果写入游戏目录 `benchmarks/reflex-<时间戳>/`：
+“输入至 GPU 完成”计算同一渲染帧的 `GpuRenderEndTimeUs - InputSampleTimeUs`。它从 SDL 采样前开始，止于 GPU 完成，未包含采样前的等待、显示器扫描及像素响应。各阶段可以重叠。面板每秒更新 4 次，统计最近 5 秒内同一交换链代次、模式、驱动间隔的样本，最多保留最近 4096 个帧号。报告会延迟返回，空白或 `—` 表示缺少有效时间戳。曲线中绿色为输入至 GPU 完成，黄色为系统队列，蓝色为 GPU，紫色为驱动等待。纵轴按近期 P95 在 5、10、20、40 ms 间自动切换，超出部分截顶。
+
+测试时保持场景和视角稳定，建议关闭 F3、曲线和验证层。预热 10 秒，依次运行 `OFF/ON/ON_BOOST`、反序、正序；每段跳过 4 秒再测 30 秒，末尾预留 2 秒收集报告，约 318 秒。测试期间保持活动帧率，结束时恢复配置模式。暂停菜单、设置和视频设置会暂停计时，返回游戏后再等待 4 秒恢复采样。离开世界、打开其他界面、改变帧率上限或垂直同步、最小化窗口或重建交换链会中止测试。结果写入游戏目录 `benchmarks/reflex-<时间戳>/`：
 
 - `frames.csv` 保存逐帧数据（微秒）、实际调度结果和组别，可分轮复核。无报告的帧仍保留，缺失字段不参与分位数计算。
 - `summary.json` 按模式统计有效覆盖率、FPS、最慢 1% 帧的平均帧间隔对应的 FPS、均值和 P50/P95/P99（毫秒）。`SavedMs` 等于 Off 减当前模式，正值表示延迟下降。限帧时 On 使用驱动限帧，Off 使用原版限帧，建议先关闭 VSync 并将帧率设为不限。
 
-Windows 可设置 `pcl=true` 并重启，启用可选的 PCL Stats ETW 事件和渲染线程消息采样，供 FrameView 等外部工具使用。测量点击到屏幕发光还需 Reflex Analyzer 或 LDAT 等硬件，将感光区对准左侧方块。Linux 使用驱动时间戳；Windows PCL 事件只在 Windows 发出。
+Windows 的 PCL 遥测提供 PCL Stats ETW 事件和渲染线程消息采样，供 FrameView 等外部工具使用。测量点击到屏幕发光还需 Reflex Analyzer 或 LDAT 等硬件，将感光区对准左侧方块。Linux 使用驱动时间戳。
 
 ### RTX 4080 实测
 
@@ -45,15 +47,25 @@ Windows 11、i7-13700K、驱动 621.47、扩展 Revision 3，Newisle 1.3.1 压�
 
 需要 JDK 25 和 Gradle/Loom 本地缓存；运行依赖脚本另需 Python 3 与 Git（离线构建 SDK 另需 CMake 3.26+、Ninja 和 C/C++ 工具链）。
 
-按需复制 [local.properties.example](local.properties.example) 到 Git 忽略的 `local.properties`，可配置 `proxy`、`gameRunDir`、`luisaSourceDir`、`radraySourceDir`、`lucioraNativeToolchain` 与 `parallel`。
+按需复制 [local.properties.example](local.properties.example) 到 Git 忽略的 `local.properties`，可配置 `proxy`、`gameRunDir`、`harnessRunDir`、`luisaSourceDir`、`radraySourceDir`、`lucioraNativeToolchain` 与 `parallel`。
 
 ```powershell
 .\gradlew.bat --offline check
 .\gradlew.bat --offline build
 .\gradlew.bat --offline runClient
+.\gradlew.bat --offline runSmoke
+.\gradlew.bat --offline runBenchmark
 ```
 
-Linux 使用 `./gradlew`。开发运行和测试从本机的 `build/luciora_native` 加载动态库。发布包从 `META-INF/luciora/natives/<平台>/` 按内容摘要提取至用户目录 `.luciora/natives/v1/`。正式启动器建议添加 JVM 参数 `--enable-native-access=ALL-UNNAMED`。
+`check` 会执行 `test`、`checkstyleClient`、`checkstyleHarness`、`checkstyleTest` 和 `verifyProductionJar`（校验正式 JAR 与源码 JAR 不包含 `dev/luciora/harness/**`、`luciora.harness.mixins.json`、JUnit 或测试资源）。
+
+源码目录边界：
+
+- `src/client/java/dev/luciora/`：`diagnostics` 负责延迟采集与统计（`LatencyBenchmark` 保留在此以维持包内访问边界），`bridge` 负责 FFM 原生桥接，`client` 负责正式客户端运行时（含 `gui/ReflexVideoOptions` 和视频设置与开发测试共用的 `benchmark/ReflexBenchmarkController`）。
+- `src/harness/`：仅开发环境加载的独立 Fabric 模组 `luciora_harness`，包含 `ReflexSmokeTest` 和 `ReflexBenchmarkRunner`，通过 `ReflexController.PollHook` 挂载；不会被 `runClient` 加载，也不会打包进发布 JAR。
+- `src/test/java/dev/luciora/`：JUnit 自动化测试。
+
+Linux 使用 `./gradlew`。开发运行和测试从本机的 `build/luciora_native` 加载动态库。发布包从 `META-INF/luciora/natives/<平台>/` 按内容摘要提取至游戏目录 `.luciora/natives/v1/`。正式启动器建议添加 JVM 参数 `--enable-native-access=ALL-UNNAMED`。
 
 ## SDK 安装与原生工程构建
 
@@ -75,7 +87,12 @@ python -B tools/native.py --config Release
 
 Gradle `jar` 收录构建目录中已有的对应变体。制作双平台包前准备好 `windows-x64-clangcl/Release/native/runtime/luciora-runtime.dll` 和 `linux-x64-gcc/Release/native/runtime/libluciora-runtime.so`，再运行 `gradlew --offline build`。`-PlucioraNativeVariant=Debug` 可切换开发变体。
 
-开发验证请使用独立游戏目录和测试存档副本，游戏会保存存档并变更窗口状态。`-PgameRunDir=build/reflex-smoke -PlucioraWorld=LucioraTest` 选择该目录 `saves/LucioraTest`。附加 `-PlucioraSmoke=true -PlucioraValidation=true` 自动切换模式、限帧、窗口和 VSync，重载资源并退出；性能测试改用 `-PlucioraBenchmark=true`，自动采集并退出。两种自动模式仅用于 Loom 开发启动。
+开发验证请使用独立游戏目录和测试存档副本，游戏会保存存档并变更窗口状态。`runSmoke` 和 `runBenchmark` 默认使用 `runs/harness`（可通过 `harnessRunDir` 覆盖）和存档 `saves/LucioraTest`（可通过 `-PlucioraWorld=<存档名>` 覆盖），结果写入该目录下的 `luciora-harness.txt`。两者互斥，且可附加 `-PlucioraValidation=true` 启用 Vulkan Validation。
+
+- `runSmoke` 操作视频设置控件，检查原版选项锁定、VSync 提示、Windows 重启横幅、基准测试启停和主菜单可用性。测试会切换限帧、窗口、VSync 和语言，抓取设置、面板与闪光方块截图，并在退出时恢复配置。
+- `runBenchmark` 等待世界加载，运行约 318 秒的三轮对比测试，导出 CSV 和 JSON 后退出。自动测试期间打开菜单会中止测试。
+
+仍兼容旧启动参数：`-PlucioraSmoke=true` 与 `-PlucioraBenchmark=true` 配合 `runClient` 会切换至对应 Harness 模式并默认使用 `harnessRunDir`（显式传入 `-PgameRunDir=...` 时保留原目录）。两种自动模式仅用于 Loom 开发启动。
 
 ## 清理工作区
 

@@ -5,7 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuSurface;
-import dev.luciora.client.reflex.ReflexClient;
+import dev.luciora.client.LucioraClientMod;
 import dev.luciora.client.reflex.VulkanReflex;
 import java.nio.LongBuffer;
 import org.lwjgl.system.MemoryStack;
@@ -33,7 +33,8 @@ abstract class VulkanGpuSurfaceMixin {
     private int luciora$create(VkDevice vk, VkSwapchainCreateInfoKHR info, VkAllocationCallbacks callbacks,
                               LongBuffer output, Operation<Integer> original) {
         luciora$latency = false;
-        if (ReflexClient.canAttach(device)) {
+        var client = LucioraClientMod.client();
+        if (client.owns(device) && client.reflex().canAttach()) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 if (VulkanReflex.optimized(device, info.surface(), info.presentMode(), stack)) {
                     long tail = info.pNext();
@@ -55,23 +56,29 @@ abstract class VulkanGpuSurfaceMixin {
 
     @Inject(method = "configure", at = @At("RETURN"))
     private void luciora$attach(CallbackInfo ci) {
-        if (luciora$latency) ReflexClient.attach(swapchain);
+        if (luciora$latency) LucioraClientMod.client().reflex().attach(swapchain);
     }
 
     @Inject(method = "destroySwapchain", at = @At(value = "INVOKE", target = "Lorg/lwjgl/vulkan/KHRSwapchain;vkDestroySwapchainKHR(Lorg/lwjgl/vulkan/VkDevice;JLorg/lwjgl/vulkan/VkAllocationCallbacks;)V"))
     private void luciora$detach(CallbackInfo ci) {
-        if (luciora$latency) ReflexClient.detach(swapchain);
+        if (luciora$latency) LucioraClientMod.client().reflex().detach(swapchain);
         luciora$latency = false;
     }
 
     @Inject(method = "present", at = @At(value = "INVOKE", target = "Lorg/lwjgl/vulkan/KHRSwapchain;vkQueuePresentKHR(Lorg/lwjgl/vulkan/VkQueue;Lorg/lwjgl/vulkan/VkPresentInfoKHR;)I"))
     private void luciora$presentStart(CallbackInfo ci) {
-        if (luciora$latency) ReflexClient.frames().beforePresent(swapchain);
+        if (luciora$latency) {
+            var frames = LucioraClientMod.client().reflex().frames();
+            if (frames != null) frames.beforePresent(swapchain);
+        }
     }
 
     @ModifyExpressionValue(method = "present", at = @At(value = "INVOKE", target = "Lorg/lwjgl/vulkan/KHRSwapchain;vkQueuePresentKHR(Lorg/lwjgl/vulkan/VkQueue;Lorg/lwjgl/vulkan/VkPresentInfoKHR;)I"))
     private int luciora$presentEnd(int result) {
-        if (luciora$latency) ReflexClient.frames().afterPresent(swapchain, result == VK12.VK_SUCCESS || result == KHRSwapchain.VK_SUBOPTIMAL_KHR);
+        if (luciora$latency) {
+            var frames = LucioraClientMod.client().reflex().frames();
+            if (frames != null) frames.afterPresent(swapchain, result == VK12.VK_SUCCESS || result == KHRSwapchain.VK_SUBOPTIMAL_KHR);
+        }
         return result;
     }
 }

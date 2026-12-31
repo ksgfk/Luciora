@@ -8,6 +8,18 @@ base {
 }
 
 def gameRunDir = localConfig('gameRunDir', 'run')
+def harnessRunDir = localConfig('harnessRunDir', 'runs/harness')
+def legacySmoke = localConfig('lucioraSmoke', 'false').toBoolean()
+def legacyBenchmark = localConfig('lucioraBenchmark', 'false').toBoolean()
+if (legacySmoke && legacyBenchmark) {
+    throw new GradleException('Choose either lucioraSmoke or lucioraBenchmark, not both.')
+}
+def legacyMode = legacySmoke ? 'smoke' : legacyBenchmark ? 'benchmark' : null
+gradle.taskGraph.whenReady { graph ->
+    if (graph.hasTask(':runSmoke') && graph.hasTask(':runBenchmark')) {
+        throw new GradleException('Choose either runSmoke or runBenchmark, not both.')
+    }
+}
 def windows = System.getProperty('os.name').startsWith('Windows')
 def variant = localConfig('lucioraNativeVariant', 'Release')
 def nativeToolchain = localConfig('lucioraNativeToolchain', windows ? 'clang-cl' : 'gcc').replace('-', '')
@@ -22,7 +34,7 @@ def runtimeFile = libraries[windows ? 'windows-x64' : 'linux-x64']
 
 // The SDK and the Loom cache share build/ with disposable build outputs.
 tasks.named('clean', Delete) {
-    def keep = [file(gameRunDir), gradle.gradleUserHomeDir, file(localConfig('luisaSourceDir', 'external/LuisaCompute')),
+    def keep = [file(gameRunDir), file(harnessRunDir), gradle.gradleUserHomeDir, file(localConfig('luisaSourceDir', 'external/LuisaCompute')),
                 file(localConfig('radraySourceDir', 'external/RadRay'))].collect { it.canonicalFile.toPath() }
     setDelete(layout.buildDirectory.map { directory ->
         def root = directory.asFile
@@ -37,38 +49,68 @@ tasks.named('clean', Delete) {
     })
 }
 
-loom {
-    splitEnvironmentSourceSets()
+loom.splitEnvironmentSourceSets()
 
+sourceSets {
+    harness {
+        compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath
+        runtimeClasspath += sourceSets.client.runtimeClasspath
+    }
+}
+
+loom {
     mods {
         luciora {
             sourceSet sourceSets.main
             sourceSet sourceSets.client
         }
+        luciora_harness {
+            sourceSet sourceSets.harness
+        }
     }
 
     runs {
-        client {
-            client()
-            configName = 'Minecraft Client (Luciora)'
-            ideConfigGenerated = true
-            runDir = gameRunDir
-            programArg '--gameDir'
-            programArg file(gameRunDir).absolutePath
-            vmArg '--enable-native-access=ALL-UNNAMED'
-            vmArg "-Dluciora.runtime=${runtimeFile.absolutePath}"
-            if (localConfig('lucioraWorld')) {
-                programArg '--quickPlaySingleplayer'
-                programArg localConfig('lucioraWorld')
+        remove server
+        smoke { client() }
+        benchmark { client() }
+        configureEach { run ->
+            def mode = run.name == 'client' ? legacyMode : run.name
+            def dir = file(mode ? harnessRunDir : gameRunDir)
+            if (mode && run.name == 'client' && providers.gradleProperty('gameRunDir').isPresent()) {
+                dir = file(gameRunDir) // Existing runClient -PlucioraSmoke/-PlucioraBenchmark invocations.
             }
-            if (localConfig('lucioraSmoke', 'false').toBoolean()) vmArg '-Dluciora.smoke=true'
-            if (localConfig('lucioraBenchmark', 'false').toBoolean()) vmArg '-Dluciora.benchmark=true'
+            def world = localConfig('lucioraWorld', mode ? 'LucioraTest' : null)
+            run.displayName.set("Minecraft ${run.name.capitalize()} (Luciora)")
+            run.generateRunConfig.set(true)
+            run.runDirectory.set(dir)
+            run.programArguments.addAll('--gameDir', dir.absolutePath)
+            run.jvmArguments.add('--enable-native-access=ALL-UNNAMED')
+            run.systemProperties.put('luciora.runtime', runtimeFile.absolutePath)
+            if (world) run.programArguments.addAll('--quickPlaySingleplayer', world)
             if (localConfig('lucioraValidation', 'false').toBoolean()) {
-                programArg '--vulkanValidation'
-                vmArg '-Dluciora.validation=true'
+                run.programArguments.add('--vulkanValidation')
+                run.systemProperties.put('luciora.validation', 'true')
+            }
+            if (mode) {
+                run.sourceSet.set('harness')
+                run.systemProperties.put('luciora.harness', mode)
+                def result = new File(dir, 'luciora-harness.txt')
+                def save = new File(dir, "saves/${world}/level.dat")
+                run.task { launch ->
+                    launch.doFirst {
+                        if (legacyMode && legacyMode != mode) throw new GradleException("Conflicting harness modes: $legacyMode and $mode")
+                        if (!save.isFile()) throw new GradleException("Missing test world: $save. Use a copy of a world in the harness directory.")
+                        java.nio.file.Files.deleteIfExists(result.toPath())
+                    }
+                    launch.doLast {
+                        def status = result.isFile() ? result.text.trim() : 'missing result file'
+                        if (status != "PASS $mode") {
+                            throw new GradleException("Luciora $mode failed ($status). See $dir/logs/latest.log")
+                        }
+                    }
+                }
             }
         }
-        remove server
     }
 }
 
@@ -94,6 +136,97 @@ tasks.named('jar', Jar) {
     libraries.each { platform, binary ->
         from(binary) { into "META-INF/luciora/natives/${platform}" }
     }
+}
+
+def harnessResourceDir = layout.projectDirectory.dir('src/harness/resources')
+def harnessSourceDir = layout.projectDirectory.dir('src/harness/java')
+def testSourceDir = layout.projectDirectory.dir('src/test/java')
+def collectRelativePaths = { Directory dir, List<String> excludedNames ->
+    providers.provider {
+        def root = dir.asFile.toPath()
+        if (!java.nio.file.Files.isDirectory(root)) return [] as List<String>
+        java.nio.file.Files.walk(root).withCloseable { stream ->
+            stream.filter { java.nio.file.Files.isRegularFile(it) }
+                    .map { root.relativize(it).toString().replace('\\', '/') }
+                    .filter { !(it in excludedNames) }
+                    .toList()
+        }
+    }
+}
+def testClassesDir = sourceSets.test.java.classesDirectory
+def verifyProductionJar = tasks.register('verifyProductionJar') {
+    description = 'Verifies production JAR archives exclude harness, test classes, and test-only resources.'
+    group = 'verification'
+    dependsOn tasks.named('compileTestJava')
+    def prodJar = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    def prodSourcesJar = tasks.named('sourcesJar', Jar).flatMap { it.archiveFile }
+    def harnessResources = collectRelativePaths(harnessResourceDir, ['fabric.mod.json'])
+    def harnessSources = collectRelativePaths(harnessSourceDir, [])
+    def testSources = collectRelativePaths(testSourceDir, [])
+    inputs.files(prodJar, prodSourcesJar)
+    inputs.property('harnessResources', harnessResources)
+    inputs.property('harnessSources', harnessSources)
+    inputs.property('testSources', testSources)
+    inputs.dir(testClassesDir).optional()
+    doLast {
+        def forbiddenPrefixes = [
+            'dev/luciora/harness/',
+            'org/junit/',
+            'org/opentest4j/',
+            'org/mockito/',
+            'META-INF/maven/org.junit',
+            'META-INF/maven/org.opentest4j',
+            'META-INF/maven/org.mockito'
+        ]
+        def forbiddenExact = ([
+            'luciora.harness.mixins.json',
+            'luciora-harness.txt'
+        ] + harnessResources.get() + harnessSources.get() + testSources.get()) as Set<String>
+        if (testClassesDir.isPresent() && testClassesDir.get().asFile.isDirectory()) {
+            def root = testClassesDir.get().asFile.toPath()
+            java.nio.file.Files.walk(root).withCloseable { stream ->
+                stream.filter { java.nio.file.Files.isRegularFile(it) }
+                        .map { root.relativize(it).toString().replace('\\', '/') }
+                        .forEach { forbiddenExact.add(it) }
+            }
+        }
+        def violations = [] as List<String>
+        [prodJar.get().asFile, prodSourcesJar.get().asFile].each { archive ->
+            if (!archive.isFile()) {
+                violations.add("Missing archive: ${archive.name}")
+                return
+            }
+            new java.util.zip.ZipFile(archive).withCloseable { zip ->
+                def entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    def entry = entries.nextElement()
+                    def name = entry.name
+                    if (forbiddenPrefixes.any { name.startsWith(it) } || name in forbiddenExact) {
+                        violations.add("${archive.name}: forbidden entry ${name}")
+                    }
+                    if (name == 'fabric.mod.json' || name == 'luciora.client.mixins.json') {
+                        def text = zip.getInputStream(entry).getText('UTF-8')
+                        if (text.contains('luciora_harness') || text.contains('dev.luciora.harness') || text.contains('luciora.harness.mixins.json')) {
+                            violations.add("${archive.name}: ${name} references harness")
+                        }
+                        if (name == 'fabric.mod.json') {
+                            def mod = new groovy.json.JsonSlurper().parseText(text)
+                            if (mod.id != 'luciora') {
+                                violations.add("${archive.name}: fabric.mod.json has unexpected id '${mod.id}'")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new GradleException('Production JAR isolation check failed:\n  - ' + violations.join('\n  - '))
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn verifyProductionJar
 }
 
 tasks.withType(ProcessResources).configureEach {

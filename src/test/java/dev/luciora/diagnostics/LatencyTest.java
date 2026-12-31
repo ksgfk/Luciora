@@ -82,6 +82,34 @@ class LatencyTest {
     }
 
     @Test
+    void benchmarkExcludesMenuAndResumeFramesAndFreezesProgress(@TempDir Path folder) throws IOException {
+        long second = 1_000_000_000L;
+        var run = new LatencyBenchmark(0, 1, 0, 260, false, 1920, 1080, 3);
+        collector.present(1, 1, 15 * second, 0, 0, -1, false, true);
+        collector.present(2, 1, 16 * second, 0, 0, -1, false, true);
+        run.pause(16 * second, collector);
+        var progress = run.progress(16 * second);
+        assertEquals(LatencyBenchmark.Stage.SAMPLING, progress.stage());
+        assertEquals(28, progress.seconds());
+        collector.present(3, 1, 80 * second, 0, 0, -1, false, true);
+        run.pause(80 * second, collector);
+        assertFalse(run.capture(400 * second, collector));
+        assertEquals(progress, run.progress(400 * second));
+        assertEquals(0, run.mode(400 * second));
+        run.resume(400 * second, collector);
+        assertEquals(LatencyBenchmark.Stage.SETTLING, run.progress(401 * second).stage());
+        collector.present(4, 1, 401 * second, 0, 0, -1, false, true);
+        collector.present(5, 1, 405 * second, 0, 0, -1, false, true);
+        assertFalse(run.capture(705 * second, collector));
+        assertTrue(run.capture(706 * second, collector));
+        run.export(folder);
+        var rows = Files.readAllLines(folder.resolve("frames.csv"));
+        assertEquals(3, rows.size());
+        assertTrue(rows.get(1).startsWith("1,1,OFF,1,1,"));
+        assertTrue(rows.get(2).startsWith("1,1,OFF,1,5,"));
+    }
+
+    @Test
     void exportAcrossRingAndChunkBoundariesKeepsMissingReports(@TempDir Path folder) throws IOException {
         long now = 15_000_000_000L;
         collector.present(1, 1, now, 0, 0, -1, false, true);

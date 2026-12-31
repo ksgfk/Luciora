@@ -1,7 +1,7 @@
 package dev.luciora.client.mixin;
 
 import com.mojang.blaze3d.platform.SDLEventHandler;
-import dev.luciora.client.reflex.ReflexClient;
+import dev.luciora.client.LucioraClientMod;
 import org.lwjgl.sdl.SDLEvents;
 import org.lwjgl.sdl.SDLMouse;
 import org.lwjgl.sdl.SDL_Event;
@@ -15,7 +15,7 @@ abstract class SDLEventHandlerMixin {
     @Inject(method = "handleMouseButtonEvent", at = @At("HEAD"))
     private void luciora$click(SDL_Event event, CallbackInfo ci) {
         if (event.type() == SDLEvents.SDL_EVENT_MOUSE_BUTTON_DOWN && event.button().button() == SDLMouse.SDL_BUTTON_LEFT) {
-            ReflexClient.click();
+            LucioraClientMod.client().reflex().click();
         }
     }
 }

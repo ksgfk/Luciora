@@ -6,7 +6,7 @@ import com.mojang.renderpearl.backend.vulkan.VulkanPhysicalDevice;
 import com.mojang.renderpearl.backend.vulkan.checkpoints.CheckpointExtension;
 import com.mojang.renderpearl.backend.vulkan.init.FeatureSet;
 import dev.luciora.bridge.RuntimeLayouts;
-import dev.luciora.client.reflex.ReflexClient;
+import dev.luciora.client.LucioraClientMod;
 import dev.luciora.client.reflex.VulkanReflex;
 import org.lwjgl.vulkan.VkDevice;
 import org.spongepowered.asm.mixin.Mixin;
@@ -23,12 +23,13 @@ abstract class VulkanDeviceMixin {
     @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/vulkan/VulkanPhysicalDevice;close()V"))
     private void luciora$capture(VulkanInstance instance, VulkanPhysicalDevice gpu, FeatureSet enabled, VkDevice device,
                                  long vma, CheckpointExtension checkpoint, CallbackInfo ci) {
-        luciora$descriptor = VulkanReflex.describe((VulkanDevice) (Object) this, gpu, enabled);
+        luciora$descriptor = VulkanReflex.describe((VulkanDevice) (Object) this, gpu, enabled,
+                LucioraClientMod.client().reflexConfig().startupPcl());
     }
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void luciora$open(CallbackInfo ci) {
-        ReflexClient.open((VulkanDevice) (Object) this, luciora$descriptor);
+        LucioraClientMod.client().openDevice((VulkanDevice) (Object) this, luciora$descriptor);
         luciora$descriptor = null;
     }
 
@@ -39,6 +40,6 @@ abstract class VulkanDeviceMixin {
 
     @Inject(method = "close", at = @At("HEAD"))
     private void luciora$close(CallbackInfo ci) {
-        ReflexClient.close((VulkanDevice) (Object) this);
+        LucioraClientMod.client().closeDevice((VulkanDevice) (Object) this);
     }
 }
