@@ -1,6 +1,27 @@
 # Luciora
 
-Luciora 是基于 Fabric 的 Minecraft 客户端模组工程骨架（重写起点），保留了 [dependencies.lock.json](dependencies.lock.json) 及其依赖拉取与离线 SDK 安装脚本。
+Luciora 是 Minecraft 26.4.1 的 Fabric 客户端渲染实验模组。客户端固定使用 Vulkan 和原生 Vulkan 交换链，关闭 DXGI 呈现。Mojang 管理渲染与呈现，`luciora-runtime` 借用同一设备，使用独立 VMA 和 `VK_NV_low_latency2`。需要能运行原版 Vulkan 后端的显卡及驱动。
+
+## Reflex 与延迟监测
+
+在世界中关闭菜单后使用以下快捷键。配置保存在游戏目录 `config/luciora-reflex.properties`，默认 `mode=OFF`。支持扩展的设备在 Off 时继续采样。原生库缺失、设备不支持或呈现模式不适合时，游戏继续使用原版限帧。
+
+| 快捷键 | 功能 |
+| --- | --- |
+| F3 | 右下角显示实际模式、调度来源、FPS、超时计数、有效样本数和各阶段 P50/P95 |
+| Ctrl+F10 | 循环切换 `OFF`、`ON`、`ON_BOOST` |
+| Ctrl+F9 | 启动或取消三轮对比测试 |
+| Ctrl+F8 | 开关常驻面板和曲线。绿色为输入采样至 GPU 完成，黄色为 OS 队列，蓝色为 GPU，紫色为 Sleep；每格 10 ms，上限 40 ms |
+| Ctrl+F7 | 开关屏幕左侧的光学测试方块。左键按下时从深灰变白约 80 ms |
+
+`Input > GPU end` 计算同一渲染帧的 `GpuRenderEndTimeUs - InputSampleTimeUs`。它从 SDL 采样前开始，止于 GPU 完成，未包含采样前的等待、显示器扫描及像素响应。各阶段可以重叠。面板每秒更新 4 次，统计最近 5 秒内同一交换链代次、模式、驱动间隔的样本，最多保留最近 4096 个帧号。报告会延迟返回，空白或 `N/A` 表示缺少有效时间戳。
+
+测试时保持场景和视角稳定。预热 10 秒，依次运行 `OFF/ON/ON_BOOST`、反序、正序；每段跳过 4 秒再测 30 秒，末尾预留 2 秒收集报告，约 318 秒。测试期间保持活动帧率，结束时恢复配置模式。切换场景、打开菜单、改变限帧、最小化或重建交换链会中止测试。结果写入游戏目录 `benchmarks/reflex-<时间戳>/`：
+
+- `frames.csv` 保存逐帧数据（微秒）、实际调度结果和组别，可分轮复核。无报告的帧仍保留，缺失字段不参与分位数计算。
+- `summary.json` 按模式统计有效覆盖率、FPS、最慢 1% 帧的平均帧间隔对应的 FPS、均值和 P50/P95/P99（毫秒）。`SavedMs` 等于 Off 减当前模式，正值表示延迟下降。限帧时 On 使用驱动限帧，Off 使用原版限帧，建议先关闭 VSync 并将帧率设为不限。
+
+Windows 可设置 `pcl=true` 并重启，启用可选的 PCL Stats ETW 事件和渲染线程消息采样，供 FrameView 等外部工具使用。测量点击到屏幕发光还需 Reflex Analyzer 或 LDAT 等硬件，将感光区对准左侧方块。Linux 使用驱动时间戳；Windows PCL 事件只在 Windows 发出。
 
 ## 构建与启动
 
@@ -14,7 +35,7 @@ Luciora 是基于 Fabric 的 Minecraft 客户端模组工程骨架（重写起�
 .\gradlew.bat --offline runClient
 ```
 
-Linux 使用 `./gradlew`。
+Linux 使用 `./gradlew`。开发运行和测试从本机的 `build/luciora_native` 加载动态库。发布包从 `META-INF/luciora/natives/<平台>/` 按内容摘要提取至用户目录 `.luciora/natives/v1/`。正式启动器建议添加 JVM 参数 `--enable-native-access=ALL-UNNAMED`。
 
 ## SDK 安装与原生工程构建
 
@@ -31,6 +52,12 @@ python -B tools/native.py --config Release
 `tools/native.py` 使用同一工具链和变体的已安装 SDK，通过 Ninja 构建根目录 CMake 工程。构建目录为 `build/luciora_native/<triplet>/<variant>/`，模块产物保留在其下的 `native/<模块名>/`。例如，Windows 默认工具链的 Release 产物位于 `build/luciora_native/windows-x64-clangcl/Release/native/shader_codegen/`。
 
 切换配置时，`install` 与 `tools/native.py` 使用相同的 `--config`、`--toolchain`、`--profiler` 和 `--no-lto` 选项。Release 默认启用 LTO。
+
+仅构建运行时可用 `python -B tools/dependencies.py install --only radray --config Release` 和 `python -B tools/native.py --only runtime --config Release`。安装了 Vulkan SDK 时，CTest 还会测试真实设备借用、失败回滚与无 Reflex 降级。使用 `ctest --test-dir build/luciora_native/windows-x64-clangcl/Release --output-on-failure`，Linux 按本机 triplet 调整路径。
+
+Gradle `jar` 收录构建目录中已有的对应变体。制作双平台包前准备好 `windows-x64-clangcl/Release/native/runtime/luciora-runtime.dll` 和 `linux-x64-gcc/Release/native/runtime/libluciora-runtime.so`，再运行 `gradlew --offline build`。`-PlucioraNativeVariant=Debug` 可切换开发变体。
+
+开发验证请使用独立游戏目录和测试存档副本，游戏会保存存档并变更窗口状态。`-PgameRunDir=build/reflex-smoke -PlucioraWorld=LucioraTest` 选择该目录 `saves/LucioraTest`。附加 `-PlucioraSmoke=true -PlucioraValidation=true` 自动切换模式、限帧、窗口和 VSync，重载资源并退出；性能测试改用 `-PlucioraBenchmark=true`，自动采集并退出。两种自动模式仅用于 Loom 开发启动。
 
 ## 清理工作区
 

@@ -13,6 +13,9 @@ parallel=8
 
 # Native compiler override. Windows supports clang-cl (default) and msvc. Linux supports gcc (default) and clang.
 # lucioraNativeToolchain=msvc
+# Gradle selects the same variant directory produced by tools/native.py.
+# lucioraNativeVariant=Release
+# lucioraValidation=true
 
 # Default game directory for interactive loom runClient* tasks.
 gameRunDir=run
