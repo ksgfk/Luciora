@@ -8,6 +8,7 @@
 
 | 日期 | 记录内容 |
 | --- | --- |
+| 2026-12-31 | [Minecraft 26.4.1 渲染架构实证调查与全权原生接管范式](2026-12-31-mc2641-rendering-audit-and-native-takeover-paradigm.md) |
 
 ## 开发验证与采样记录
 
