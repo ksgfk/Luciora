@@ -23,6 +23,8 @@ public final class ReflexFrameController {
     private boolean presented;
     private boolean lost;
     private boolean failed;
+    private int failureStatus;
+    private boolean lastPaced;
     private long sleepUs;
     private int presents;
     private int timeouts;
@@ -37,6 +39,8 @@ public final class ReflexFrameController {
         generation++;
         issued = false;
         failed = false;
+        failureStatus = LatencyDriver.OK;
+        lastPaced = false;
         applied = null;
         cancel();
     }
@@ -118,6 +122,7 @@ public final class ReflexFrameController {
         }
         state = State.IDLE;
         presented = true;
+        lastPaced = paced;
         samples.present(frame, generation, System.nanoTime(), applied.ordinal(), interval, sleepUs, paced, input);
         if (++presents % 8 == 0) success(driver.collect(chain, generation, samples));
     }
@@ -140,12 +145,15 @@ public final class ReflexFrameController {
         if (result == LatencyDriver.OK) return true;
         lost = result == LatencyDriver.DEVICE_LOST;
         failed = true;
+        failureStatus = result;
         cancel();
         return false;
     }
 
     public boolean active() { return chain != 0 && !failed && !lost; }
     public boolean lost() { return lost; }
+    public int failureStatus() { return failureStatus; }
+    public boolean lastPaced() { return lastPaced; }
     public long generation() { return generation; }
     public int interval() { return interval; }
     public ReflexMode applied() { return applied; }

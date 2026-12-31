@@ -1,0 +1,182 @@
+package dev.luciora.diagnostics;
+
+import dev.luciora.diagnostics.LatencySample.Metric;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/** Render-thread capture; after completion only the export worker accesses the immutable run. */
+public final class LatencyBenchmark {
+    private static final int[] ORDER = {0, 1, 2, 2, 1, 0, 0, 1, 2};
+    private static final String[] NAMES = {"OFF", "ON", "ON_BOOST"};
+    private static final long SECOND = 1_000_000_000L;
+    private static final long WARMUP = 10 * SECOND;
+    private static final long SETTLE = 4 * SECOND;
+    private static final long DURATION = 30 * SECOND;
+    private static final long BLOCK = SETTLE + DURATION;
+    private static final long END = WARMUP + ORDER.length * BLOCK;
+    private static final int DELAY = 96;
+    private static final int WIDTH = 4 + LatencySample.METRICS.length;
+    private final long start;
+    private final long generation;
+    private final int limit;
+    private final boolean vsync;
+    private final int width;
+    private final int height;
+    private final int revision;
+    // Fixed-size chunks avoid copying the entire run on the render thread.
+    private static final int CHUNK = 8192;
+    private final List<long[]> chunks = new ArrayList<>();
+    private int count;
+    private long nextId;
+    private int skipped;
+
+    public LatencyBenchmark(long now, long generation, long lastId, int limit, boolean vsync, int width, int height, int revision) {
+        start = now;
+        this.generation = generation;
+        nextId = lastId + 1;
+        this.limit = limit;
+        this.vsync = vsync;
+        this.width = width;
+        this.height = height;
+        this.revision = revision;
+    }
+
+    public boolean matches(long currentGeneration, int fps, boolean sync, int w, int h) {
+        return generation == currentGeneration && limit == fps && vsync == sync && width == w && height == h;
+    }
+
+    public int mode(long now) {
+        long t = now - start;
+        return t < WARMUP ? 0 : ORDER[(int) Math.min(ORDER.length - 1, (t - WARMUP) / BLOCK)];
+    }
+
+    public String progress(long now) {
+        long t = now - start;
+        if (t < WARMUP) return "Warmup " + Math.ceilDiv(WARMUP - t, SECOND) + "s";
+        if (t >= END) return "Collecting final reports";
+        long elapsed = (t - WARMUP) % BLOCK;
+        return "Run " + ((t - WARMUP) / BLOCK + 1) + "/9 " + NAMES[mode(now)]
+                + (elapsed < SETTLE ? " settling" : " " + Math.ceilDiv(BLOCK - elapsed, SECOND) + "s");
+    }
+
+    /** Keep frames in the ring long enough for delayed or initially incomplete GPU reports. */
+    public boolean capture(long now, LatencyCollector collector) {
+        boolean done = now - start >= END + 2 * SECOND;
+        long last = collector.newest() - (done ? 0 : DELAY);
+        while (nextId <= last) {
+            LatencySample frame = collector.get(nextId++);
+            if (frame == null || frame.generation != generation) continue;
+            long elapsed = frame.timeNs - start - WARMUP;
+            if (elapsed < 0 || elapsed >= BLOCK * ORDER.length || elapsed % BLOCK < SETTLE) continue;
+            int block = (int) (elapsed / BLOCK);
+            if (frame.mode != ORDER[block] || !frame.input) {
+                skipped++;
+                continue;
+            }
+            int offset = (count % CHUNK) * WIDTH;
+            if (offset == 0) chunks.add(new long[CHUNK * WIDTH]);
+            long[] rows = chunks.get(count++ / CHUNK);
+            rows[offset] = block;
+            rows[offset + 1] = frame.id;
+            rows[offset + 2] = frame.paced ? 1 : 0;
+            rows[offset + 3] = frame.intervalUs;
+            System.arraycopy(frame.us, 0, rows, offset + 4, frame.us.length);
+        }
+        return done;
+    }
+
+    public record Result(Path directory, double offMs, double onMs, double boostMs) {
+        public String summary() {
+            return String.format(Locale.ROOT, "Input to GPU P50 (ms): OFF %s, ON %s, BOOST %s", value(offMs), value(onMs), value(boostMs));
+        }
+    }
+
+    private static String value(double n) {
+        return Double.isFinite(n) ? String.format(Locale.ROOT, "%.4f", n) : "null";
+    }
+
+    private long field(int row, int column) {
+        return chunks.get(row / CHUNK)[row % CHUNK * WIDTH + column];
+    }
+
+    private LatencyStatistics stats(int mode, Metric metric, long[] scratch) {
+        int n = 0;
+        for (int i = 0; i < count; i++) {
+            long duration = field(i, 4 + metric.ordinal());
+            if (ORDER[(int) field(i, 0)] == mode && duration >= 0) scratch[n++] = duration;
+        }
+        return LatencyStatistics.summarize(scratch, n);
+    }
+
+    public Result export(Path directory) throws IOException {
+        Files.createDirectories(directory);
+        try (BufferedWriter out = Files.newBufferedWriter(directory.resolve("frames.csv"))) {
+            out.write("round,block,mode,generation,frame_id,driver_paced,minimum_interval_us");
+            for (Metric metric : LatencySample.METRICS) out.write("," + metric.name().toLowerCase(Locale.ROOT) + "_us");
+            out.newLine();
+            for (int i = 0; i < count; i++) {
+                int block = (int) field(i, 0);
+                out.write((block / 3 + 1) + "," + (block + 1) + "," + NAMES[ORDER[block]] + "," + generation);
+                for (int j = 1; j < WIDTH; j++) {
+                    out.write(',');
+                    if (field(i, j) >= 0) out.write(Long.toString(field(i, j)));
+                }
+                out.newLine();
+            }
+        }
+        StringBuilder json = new StringBuilder("{\n  \"width\": ").append(width).append(", \"height\": ").append(height)
+                .append(", \"vsync\": ").append(vsync).append(", \"fpsSetting\": ").append(limit)
+                .append(", \"revision\": ").append(revision).append(", \"skipped\": ").append(skipped)
+                .append(", \"warmupSeconds\": 10, \"settleSeconds\": 4, \"secondsPerBlock\": 30, \"rounds\": 3,\n  \"modes\": {");
+        long[] scratch = new long[count];
+        double[] medians = new double[3];
+        double[] baseline = new double[3];
+        for (int mode = 0; mode < 3; mode++) {
+            int frames = 0;
+            int paced = 0;
+            for (int i = 0; i < count; i++) {
+                if (ORDER[(int) field(i, 0)] == mode) {
+                    frames++;
+                    paced += (int) field(i, 2);
+                }
+            }
+            if (mode > 0) json.append(',');
+            json.append("\n    \"").append(NAMES[mode]).append("\": {\"frames\": ").append(frames).append(", \"paced\": ").append(paced);
+            for (Metric metric : LatencySample.METRICS) {
+                LatencyStatistics stat = stats(mode, metric, scratch);
+                json.append(",\n      \"").append(metric).append("\": {\"count\": ").append(stat.count())
+                        .append(", \"meanMs\": ").append(value(stat.mean())).append(", \"p50Ms\": ").append(value(stat.p50()))
+                        .append(", \"p95Ms\": ").append(value(stat.p95())).append(", \"p99Ms\": ").append(value(stat.p99())).append('}');
+                if (metric == Metric.FRAME_INTERVAL) {
+                    json.append(", \"fps\": ").append(value(1000 / stat.mean()));
+                    int slowCount = Math.ceilDiv(stat.count(), 100);
+                    double slowUs = 0;
+                    for (int i = stat.count() - slowCount; i < stat.count(); i++) slowUs += scratch[i];
+                    json.append(", \"onePercentLowFps\": ").append(value(1_000_000.0 * slowCount / slowUs));
+                }
+                if (metric == Metric.INPUT_TO_GPU) {
+                    json.append(", \"inputCoveragePercent\": ").append(value(100.0 * stat.count() / frames));
+                    medians[mode] = stat.p50();
+                    double[] values = {stat.p50(), stat.p95(), stat.p99()};
+                    if (mode == 0) baseline = values;
+                    else {
+                        String[] names = {"p50", "p95", "p99"};
+                        for (int i = 0; i < values.length; i++) {
+                            double reduction = baseline[i] - values[i];
+                            json.append(", \"").append(names[i]).append("SavedMs\": ").append(value(reduction));
+                            json.append(", \"").append(names[i]).append("SavedPercent\": ").append(value(reduction * 100 / baseline[i]));
+                        }
+                    }
+                }
+            }
+            json.append('}');
+        }
+        Files.writeString(directory.resolve("summary.json"), json.append("\n  }\n}\n"));
+        return new Result(directory, medians[0], medians[1], medians[2]);
+    }
+}

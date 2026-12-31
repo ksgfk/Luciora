@@ -1,0 +1,83 @@
+package dev.luciora.diagnostics;
+
+import dev.luciora.diagnostics.LatencySample.Metric;
+import java.io.IOException;
+import java.lang.foreign.MemorySegment;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class LatencyTest {
+    private final LatencyCollector collector = new LatencyCollector();
+
+    @Test
+    void delayedIncompleteReportsStayWithOriginalFrame() {
+        collector.present(1, 1, 1, 0, 0, -1, false, true);
+        collector.present(2, 1, 2, 1, 0, 6, true, false);
+        long[] raw = {1, 105, 100, 115, 118, 120, 122, 160, 119, 127, 127, 134, 134, 0};
+        var reports = MemorySegment.ofArray(raw);
+        collector.read(2, reports, 1);
+        assertEquals(-1, collector.get(1).micros(Metric.QUEUE));
+        collector.read(1, reports, 1);
+        assertEquals(7, collector.get(1).micros(Metric.QUEUE));
+        assertEquals(-1, collector.get(1).micros(Metric.INPUT_TO_GPU));
+        raw[13] = 150;
+        collector.read(1, reports, 1);
+        collector.read(1, reports, 1);
+        var stats = collector.snapshot(0, 1, 0, 0);
+        assertEquals(1, stats.frames());
+        assertEquals(1, stats.get(Metric.INPUT_TO_GPU).count());
+        assertEquals(0.045, stats.get(Metric.INPUT_TO_GPU).p50());
+        assertEquals(0.05, stats.get(Metric.FRAME_TO_GPU).p50());
+        raw[0] = 2;
+        collector.read(1, reports, 1);
+        assertEquals(-1, collector.get(2).micros(Metric.INPUT_TO_GPU));
+        collector.present(4097, 2, 3, 2, 0, 0, true, true);
+        assertNull(collector.get(1));
+        assertEquals(-1, collector.get(4097).micros(Metric.INPUT_TO_GPU));
+    }
+
+    @Test
+    void percentilesAreNearestRank() {
+        long[] values = new long[100];
+        for (int i = 0; i < 100; i++) values[i] = (100 - i) * 1000L;
+        var stats = LatencyStatistics.summarize(values, 100);
+        assertEquals(50.5, stats.mean());
+        assertEquals(50, stats.p50());
+        assertEquals(95, stats.p95());
+        assertEquals(99, stats.p99());
+        assertTrue(Double.isNaN(LatencyStatistics.summarize(values, 0).mean()));
+    }
+
+    @Test
+    void benchmarkAlternatesAndExcludesTransitions(@TempDir Path folder) throws IOException {
+        var run = new LatencyBenchmark(0, 1, 0, 260, false, 1920, 1080, 3);
+        assertFalse(run.matches(1, 144, false, 1920, 1080));
+        int[] order = {0, 1, 2, 2, 1, 0, 0, 1, 2};
+        long id = 0;
+        for (int block = 0; block < 9; block++) {
+            int mode = order[block];
+            long t = (10 + block * 34L) * 1_000_000_000L;
+            assertEquals(mode, run.mode(t));
+            collector.present(++id, 1, t, mode, 0, -1, false, true);
+            collector.present(++id, 1, t + 5_000_000_000L, mode, 0, 1, mode != 0, true);
+            collector.get(id).us[Metric.INPUT_TO_GPU.ordinal()] = 3000 - mode * 1000;
+            assertFalse(run.capture(t, collector));
+        }
+        assertTrue(run.capture(318_000_000_000L, collector));
+        var result = run.export(folder);
+        assertEquals(3, result.offMs());
+        assertEquals(2, result.onMs());
+        assertEquals(1, result.boostMs());
+        assertEquals(10, Files.readAllLines(folder.resolve("frames.csv")).size());
+        String json = Files.readString(folder.resolve("summary.json"));
+        assertTrue(json.contains("\"p50SavedPercent\": 66.6667"));
+        assertFalse(json.contains("NaN"));
+    }
+}

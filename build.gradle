@@ -62,6 +62,7 @@ loom {
                 programArg localConfig('lucioraWorld')
             }
             if (localConfig('lucioraSmoke', 'false').toBoolean()) vmArg '-Dluciora.smoke=true'
+            if (localConfig('lucioraBenchmark', 'false').toBoolean()) vmArg '-Dluciora.benchmark=true'
             if (localConfig('lucioraValidation', 'false').toBoolean()) {
                 programArg '--vulkanValidation'
                 vmArg '-Dluciora.validation=true'

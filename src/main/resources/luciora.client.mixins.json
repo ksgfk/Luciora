@@ -10,7 +10,9 @@
     "VulkanGpuSurfaceMixin",
     "VulkanCommandEncoderMixin",
     "MinecraftMixin",
-    "SDLEventHandlerMixin"
+    "SDLEventHandlerMixin",
+    "GuiMixin",
+    "KeyboardHandlerMixin"
   ],
   "injectors": { "defaultRequire": 1 }
 }
