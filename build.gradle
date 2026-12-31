@@ -8,6 +8,17 @@ base {
 }
 
 def gameRunDir = localConfig('gameRunDir', 'run')
+def windows = System.getProperty('os.name').startsWith('Windows')
+def variant = localConfig('lucioraNativeVariant', 'Release')
+def nativeToolchain = localConfig('lucioraNativeToolchain', windows ? 'clang-cl' : 'gcc').replace('-', '')
+def nativePath = { os, compiler, name ->
+    file("build/luciora_native/${os}-x64-${compiler}/${variant}/native/runtime/${name}")
+}
+def libraries = [
+    'windows-x64': nativePath('windows', windows ? nativeToolchain : 'clangcl', 'luciora-runtime.dll'),
+    'linux-x64': nativePath('linux', windows ? 'gcc' : nativeToolchain, 'libluciora-runtime.so')
+]
+def runtimeFile = libraries[windows ? 'windows-x64' : 'linux-x64']
 
 // The SDK and the Loom cache share build/ with disposable build outputs.
 tasks.named('clean', Delete) {
@@ -45,6 +56,11 @@ loom {
             programArg '--gameDir'
             programArg file(gameRunDir).absolutePath
             vmArg '--enable-native-access=ALL-UNNAMED'
+            vmArg "-Dluciora.runtime=${runtimeFile.absolutePath}"
+            if (localConfig('lucioraValidation', 'false').toBoolean()) {
+                programArg '--vulkanValidation'
+                vmArg '-Dluciora.validation=true'
+            }
         }
         remove server
     }
@@ -54,6 +70,24 @@ dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+    testImplementation 'org.junit.jupiter:junit-jupiter:6.1.3'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.1.3'
+}
+
+sourceSets.test.compileClasspath += sourceSets.client.output
+sourceSets.test.runtimeClasspath += sourceSets.client.output
+
+tasks.named('test', Test) {
+    useJUnitPlatform()
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+    systemProperty 'luciora.runtime', runtimeFile.absolutePath
+    inputs.files(runtimeFile).optional()
+}
+
+tasks.named('jar', Jar) {
+    libraries.each { platform, binary ->
+        from(binary) { into "META-INF/luciora/natives/${platform}" }
+    }
 }
 
 tasks.withType(ProcessResources).configureEach {
