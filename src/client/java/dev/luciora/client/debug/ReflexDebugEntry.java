@@ -25,12 +25,18 @@ public final class ReflexDebugEntry {
     private String footer;
     private long nextUpdate;
     private int rows;
+    private int chartMaxMs = 40;
 
     public void draw(Minecraft mc, GuiGraphicsExtractor g) {
         boolean debug = mc.debugEntries.isOverlayVisible() && mc.getDebugOverlay().showDebugScreen();
         var config = ReflexClient.CONFIG;
         if (!debug && !config.chart && !config.flash) return;
         g.nextStratum();
+        if (config.flash) {
+            int mid = g.guiHeight() / 2;
+            g.fill(0, mid - 10, 20, mid + 10, ReflexClient.flashing() ? 0xffffffff : 0xff202020);
+        }
+        if (!debug && !config.chart) return;
         var frames = ReflexClient.frames();
         long now = System.nanoTime();
         if (header == null || now >= nextUpdate) {
@@ -40,31 +46,25 @@ public final class ReflexDebugEntry {
         int x = g.guiWidth() - WIDTH - 5;
         int y = g.guiHeight() - 6;
         if (config.chart && frames != null && frames.active()) {
-            LatencyChart.draw(g, frames.samples(), x, y, WIDTH);
+            LatencyChart.draw(g, mc.font, frames.samples(), x, y, WIDTH, chartMaxMs);
             y -= 49;
         }
-        if (debug || config.chart) {
-            int top = Math.max(2, y - 45 - rows * 10);
-            g.fill(x - 3, top - 2, x + WIDTH + 3, y + 2, 0xe0101722);
-            g.text(mc.font, header, x, top, 0xff8eeccd, false);
-            g.text(mc.font, status, x, top + 11, 0xffadc0d5, false);
-            if (rows > 0) {
-                g.text(mc.font, coverage, x, top + 22, 0xffadc0d5, false);
-                g.text(mc.font, "P50", x + 121, top + 22, 0xffadc0d5, false);
-                g.text(mc.font, "P95", x + 170, top + 22, 0xffadc0d5, false);
-            }
-            for (int i = 0; i < rows; i++) {
-                int line = top + 34 + i * 10;
-                g.text(mc.font, LABELS[i], x, line, COLORS[i], false);
-                g.text(mc.font, medians[i], x + 139 - mc.font.width(medians[i]), line, COLORS[i], false);
-                g.text(mc.font, tails[i], x + WIDTH - mc.font.width(tails[i]), line, COLORS[i], false);
-            }
-            g.text(mc.font, footer, x, y - 9, 0xfff7db98, false);
+        int top = Math.max(2, y - 45 - rows * 10);
+        g.fill(x - 3, top - 2, x + WIDTH + 3, y + 2, 0xe0101722);
+        g.text(mc.font, header, x, top, 0xff8eeccd, false);
+        g.text(mc.font, status, x, top + 11, 0xffadc0d5, false);
+        if (rows > 0) {
+            g.text(mc.font, coverage, x, top + 22, 0xffadc0d5, false);
+            g.text(mc.font, "P50", x + 121, top + 22, 0xffadc0d5, false);
+            g.text(mc.font, "P95", x + 170, top + 22, 0xffadc0d5, false);
         }
-        if (config.flash) {
-            int mid = g.guiHeight() / 2;
-            g.fill(0, mid - 10, 20, mid + 10, ReflexClient.flashing() ? 0xffffffff : 0xff202020);
+        for (int i = 0; i < rows; i++) {
+            int line = top + 34 + i * 10;
+            g.text(mc.font, LABELS[i], x, line, COLORS[i], false);
+            g.text(mc.font, medians[i], x + 139 - mc.font.width(medians[i]), line, COLORS[i], false);
+            g.text(mc.font, tails[i], x + WIDTH - mc.font.width(tails[i]), line, COLORS[i], false);
         }
+        g.text(mc.font, footer, x, y - 9, 0xfff7db98, false);
     }
 
     private void update(ReflexFrameController frames, long now) {
@@ -78,6 +78,7 @@ public final class ReflexDebugEntry {
         }
         ReflexMode mode = frames.applied();
         var snapshot = frames.samples().snapshot(now - 5_000_000_000L, frames.generation(), mode.ordinal(), frames.interval());
+        chartMaxMs = LatencyChart.scale(snapshot);
         header = "Reflex " + mode + " | NV rev " + ReflexClient.revision() + " | " + frames.timeouts() + " T/O";
         double frameMs = snapshot.get(Metric.FRAME_INTERVAL).mean();
         status = (frames.lastPaced() ? "Driver" : "Minecraft") + " | " + (frameMs > 0 ? Math.round(1000 / frameMs) + " FPS" : "N/A")

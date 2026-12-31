@@ -80,4 +80,30 @@ class LatencyTest {
         assertTrue(json.contains("\"p50SavedPercent\": 66.6667"));
         assertFalse(json.contains("NaN"));
     }
+
+    @Test
+    void exportAcrossRingAndChunkBoundariesKeepsMissingReports(@TempDir Path folder) throws IOException {
+        long now = 15_000_000_000L;
+        collector.present(1, 1, now, 0, 0, -1, false, true);
+        var run = new LatencyBenchmark(0, 1, 1, 260, false, 1920, 1080, 3);
+        for (int i = 1; i <= 10_000; i++) {
+            now += i <= 100 ? 2_000_000 : 1_000_000;
+            collector.present(i + 1, 1, now, 0, 0, -1, false, true);
+            if (i % 100 != 0) collector.get(i + 1).us[Metric.INPUT_TO_GPU.ordinal()] = 1600;
+            assertFalse(run.capture(now, collector));
+        }
+        assertTrue(run.capture(318_000_000_000L, collector));
+        var result = run.export(folder);
+        assertEquals(1.6, result.offMs());
+        assertTrue(result.summary().contains("ON N/A, BOOST N/A"));
+        var rows = Files.readAllLines(folder.resolve("frames.csv"));
+        assertEquals(10_001, rows.size());
+        assertTrue(rows.getLast().startsWith("1,1,OFF,1,10001,0,0,,"));
+        String json = Files.readString(folder.resolve("summary.json"));
+        assertTrue(json.contains("\"inputCoveragePercent\": 99.0000"));
+        assertTrue(json.contains("\"onePercentLowFps\": 500.0000"));
+        assertTrue(json.contains("\"p50SavedMs\": null"));
+        assertFalse(json.contains("NaN"));
+        assertFalse(json.contains("Infinity"));
+    }
 }

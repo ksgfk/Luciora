@@ -92,7 +92,11 @@ public final class LatencyBenchmark {
 
     public record Result(Path directory, double offMs, double onMs, double boostMs) {
         public String summary() {
-            return String.format(Locale.ROOT, "Input to GPU P50 (ms): OFF %s, ON %s, BOOST %s", value(offMs), value(onMs), value(boostMs));
+            return String.format(Locale.ROOT, "Input to GPU P50 (ms): OFF %s, ON %s, BOOST %s", display(offMs), display(onMs), display(boostMs));
+        }
+
+        private static String display(double n) {
+            return Double.isFinite(n) ? value(n) : "N/A";
         }
     }
 

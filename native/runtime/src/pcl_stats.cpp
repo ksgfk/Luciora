@@ -66,6 +66,7 @@ void PclStats::sendPings(const std::stop_token& token) const noexcept {
     std::uniform_int_distribution<int> interval{100, 300};
     while (!token.stop_requested()) {
         std::this_thread::sleep_for(std::chrono::milliseconds{interval(rng)});
+        if (token.stop_requested()) return;
         if (!TraceLoggingProviderEnabled(kProvider, 0, 0)) continue;
         DWORD pid{};
         GetWindowThreadProcessId(GetForegroundWindow(), &pid);
