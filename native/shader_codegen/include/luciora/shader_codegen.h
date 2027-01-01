@@ -17,6 +17,7 @@ struct SpirvTarget {
     lc::spirv::SpirvTargetFeatureMask EnabledFeatures{};
     lc::spirv::SpirvTargetFeatureMask2 EnabledFeatures2{};
     bool AllowIndirectDispatch{true};
+    lc::spirv::SpirvRasterFeatureMask EnabledRasterFeatures{};
 };
 
 // Synchronous: keep the kernel's FunctionBuilder alive until the call returns.
@@ -26,5 +27,14 @@ struct SpirvTarget {
 
 [[nodiscard]] LUCIORA_SHADER_CODEGEN_API CompileResult CompileSpirv(
     luisa::compute::Function kernel, const luisa::compute::ShaderOption& options, const SpirvTarget& target = {});
+
+// Pass target snapshots by value or reference; compiler policy and validation run in the DLL.
+[[nodiscard]] LUCIORA_SHADER_CODEGEN_API RasterCompileResult CompileRasterDxil(
+    const luisa::compute::MeshFormat& mesh, luisa::compute::Function vertex, luisa::compute::Function pixel,
+    const luisa::compute::ShaderOption& options, const lc::dxil::DxilTarget& target = {});
+
+[[nodiscard]] LUCIORA_SHADER_CODEGEN_API RasterCompileResult CompileRasterSpirv(
+    const luisa::compute::MeshFormat& mesh, luisa::compute::Function vertex, luisa::compute::Function pixel,
+    const luisa::compute::ShaderOption& options, const SpirvTarget& target = {});
 
 }  // namespace luciora::shader_codegen

@@ -2,9 +2,9 @@
 
 namespace luciora::shader_codegen {
 
-luisa::string CompileResult::FormatDiagnostics() const {
+static luisa::string Format(const luisa::vector<Diagnostic>& diagnostics) {
     luisa::string text;
-    for (const auto& diagnostic : Diagnostics) {
+    for (const auto& diagnostic : diagnostics) {
         if (!text.empty()) text += '\n';
         text += diagnostic.Stage;
         text += ": ";
@@ -12,5 +12,8 @@ luisa::string CompileResult::FormatDiagnostics() const {
     }
     return text;
 }
+
+luisa::string CompileResult::FormatDiagnostics() const { return Format(Diagnostics); }
+luisa::string RasterCompileResult::FormatDiagnostics() const { return Format(Diagnostics); }
 
 }  // namespace luciora::shader_codegen

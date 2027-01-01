@@ -11,7 +11,7 @@ option(LUCIORA_BUILD_SHADER_CODEGEN "Build shader code generators" ON)
 option(LUCIORA_BUILD_RUNTIME "Build the client runtime" ON)
 include(CTest)
 
-if(LUCIORA_BUILD_SHADER_CODEGEN)
+if(LUCIORA_BUILD_SHADER_CODEGEN OR LUCIORA_BUILD_RUNTIME)
     find_package(LuisaCompute CONFIG REQUIRED COMPONENTS dsl dxil_codegen spirv_codegen)
     add_subdirectory(native/shader_codegen)
 endif()

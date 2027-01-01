@@ -28,7 +28,10 @@ if (graphicsBackend && graphicsBackend !in ['VULKAN', 'D3D12']) {
 }
 def nativeToolchain = windows ? localConfig('lucioraNativeToolchain', 'clang-cl').replace('-', '') : 'clangcl'
 def runtimeFile = file("build/luciora_native/windows-x64-${nativeToolchain}/${variant}/native/runtime/luciora-runtime.dll")
-def packagedRuntime = 'META-INF/luciora/natives/windows-x64/luciora-runtime.dll'
+def nativeDir = 'META-INF/luciora/natives/windows-x64'
+def nativeNames = ['luisa-core.dll', 'luisa-ext-dxil-builder.dll', 'luisa-ast.dll', 'luisa-xir.dll',
+                   'luisa-runtime.dll', 'luisa-dsl.dll', 'luciora-shader-codegen.dll', runtimeFile.name]
+def nativeFiles = nativeNames.collect { new File(runtimeFile.parentFile, it) }
 
 // The SDK and the Loom cache share build/ with disposable build outputs.
 tasks.named('clean', Delete) {
@@ -138,11 +141,22 @@ tasks.named('test', Test) {
     useJUnitPlatform()
     jvmArgs '--enable-native-access=ALL-UNNAMED'
     systemProperty 'luciora.runtime', runtimeFile.absolutePath
-    inputs.files(runtimeFile).optional()
+    if (windows) {
+        inputs.files(nativeFiles)
+        def prodJar = tasks.named('jar', Jar).flatMap { it.archiveFile }
+        inputs.file(prodJar)
+        jvmArgumentProviders.add({ ['-Dluciora.productionJar=' + prodJar.get().asFile.absolutePath] } as CommandLineArgumentProvider)
+    }
 }
 
 tasks.named('jar', Jar) {
-    from(runtimeFile) { into 'META-INF/luciora/natives/windows-x64' }
+    from(nativeFiles) { into nativeDir }
+    doFirst {
+        if (windows) {
+            def missing = nativeFiles.findAll { !it.isFile() }
+            if (missing) throw new GradleException("Build the ${variant} native runtime first. Missing: ${missing}")
+        }
+    }
 }
 
 def harnessResourceDir = layout.projectDirectory.dir('src/harness/resources')
@@ -207,13 +221,20 @@ def verifyProductionJar = tasks.register('verifyProductionJar') {
                 return
             }
             new java.util.zip.ZipFile(archive).withCloseable { zip ->
-                if (windows && archive == prodJar.get().asFile && zip.getEntry(packagedRuntime) == null) {
-                    violations.add("${archive.name}: missing ${packagedRuntime}. Build the ${variant} native runtime first.")
+                if (windows && archive == prodJar.get().asFile) {
+                    nativeNames.each { dll ->
+                        def entry = zip.getEntry("${nativeDir}/${dll}")
+                        if (!entry || entry.size <= 0) violations.add("${archive.name}: missing or empty ${dll}")
+                    }
                 }
                 def entries = zip.entries()
                 while (entries.hasMoreElements()) {
                     def entry = entries.nextElement()
                     def name = entry.name
+                    if (!entry.directory && name.startsWith('META-INF/luciora/natives/') &&
+                            (archive != prodJar.get().asFile || !nativeNames.any { name == "${nativeDir}/${it}" })) {
+                        violations.add("${archive.name}: unexpected native ${name}")
+                    }
                     if (forbiddenPrefixes.any { name.startsWith(it) } || name in forbiddenExact) {
                         violations.add("${archive.name}: forbidden entry ${name}")
                     }

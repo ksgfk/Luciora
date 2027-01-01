@@ -100,7 +100,12 @@ Windows 的 PCL 遥测提供 PCL Stats ETW 事件和主线程消息采样，供 
 - `src/harness/`：仅开发环境加载的独立 Fabric 模组 `luciora_harness`，包含 `ReflexSmokeTest` 和 `ReflexBenchmarkRunner`，通过 `ReflexController.PollHook` 挂载；不会被 `runClient` 加载，也不会打包进发布 JAR。
 - `src/test/java/dev/luciora/`：JUnit 自动化测试。
 
-开发运行和测试从本机的 `build/luciora_native` 加载动态库。发布包从 `META-INF/luciora/natives/windows-x64/` 按内容摘要提取至游戏目录 `.luciora/natives/v1/`。正式启动器建议添加 JVM 参数 `--enable-native-access=ALL-UNNAMED`。
+开发运行和测试由 `-Dluciora.runtime` 指向 `luciora-runtime.dll`，依赖库从它的同级目录加载。发布包从 `META-INF/luciora/natives/windows-x64/` 提取到游戏目录 `.luciora/natives/v1/windows-x64/<联合 SHA-256>/`。缓存键包含按加载顺序排列的文件名和各自的 SHA-256；启动时校验并修复缺失、损坏的文件。两种模式均用 Java FFM 按绝对路径依次加载以下文件，无需修改 `PATH` 或进程 DLL 搜索目录。正式启动器建议添加 JVM 参数 `--enable-native-access=ALL-UNNAMED`。
+
+```text
+luisa-core.dll → luisa-ext-dxil-builder.dll → luisa-ast.dll → luisa-xir.dll
+→ luisa-runtime.dll → luisa-dsl.dll → luciora-shader-codegen.dll → luciora-runtime.dll
+```
 
 ## SDK 安装与原生工程构建
 
@@ -118,9 +123,19 @@ python -B tools/native.py --config Release
 
 切换配置时，`install` 与 `tools/native.py` 使用相同的 `--config`、`--toolchain`、`--profiler` 和 `--no-lto` 选项。Release 默认启用 LTO。
 
-仅构建运行时可用 `python -B tools/dependencies.py install --only radray --config Release` 和 `python -B tools/native.py --only runtime --config Release`。执行 `ctest --test-dir build/luciora_native/windows-x64-clangcl/Release --output-on-failure` 检查 ABI、隐藏 Win32 窗口下的 Vulkan 和 D3D12 清屏呈现、窗口缩放、挂起恢复和 Reflex 支持或降级路径。
+`python -B tools/native.py --only shader_codegen --config Release` 仅需 LuisaCompute SDK。`--only runtime` 同时需要 LuisaCompute 和 RadRay SDK，会自动构建编译器并将全部运行依赖归集到 `native/runtime/`。完整构建后执行 `ctest --test-dir build/luciora_native/windows-x64-clangcl/Release --output-on-failure`，检查计算与光栅编译、双后端离屏绘制和像素回读、运行时 ABI、隐藏 Win32 窗口下的清屏呈现、缩放、挂起恢复和 Reflex 支持或降级路径。
 
-Gradle `jar` 收录构建目录中已有的对应变体。打包前准备好 `windows-x64-clangcl/Release/native/runtime/luciora-runtime.dll`，再运行 `gradlew --offline build`。`-PlucioraNativeVariant=Debug` 可切换开发变体。
+Gradle `jar` 收录对应变体 `native/runtime/` 中的上述 8 个 DLL。先完成原生构建，再运行 `gradlew --offline build`。`-PlucioraNativeVariant=Debug` 可切换开发变体。Windows 上的 `check` 检查正式包的 DLL 清单，并在独立 JVM 中验证生产加载与缓存修复。
+
+### 原生光栅着色器
+
+`luciora-runtime` 在 C++ 中构造 LuisaCompute DSL，调用纯 CPU 的 `luciora-shader-codegen` 同步生成 SPIR-V 或 DXIL。设备、资源、PSO 和 RDG 由 RadRay 管理。开启验证时，运行时初始化会编译一个全屏三角形并检查 PSO 创建。D3D12 验证模式下绕过 PipelineLibrary，避免首次查询未命中产生调试层警告 971；独立缓存测试在正常模式下检查首次与重复创建。
+
+- `ShaderAbiBinder::Compile` 接受普通 `MeshFormat`；仅依赖 `vertex_id` 等系统输入的顶点阶段可以传空网格，使用缓冲区自行读取顶点。视口高度保持正值，逻辑坐标 Y 向下，顶点阶段对裁剪空间 Y 乘一次 `ndcYFlip`（Vulkan `+1`，D3D12 `-1`）。当前 DXIL 光栅编译要求 Shader Model 6.2 或更高。
+- `RasterProgram` 可跨帧复用。每次绘制用 `GlobalArgPacker` 按顶点阶段、像素阶段的根参数顺序设置值、缓冲区范围和纹理起始 mip。建图时依次调用 `Upload`、`DeclareResources`，准备时调用 `Prepare`。参数校验失败可修正后重试；开始向 RDG 注册资源后，参数即锁定。
+- 录制时调用 `Draw` 或 `DrawIndexed`，传入 RadRay 绘制参数、对象 ID 和需要的顶点流。绑定器先绑定 PSO，再绑定顶点流，并将起始实例及顶点偏移同步写入绘制常量。索引绘制的 `VertexOffset` 支持负值，`FirstIndex` 只选择索引范围。示例见 [双后端离屏测试](native/runtime/tests/test_raster.cpp)。
+- 给 `Buffer<T>` 上传只读动态数据时使用 `CreateDynamicStructuredBuffer<T>`，由 RDG 合并元素步长与设备对齐要求。直接调用 `CreateDynamicBuffer` 时须指定 `Alignment = sizeof(T)`，并保证 `SetBuffer` 的偏移与长度均为完整元素的字节数。
+- 目前支持显式参数、采样纹理、缓冲区与纹理 UAV、16 槽采样器和 SPIR-V 常量 UBO。绑定器会拒绝隐式 LC 资源捕获、Bindless、打印、加速结构、间接派发缓冲、深度模板格式的 `Image<T>` 和同一纹理参数同时作 SRV/UAV 的情况。读写同一图像时应拆分为多个 RDG Pass。
 
 开发验证请使用独立游戏目录和测试存档副本，游戏会保存存档并变更窗口状态。`runSmoke` 和 `runBenchmark` 默认使用 `runs/harness`（可通过 `harnessRunDir` 覆盖）和存档 `saves/LucioraTest`（可通过 `-PlucioraWorld=<存档名>` 覆盖），结果写入该目录下的 `luciora-harness.txt`。两者互斥，且可附加 `-PlucioraValidation=true` 启用所选后端的驱动验证和 RHI 验证。Harness 使用 Minecraft 离线开发模式，首次启动时自动完成辅助功能引导。测试期间保持窗口前台，避免失焦暂停或增强档自动降级。
 

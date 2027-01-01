@@ -30,8 +30,7 @@ public final class RuntimeBridge implements LatencyDriver, AutoCloseable {
     private MemorySegment surface = MemorySegment.NULL;
 
     public RuntimeBridge(Path nativeCacheDir) throws IOException, NoSuchAlgorithmException {
-        // Keep RadRay and its loader globals mapped until process shutdown.
-        SymbolLookup lib = SymbolLookup.libraryLookup(NativeLibrary.resolve(nativeCacheDir), Arena.global());
+        SymbolLookup lib = NativeLibrary.load(nativeCacheDir);
         create = bind(lib, "runtime_create", ADDRESS, ADDRESS, ADDRESS);
         destroy = destructor(lib, "runtime_destroy");
         createSurface = bind(lib, "surface_create", ADDRESS, ADDRESS, ADDRESS);

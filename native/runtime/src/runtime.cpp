@@ -1,9 +1,11 @@
 #include <luciora/runtime.h>
+#include "shader_binder.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <cstdio>
 #include <memory>
 #include <string_view>
 #include <radray/gpu/capabilities.h>
@@ -127,6 +129,7 @@ struct luciora_runtime {
     radray::ScopedProfiler Profiler;
     radray::unique_ptr<radray::Environment> Environment;
     radray::unique_ptr<radray::DeviceContext> Device;
+    std::unique_ptr<luciora::ShaderAbiBinder> Shaders;
     ClearSurfacePipeline* Pipeline{};  // Owned by Scheduler.
     radray::unique_ptr<radray::FrameScheduler> Scheduler;
 #ifdef _WIN32
@@ -189,6 +192,15 @@ int32_t luciora_runtime_create(const luciora_runtime_desc* desc, luciora_runtime
         if (!ctx->Environment) return LUCIORA_RUNTIME_ERROR;
         ctx->Device = radray::DeviceContext::Create(*ctx->Environment, windowHandle(desc->CompatibleHwnd)).Release();
         if (!ctx->Device) return LUCIORA_RUNTIME_UNSUPPORTED;
+        ctx->Shaders = luciora::ShaderAbiBinder::Create(*ctx->Device, validation);
+        if (!ctx->Shaders) return LUCIORA_RUNTIME_ERROR;
+        if (validation) {
+            std::string diagnostic;
+            if (!ctx->Shaders->CompileFullscreen(diagnostic)) {
+                std::fprintf(stderr, "Luciora raster validation: %s\n", diagnostic.c_str());
+                return LUCIORA_RUNTIME_ERROR;
+            }
+        }
         auto pipeline = radray::make_unique<ClearSurfacePipeline>(*ctx->Device, kSlots);
         ctx->Pipeline = pipeline.get();
         ctx->Scheduler = radray::FrameScheduler::Create(*ctx->Device, std::move(pipeline), kSlots).Release();
@@ -267,9 +279,9 @@ int32_t luciora_surface_begin_frame(luciora_surface* surface, const luciora_paci
             surface->LowLatency = config.LowLatency;
             *out_frame_id = id;
             *out_paced = surface->Pacer.GetEffectiveLowLatencyMode() != radray::LowLatencyMode::Disabled &&
-                    (pacing->ReflexMode > LUCIORA_REFLEX_OFF || pacing->MinimumIntervalUs > 0)
-                ? 1u
-                : 0u;
+                                 (pacing->ReflexMode > LUCIORA_REFLEX_OFF || pacing->MinimumIntervalUs > 0)
+                             ? 1u
+                             : 0u;
             return LUCIORA_RUNTIME_OK;
         case Wait::Skipped:
             surface->FrameId = id;
