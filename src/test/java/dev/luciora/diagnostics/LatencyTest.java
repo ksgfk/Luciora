@@ -57,7 +57,7 @@ class LatencyTest {
 
     @Test
     void benchmarkAlternatesAndExcludesTransitions(@TempDir Path folder) throws IOException {
-        var run = new LatencyBenchmark(0, 1, 0, 260, false, 1920, 1080, 3);
+        var run = new LatencyBenchmark(0, 1, 0, 260, false, 1920, 1080);
         assertFalse(run.matches(1, 144, false, 1920, 1080));
         int[] order = {0, 1, 2, 2, 1, 0, 0, 1, 2};
         long id = 0;
@@ -71,20 +71,22 @@ class LatencyTest {
             assertFalse(run.capture(t, collector));
         }
         assertTrue(run.capture(318_000_000_000L, collector));
-        var result = run.export(folder);
+        var result = run.export(folder, "D3D12");
         assertEquals(3, result.offMs());
         assertEquals(2, result.onMs());
         assertEquals(1, result.boostMs());
         assertEquals(10, Files.readAllLines(folder.resolve("frames.csv")).size());
         String json = Files.readString(folder.resolve("summary.json"));
+        assertTrue(json.contains("\"backend\": \"D3D12\""));
         assertTrue(json.contains("\"p50SavedPercent\": 66.6667"));
         assertFalse(json.contains("NaN"));
+        assertFalse(json.contains("revision"));
     }
 
     @Test
     void benchmarkExcludesMenuAndResumeFramesAndFreezesProgress(@TempDir Path folder) throws IOException {
         long second = 1_000_000_000L;
-        var run = new LatencyBenchmark(0, 1, 0, 260, false, 1920, 1080, 3);
+        var run = new LatencyBenchmark(0, 1, 0, 260, false, 1920, 1080);
         collector.present(1, 1, 15 * second, 0, 0, -1, false, true);
         collector.present(2, 1, 16 * second, 0, 0, -1, false, true);
         run.pause(16 * second, collector);
@@ -102,7 +104,7 @@ class LatencyTest {
         collector.present(5, 1, 405 * second, 0, 0, -1, false, true);
         assertFalse(run.capture(705 * second, collector));
         assertTrue(run.capture(706 * second, collector));
-        run.export(folder);
+        run.export(folder, "VULKAN");
         var rows = Files.readAllLines(folder.resolve("frames.csv"));
         assertEquals(3, rows.size());
         assertTrue(rows.get(1).startsWith("1,1,OFF,1,1,"));
@@ -113,7 +115,7 @@ class LatencyTest {
     void exportAcrossRingAndChunkBoundariesKeepsMissingReports(@TempDir Path folder) throws IOException {
         long now = 15_000_000_000L;
         collector.present(1, 1, now, 0, 0, -1, false, true);
-        var run = new LatencyBenchmark(0, 1, 1, 260, false, 1920, 1080, 3);
+        var run = new LatencyBenchmark(0, 1, 1, 260, false, 1920, 1080);
         for (int i = 1; i <= 10_000; i++) {
             now += i <= 100 ? 2_000_000 : 1_000_000;
             collector.present(i + 1, 1, now, 0, 0, -1, false, true);
@@ -121,13 +123,14 @@ class LatencyTest {
             assertFalse(run.capture(now, collector));
         }
         assertTrue(run.capture(318_000_000_000L, collector));
-        var result = run.export(folder);
+        var result = run.export(folder, "VULKAN");
         assertEquals(1.6, result.offMs());
         assertTrue(result.summary().contains("ON N/A, BOOST N/A"));
         var rows = Files.readAllLines(folder.resolve("frames.csv"));
         assertEquals(10_001, rows.size());
         assertTrue(rows.getLast().startsWith("1,1,OFF,1,10001,0,0,,"));
         String json = Files.readString(folder.resolve("summary.json"));
+        assertTrue(json.contains("\"backend\": \"VULKAN\""));
         assertTrue(json.contains("\"inputCoveragePercent\": 99.0000"));
         assertTrue(json.contains("\"onePercentLowFps\": 500.0000"));
         assertTrue(json.contains("\"p50SavedMs\": null"));

@@ -1,5 +1,6 @@
 package dev.luciora.harness.reflex;
 
+import dev.luciora.client.LucioraClientMod;
 import dev.luciora.client.reflex.ReflexController;
 import dev.luciora.client.reflex.ReflexMode;
 import java.util.ArrayList;
@@ -7,7 +8,6 @@ import java.util.List;
 import java.util.Locale;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
-import net.minecraft.client.PreferredGraphicsApi;
 import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.OptionsList;
@@ -33,14 +33,13 @@ final class ReflexVideoSmoke {
         for (ContainerEventHandler row : list.children()) {
             for (var child : row.children()) if (child instanceof AbstractButton button) buttons.add(button);
         }
-        var backend = (CycleButton<?>) list.findOption(mc.options.preferredGraphicsBackend());
-        check(!backend.active && backend.getValue() == PreferredGraphicsApi.VULKAN, "Vulkan lock");
-        check(hasTooltip(backend, "options.luciora.reflex.backend.locked"), "Vulkan tooltip");
-        if (Util.getPlatform() == Util.OS.WINDOWS) {
-            var dxgi = (CycleButton<?>) list.findOption(mc.options.preferDXGIPresent());
-            check(!dxgi.active && Boolean.FALSE.equals(dxgi.getValue()), "DXGI lock");
-            check(hasTooltip(dxgi, "options.luciora.reflex.dxgi.locked"), "DXGI tooltip");
-        }
+        check(list.findOption(mc.options.preferredGraphicsBackend()) == null && list.findOption(mc.options.preferDXGIPresent()) == null,
+                "vanilla presentation options still present");
+        var graphics = LucioraClientMod.client().config().graphics();
+        var backend = (CycleButton<?>) button("backend");
+        check(backend.active != graphics.overridden() && backend.getValue() == graphics.selected(), "backend selection");
+        String tooltip = graphics.overridden() ? "backend.override" : "backend.tooltip";
+        check(hasTooltip(backend, "options.luciora.reflex." + tooltip, graphics.active().displayName()), "backend tooltip");
         boolean running = reflex.benchmarks().active();
         var mode = (CycleButton<?>) button("mode");
         check(mode.active == reflex.canChangeMode(), "mode availability");
@@ -105,11 +104,38 @@ final class ReflexVideoSmoke {
     void togglePcl(Minecraft mc, boolean restart) {
         if (Util.getPlatform() != Util.OS.WINDOWS) return;
         press("pcl");
+        checkRestart(mc, "pcl", restart);
+    }
+
+    void verifyBackend(Minecraft mc) {
+        var config = LucioraClientMod.client().config();
+        var graphics = config.graphics();
+        if (graphics.overridden()) return;
+        var active = graphics.active();
+        var preference = mc.options.preferredGraphicsBackend().get();
+        boolean dxgi = mc.options.preferDXGIPresent().get();
+        try {
+            press("backend");
+            checkRestart(mc, "backend", true);
+            check(graphics.selected() != active && graphics.active() == active && mc.windowSurface().isDXGI() == active.usesDxgi(),
+                    "backend changed before restart");
+            press("backend");
+            checkRestart(mc, "backend", false);
+            check(preference == mc.options.preferredGraphicsBackend().get() && dxgi == mc.options.preferDXGIPresent().get(), "vanilla preference changed");
+        } finally {
+            if (graphics.selected() != active) {
+                graphics.select(active);
+                config.save();
+            }
+        }
+    }
+
+    private void checkRestart(Minecraft mc, String key, boolean restart) {
         screen.tick();
         boolean banner = screen.children().stream().anyMatch(child -> child instanceof StringWidget text && text.isVisible()
                 && text.getMessage().getString().equals(Component.translatable("options.restartRequired").getString()));
-        check(mc.options.isRestartRequiredToApplyVideoSettings() == restart && banner == restart, "PCL restart banner");
-        check(hasTooltip(button("pcl"), "options.needsRestart") == restart, "PCL restart tooltip");
+        check(mc.options.isRestartRequiredToApplyVideoSettings() == restart && banner == restart, key + " restart banner");
+        check(hasTooltip(button(key), "options.needsRestart") == restart, key + " restart tooltip");
     }
 
     private static void check(boolean condition, String message) {

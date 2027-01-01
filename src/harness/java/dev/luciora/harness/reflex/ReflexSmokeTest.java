@@ -1,13 +1,18 @@
 package dev.luciora.harness.reflex;
 
-import dev.luciora.client.config.ReflexOverlayMode;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.device.GpuSurface;
+import dev.luciora.client.LucioraClientMod;
+import dev.luciora.client.config.LucioraConfig.ReflexOverlayMode;
 import dev.luciora.client.reflex.ReflexController;
 import dev.luciora.client.reflex.ReflexMode;
+import dev.luciora.client.renderpearl.LucioraGpuSurface;
 import dev.luciora.diagnostics.LatencySample.Metric;
 import dev.luciora.harness.LucioraHarness;
 import java.util.Objects;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.sdl.SDLVideo;
@@ -27,6 +32,8 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
     private int step;
     private boolean smokeFlash;
     private boolean captureFlash;
+    private boolean readbackDone;
+    private long surfaceGeneration;
     private boolean captured;
     private boolean restored;
     private boolean done;
@@ -56,6 +63,7 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
         if (done) return;
         if (captureFlash) {
             Screenshot.grab(mc, false);
+            RenderSystem.queueFencedTask(() -> readbackDone = true);
             captureFlash = false;
         }
         long now = System.nanoTime();
@@ -70,6 +78,11 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
         }
         if ((!menuTest && mc.level == null) || !mc.isGameLoadFinished() || mc.gui.overlay() != null) return;
         if (loaded == 0) {
+            if (mc.player == null || mc.gui.screen() instanceof LevelLoadingScreen) return;
+            if (!(mc.windowSurface() instanceof LucioraGpuSurface surface) || surface.surfaceHandle() == 0) {
+                throw new IllegalStateException("Native Win32 surface is missing");
+            }
+            if (reflex.frames() != null) surfaceGeneration = reflex.frames().generation();
             loaded = now;
             captureState(mc);
         }
@@ -78,6 +91,7 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
         switch (step++) {
             case 0 -> {
                 video = new ReflexVideoSmoke(mc, reflex);
+                video.verifyBackend(mc);
                 video.verifyVsyncHint(mc.options);
                 video.togglePcl(mc, true);
             }
@@ -117,8 +131,10 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
                 if (reflex.canChangeMode()) video.select("mode", ReflexMode.ON_BOOST);
                 mc.gui.setScreen(null);
                 mc.getFramerateLimitTracker().setFramerateLimit(144);
+                if (reflex.frames() == null || !reflex.frames().active()) afterBegin(mc);
             }
             case 5 -> {
+                if (!readbackDone) throw new IllegalStateException("Screenshot fence did not retire");
                 mc.debugEntries.setOverlayVisible(false);
                 mc.getWindow().setWindowed(1080, 640);
                 mc.getFramerateLimitTracker().setFramerateLimit(240);
@@ -129,14 +145,20 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
                 mc.getFramerateLimitTracker().setFramerateLimit(30);
             }
             case 7 -> {
+                var mode = mc.windowSurface().currentConfiguration().orElseThrow().presentMode();
+                if ((mode == GpuSurface.PresentMode.FIFO) == savedVsync) throw new IllegalStateException("VSync did not change");
                 mc.options.enableVsync().set(savedVsync);
                 mc.getFramerateLimitTracker().setFramerateLimit(savedLimit);
                 mc.options.fullscreen().set(!savedFullscreen);
             }
             case 8 -> mc.options.fullscreen().set(savedFullscreen);
             case 9 -> SDLVideo.SDL_MinimizeWindow(mc.getWindow().handle());
-            case 10 -> SDLVideo.SDL_RestoreWindow(mc.getWindow().handle());
+            case 10 -> {
+                if (!mc.getWindow().isIconified()) throw new IllegalStateException("Window did not minimize");
+                SDLVideo.SDL_RestoreWindow(mc.getWindow().handle());
+            }
             case 11 -> {
+                if (mc.getWindow().isIconified()) throw new IllegalStateException("Window did not restore");
                 reflex.config().setMode(ReflexMode.OFF);
                 mc.getLanguageManager().setSelected("zh_cn".equals(savedLanguage) ? "en_us" : "zh_cn");
                 mc.reloadResourcePacks();
@@ -161,6 +183,7 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
     public void afterBegin(Minecraft mc) {
         if (done || !smokeFlash) return;
         reflex.click();
+        if (!reflex.flashing()) throw new IllegalStateException("Click did not trigger flash");
         captureFlash = true;
         smokeFlash = false;
     }
@@ -200,7 +223,7 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
         reflex.config().setOverlay(savedOverlay);
         reflex.config().setFlash(savedFlash);
         reflex.config().setPcl(savedPcl);
-        reflex.config().save();
+        LucioraClientMod.client().config().save();
         if (mc == null) return;
         mc.getLanguageManager().setSelected(savedLanguage);
         mc.debugEntries.setOverlayVisible(savedDebug);
@@ -225,8 +248,20 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
 
     private void logStats(long now) {
         var frames = reflex.frames();
-        if (frames == null || frames.applied() == null) return;
+        if (frames == null || reflex.status() == ReflexController.Status.UNSUPPORTED) return;
+        if (!frames.active() || frames.applied() == null || frames.generation() != surfaceGeneration) {
+            throw new IllegalStateException("Unexpected Reflex surface transition: " + reflex.status());
+        }
         var snapshot = frames.samples().snapshot(now - 4_000_000_000L, frames.generation(), frames.applied().ordinal(), frames.interval());
+        ReflexMode expected = switch (step) {
+            case 2 -> ReflexMode.OFF;
+            case 4 -> ReflexMode.ON;
+            case 5 -> ReflexMode.ON_BOOST;
+            default -> null;
+        };
+        if (benchmarkStarted && expected != null && (frames.applied() != expected || frames.fallback() || snapshot.get(Metric.INPUT_TO_GPU).count() == 0)) {
+            throw new IllegalStateException("Missing " + expected + " telemetry, applied " + frames.applied() + ", status " + reflex.status());
+        }
         LOGGER.info("Smoke {} ({} us): {} frames, {} timeouts; input {}, frame {}, queue {}, GPU {}, interval {}", frames.applied(), frames.interval(),
                 snapshot.frames(), frames.timeouts(), snapshot.get(Metric.INPUT_TO_GPU), snapshot.get(Metric.FRAME_TO_GPU), snapshot.get(Metric.QUEUE),
                 snapshot.get(Metric.GPU), snapshot.get(Metric.FRAME_INTERVAL));

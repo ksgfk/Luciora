@@ -22,15 +22,13 @@ gradle.taskGraph.whenReady { graph ->
 }
 def windows = System.getProperty('os.name').startsWith('Windows')
 def variant = localConfig('lucioraNativeVariant', 'Release')
-def nativeToolchain = localConfig('lucioraNativeToolchain', windows ? 'clang-cl' : 'gcc').replace('-', '')
-def nativePath = { os, compiler, name ->
-    file("build/luciora_native/${os}-x64-${compiler}/${variant}/native/runtime/${name}")
+def graphicsBackend = localConfig('lucioraBackend')?.toUpperCase(Locale.ROOT)
+if (graphicsBackend && graphicsBackend !in ['VULKAN', 'D3D12']) {
+    throw new GradleException('lucioraBackend must be VULKAN or D3D12.')
 }
-def libraries = [
-    'windows-x64': nativePath('windows', windows ? nativeToolchain : 'clangcl', 'luciora-runtime.dll'),
-    'linux-x64': nativePath('linux', windows ? 'gcc' : nativeToolchain, 'libluciora-runtime.so')
-]
-def runtimeFile = libraries[windows ? 'windows-x64' : 'linux-x64']
+def nativeToolchain = windows ? localConfig('lucioraNativeToolchain', 'clang-cl').replace('-', '') : 'clangcl'
+def runtimeFile = file("build/luciora_native/windows-x64-${nativeToolchain}/${variant}/native/runtime/luciora-runtime.dll")
+def packagedRuntime = 'META-INF/luciora/natives/windows-x64/luciora-runtime.dll'
 
 // The SDK and the Loom cache share build/ with disposable build outputs.
 tasks.named('clean', Delete) {
@@ -57,6 +55,10 @@ sourceSets {
         runtimeClasspath += sourceSets.client.runtimeClasspath
     }
 }
+
+// Loom includes both split source sets on the class path even when Gradle skips NO-SOURCE tasks.
+def mainClasses = sourceSets.main.java.classesDirectory
+def clientResources = sourceSets.client.output.resourcesDir
 
 loom {
     mods {
@@ -86,13 +88,20 @@ loom {
             run.programArguments.addAll('--gameDir', dir.absolutePath)
             run.jvmArguments.add('--enable-native-access=ALL-UNNAMED')
             run.systemProperties.put('luciora.runtime', runtimeFile.absolutePath)
+            if (graphicsBackend) run.systemProperties.put('luciora.backend', graphicsBackend)
+            run.task { launch ->
+                launch.doFirst {
+                    java.nio.file.Files.createDirectories(mainClasses.get().asFile.toPath())
+                    java.nio.file.Files.createDirectories(clientResources.toPath())
+                }
+            }
             if (world) run.programArguments.addAll('--quickPlaySingleplayer', world)
             if (localConfig('lucioraValidation', 'false').toBoolean()) {
-                run.programArguments.add('--vulkanValidation')
                 run.systemProperties.put('luciora.validation', 'true')
             }
             if (mode) {
                 run.sourceSet.set('harness')
+                run.programArguments.add('--offlineDeveloperMode')
                 run.systemProperties.put('luciora.harness', mode)
                 def result = new File(dir, 'luciora-harness.txt')
                 def save = new File(dir, "saves/${world}/level.dat")
@@ -133,9 +142,7 @@ tasks.named('test', Test) {
 }
 
 tasks.named('jar', Jar) {
-    libraries.each { platform, binary ->
-        from(binary) { into "META-INF/luciora/natives/${platform}" }
-    }
+    from(runtimeFile) { into 'META-INF/luciora/natives/windows-x64' }
 }
 
 def harnessResourceDir = layout.projectDirectory.dir('src/harness/resources')
@@ -171,6 +178,9 @@ def verifyProductionJar = tasks.register('verifyProductionJar') {
     doLast {
         def forbiddenPrefixes = [
             'dev/luciora/harness/',
+            'dev/luciora/client/mixin/Vulkan',
+            'dev/luciora/client/reflex/VulkanReflex',
+            'META-INF/luciora/natives/linux-x64/',
             'org/junit/',
             'org/opentest4j/',
             'org/mockito/',
@@ -197,6 +207,9 @@ def verifyProductionJar = tasks.register('verifyProductionJar') {
                 return
             }
             new java.util.zip.ZipFile(archive).withCloseable { zip ->
+                if (windows && archive == prodJar.get().asFile && zip.getEntry(packagedRuntime) == null) {
+                    violations.add("${archive.name}: missing ${packagedRuntime}. Build the ${variant} native runtime first.")
+                }
                 def entries = zip.entries()
                 while (entries.hasMoreElements()) {
                     def entry = entries.nextElement()

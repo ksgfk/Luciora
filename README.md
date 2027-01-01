@@ -1,33 +1,67 @@
 # Luciora
 
-Luciora 是 Minecraft 26.4.1 的 Fabric 客户端渲染实验模组。客户端固定使用 Vulkan 和原生 Vulkan 交换链，关闭 DXGI 呈现。Mojang 管理渲染与呈现，`luciora-runtime` 借用同一设备，使用独立 VMA 和 `VK_NV_low_latency2`。需要能运行原版 Vulkan 后端的显卡及驱动。
+Luciora 是 Minecraft 26.4.1 的 Fabric 客户端渲染实验模组。当前支持 **Windows x64、SDL Win32 窗口、Vulkan 和 D3D12**。`luciora-runtime` 基于 RadRay 自持图形设备和交换链，在 Minecraft 主线程同步执行 RDG 清屏与呈现。两个后端共用一个 DLL。`FrameScheduler` 使用两个帧槽，`SurfacePresenter` 管理三缓冲交换链，`SurfacePacer` 统一管理帧头呈现节流、Reflex 低延迟睡眠与延迟标记。
+
+**当前只显示清屏色。** 加载期间为深青蓝，主菜单为深靛蓝，进入世界后随游戏时间在森林绿和天青色之间渐变。世界逻辑、输入、界面更新和资源重载继续运行，世界几何、GUI 和 HUD 暂不绘制。建议用下方的 `runSmoke` 或 `runBenchmark` 在测试存档副本中验证。
+
+RenderPearl 转发壳只保留资源元数据，不分配显存。映射时才申请 CPU 缓冲；字体上传等可写映射需要 LWJGL 可寻址的直接缓冲。原版截图可执行围栏回调，读到的像素为零，生成的黑色截图不能用于验证原生清屏色。
+
+## 客户端配置
+
+Luciora 只读写游戏目录下的 `config/luciora.json`。首次启动会生成以下默认配置。旧版分散的配置文件不会自动导入。
+
+```json
+{
+  "version": 1,
+  "graphics": {
+    "backend": "VULKAN"
+  },
+  "reflex": {
+    "mode": "ON",
+    "overlay": "OFF",
+    "flash": false,
+    "pcl": false
+  }
+}
+```
+
+启动前可将 `graphics.backend` 改为 `D3D12`。从视频设置更改图形后端或 `reflex.pcl` 需要重启，其他 Reflex 选项可在运行时生效。手动编辑文件后重启游戏以重新加载。
+
+| `graphics.backend` | 窗口与呈现 | NVIDIA Reflex |
+| --- | --- | --- |
+| `VULKAN` | SDL Vulkan 窗口、原生 Vulkan 交换链 | `VK_NV_low_latency2` |
+| `D3D12` | 普通 SDL Win32 窗口、DXGI 交换链 | NVAPI Reflex |
+
+开发启动可传 `-PlucioraBackend=D3D12`，正式启动器可传 JVM 参数 `-Dluciora.backend=D3D12`。启动参数优先于配置文件，覆盖期间锁定后端控件，保留已保存的偏好。移除参数后恢复配置文件选择。后端变更需重启游戏。显式选择的设备初始化失败时会报告该后端的错误；可用 `VULKAN` 启动参数恢复默认后端。
+
+视频设置中的 Luciora 图形 API 控件取代原版后端和 DXGI 偏好控件，保留原版 `options.txt` 中的值。清屏阶段界面不可见，建议使用配置文件或启动参数。
 
 ## Reflex 与延迟监测
 
-打开 **设置 → 视频设置**。在“显示”中选择 **NVIDIA Reflex 低延迟**，在下方“低延迟与遥测”中配置监测工具。Luciora 将图形 API 锁定为 Vulkan，关闭 DXGI 呈现，保留原版偏好。Reflex 设置单独保存到 `config/luciora-reflex.json`。旧配置的 `"chart": true` 和 `"chart": false` 分别对应 `"overlay": "CHART"` 和 `"overlay": "OFF"`，下次保存时自动迁移。
+`luciora.json` 中的 `reflex.mode` 支持 `OFF`、`ON` 和 `ON_BOOST`，`reflex.overlay` 支持 `OFF`、`STATS` 和 `CHART`。视频设置控件保留供 Harness 验证。
 
 | 选项 | 功能 |
 | --- | --- |
-| NVIDIA Reflex 低延迟 | 关闭（默认）、开启、开启 + 增强。切换后按帧生效。增强档在 CPU 受限时保持 GPU 高频，可能增加功耗 |
-| 延迟监测面板 | 关闭（仅 F3 显示）、数值统计、统计与曲线。右下角显示实际模式、调度来源、FPS、超时计数、有效样本数和各阶段 P50/P95 |
-| 延迟闪光指示器 | 屏幕左侧的光学测试方块在按下鼠标左键时从深灰变白约 80 ms，关闭 Reflex 时也可使用 |
-| FrameView / PCL 遥测 | 仅 Windows。更改后需重启游戏，改回启动时的值即可撤销重启提示 |
-| 延迟对比基准测试 | 在世界内且 Reflex 交换链已激活时可启动，自动返回游戏。再次打开视频设置可以查看进度或取消 |
+| NVIDIA Reflex 低延迟 | 关闭、开启（默认）、开启 + 增强。在兼容交换链上按帧切换，无需重建。增强档在 CPU 受限时保持 GPU 高频，可能增加功耗 |
+| 延迟监测面板 | 保留关闭、数值统计、统计与曲线三档配置。清屏阶段通过 Harness 日志或基准报告查看数据 |
+| 延迟闪光指示器 | 鼠标左键触发约 80 ms 全屏白色清屏，关闭 Reflex 时也可使用 |
+| FrameView / PCL 遥测 | 仅 Windows（不依赖硬件 Reflex 支持）。更改后需重启游戏，改回启动时的值即可撤销重启提示 |
+| 延迟对比基准测试 | 在世界内且 Reflex 交换链已激活时可启动。`runBenchmark` 自动运行并导出报告 |
 
-支持 `VK_NV_low_latency2` 第 2 版及以上的设备在 Reflex 关闭时仍可采样。原生库缺失或设备不支持时，低延迟选项置灰并显示关闭，悬停可查看原因。当前交换链不兼容时，游戏使用原版限帧；已选档位会在兼容交换链就绪后自动应用。
+启动需要匹配的原生库。RadRay 检测所选后端的低延迟支持，`OFF` 在兼容交换链上仍调用每帧 Sleep 并保留遥测（由 Minecraft 原版限帧器限帧）。设备不支持（仍分配逻辑帧号以支持 PCL 遥测）、驱动未接管限帧、驱动跳过等待、等待超时或交换链降级时使用 Minecraft 限帧器。降级会中止基准测试，仍可切换档位，兼容交换链就绪后恢复采样。D3D12 的 NVAPI Sleep 是同步调用，非零等待超时不能中断已进入驱动的调用。
 
-“输入至 GPU 完成”计算同一渲染帧的 `GpuRenderEndTimeUs - InputSampleTimeUs`。它从 SDL 采样前开始，止于 GPU 完成，未包含采样前的等待、显示器扫描及像素响应。各阶段可以重叠。面板每秒更新 4 次，统计最近 5 秒内同一交换链代次、模式、驱动间隔的样本，最多保留最近 4096 个帧号。报告会延迟返回，空白或 `—` 表示缺少有效时间戳。曲线中绿色为输入至 GPU 完成，黄色为系统队列，蓝色为 GPU，紫色为驱动等待。纵轴按近期 P95 在 5、10、20、40 ms 间自动切换，超出部分截顶。
+“输入至 GPU 完成”计算同一渲染帧的 `GpuRenderEndTimeUs - InputSampleTimeUs`。它从 SDL 采样前开始，止于 GPU 完成，未包含采样前的等待、显示器扫描及像素响应。各阶段可以重叠。每成功呈现 8 帧回收一次驱动时间戳，按原生帧号和表面代次关联，最多保留最近 4096 个帧号。
 
-测试时保持场景和视角稳定，建议关闭 F3、曲线和验证层。预热 10 秒，依次运行 `OFF/ON/ON_BOOST`、反序、正序；每段跳过 4 秒再测 30 秒，末尾预留 2 秒收集报告，约 318 秒。测试期间保持活动帧率，结束时恢复配置模式。暂停菜单、设置和视频设置会暂停计时，返回游戏后再等待 4 秒恢复采样。离开世界、打开其他界面、改变帧率上限或垂直同步、最小化窗口或重建交换链会中止测试。结果写入游戏目录 `benchmarks/reflex-<时间戳>/`：
+基准测试建议关闭验证层。预热 10 秒，依次运行 `OFF/ON/ON_BOOST`、反序、正序；每段跳过 4 秒再测 30 秒，末尾预留 2 秒收集报告，约 318 秒。测试期间保持活动帧率，结束时恢复配置模式。离开世界、改变尺寸、帧率上限或垂直同步、最小化窗口或失去低延迟支持会中止测试。结果写入游戏目录 `benchmarks/reflex-<时间戳>/`：
 
 - `frames.csv` 保存逐帧数据（微秒）、实际调度结果和组别，可分轮复核。无报告的帧仍保留，缺失字段不参与分位数计算。
-- `summary.json` 按模式统计有效覆盖率、FPS、最慢 1% 帧的平均帧间隔对应的 FPS、均值和 P50/P95/P99（毫秒）。`SavedMs` 等于 Off 减当前模式，正值表示延迟下降。限帧时 On 使用驱动限帧，Off 使用原版限帧，建议先关闭 VSync 并将帧率设为不限。
+- `summary.json` 的 `backend` 记录本次运行的图形后端，按模式统计有效覆盖率、FPS、最慢 1% 帧的平均帧间隔对应的 FPS、均值和 P50/P95/P99（毫秒）。`SavedMs` 等于 Off 减当前模式，正值表示延迟下降。限帧时 On 使用驱动限帧，Off 使用原版限帧，建议先关闭 VSync 并将帧率设为不限。
 
-Windows 的 PCL 遥测提供 PCL Stats ETW 事件和渲染线程消息采样，供 FrameView 等外部工具使用。测量点击到屏幕发光还需 Reflex Analyzer 或 LDAT 等硬件，将感光区对准左侧方块。Linux 使用驱动时间戳。
+Windows 的 PCL 遥测提供 PCL Stats ETW 事件和主线程消息采样，供 FrameView 等外部工具使用。测量点击到屏幕发光还需 Reflex Analyzer 或 LDAT 等硬件。
 
-### RTX 4080 实测
+### 历史数据：原版渲染路径下的 RTX 4080 实测
 
-Windows 11、i7-13700K、驱动 621.47、扩展 Revision 3，Newisle 1.3.1 压力测试存档副本，窗口模式，渲染距离 16，关闭 VSync 和限帧。每种分辨率独立运行三轮，每个模式累计采样 90 秒。表中延迟是输入采样到 GPU 完成的时间，FPS 由相邻 Present 返回的间隔计算。
+以下数据采自接管前，包含世界渲染负载。Windows 11、i7-13700K、驱动 621.47，Newisle 1.3.1 压力测试存档副本，窗口模式，渲染距离 16，关闭 VSync 和限帧。每种分辨率独立运行三轮，每个模式累计采样 90 秒。表中延迟是输入采样到 GPU 完成的时间，FPS 由相邻 Present 返回的间隔计算。
 
 | 渲染尺寸 | 模式 | P50 / P95 / P99（ms） | 平均 FPS | 1% Low FPS |
 | --- | --- | --- | ---: | ---: |
@@ -45,7 +79,7 @@ Windows 11、i7-13700K、驱动 621.47、扩展 Revision 3，Newisle 1.3.1 压�
 
 ## 构建与启动
 
-需要 JDK 25 和 Gradle/Loom 本地缓存；运行依赖脚本另需 Python 3 与 Git（离线构建 SDK 另需 CMake 3.26+、Ninja 和 C/C++ 工具链）。
+需要 JDK 25 和 Gradle/Loom 本地缓存；运行依赖脚本另需 Python 3 与 Git（离线构建 SDK 另需 CMake 3.26+、Ninja 和 C/C++ 工具链）。先按下一节构建原生运行时。双后端验证需要 Vulkan SDK 的验证层和 Windows 可选功能“图形工具”中的 D3D12 调试层。
 
 按需复制 [local.properties.example](local.properties.example) 到 Git 忽略的 `local.properties`，可配置 `proxy`、`gameRunDir`、`harnessRunDir`、`luisaSourceDir`、`radraySourceDir`、`lucioraNativeToolchain` 与 `parallel`。
 
@@ -53,8 +87,9 @@ Windows 11、i7-13700K、驱动 621.47、扩展 Revision 3，Newisle 1.3.1 压�
 .\gradlew.bat --offline check
 .\gradlew.bat --offline build
 .\gradlew.bat --offline runClient
-.\gradlew.bat --offline runSmoke
-.\gradlew.bat --offline runBenchmark
+.\gradlew.bat --offline runSmoke -PlucioraValidation=true -PlucioraBackend=VULKAN
+.\gradlew.bat --offline runSmoke -PlucioraValidation=true -PlucioraBackend=D3D12
+.\gradlew.bat --offline runBenchmark -PlucioraBackend=D3D12
 ```
 
 `check` 会执行 `test`、`checkstyleClient`、`checkstyleHarness`、`checkstyleTest` 和 `verifyProductionJar`（校验正式 JAR 与源码 JAR 不包含 `dev/luciora/harness/**`、`luciora.harness.mixins.json`、JUnit 或测试资源）。
@@ -65,7 +100,7 @@ Windows 11、i7-13700K、驱动 621.47、扩展 Revision 3，Newisle 1.3.1 压�
 - `src/harness/`：仅开发环境加载的独立 Fabric 模组 `luciora_harness`，包含 `ReflexSmokeTest` 和 `ReflexBenchmarkRunner`，通过 `ReflexController.PollHook` 挂载；不会被 `runClient` 加载，也不会打包进发布 JAR。
 - `src/test/java/dev/luciora/`：JUnit 自动化测试。
 
-Linux 使用 `./gradlew`。开发运行和测试从本机的 `build/luciora_native` 加载动态库。发布包从 `META-INF/luciora/natives/<平台>/` 按内容摘要提取至游戏目录 `.luciora/natives/v1/`。正式启动器建议添加 JVM 参数 `--enable-native-access=ALL-UNNAMED`。
+开发运行和测试从本机的 `build/luciora_native` 加载动态库。发布包从 `META-INF/luciora/natives/windows-x64/` 按内容摘要提取至游戏目录 `.luciora/natives/v1/`。正式启动器建议添加 JVM 参数 `--enable-native-access=ALL-UNNAMED`。
 
 ## SDK 安装与原生工程构建
 
@@ -83,13 +118,13 @@ python -B tools/native.py --config Release
 
 切换配置时，`install` 与 `tools/native.py` 使用相同的 `--config`、`--toolchain`、`--profiler` 和 `--no-lto` 选项。Release 默认启用 LTO。
 
-仅构建运行时可用 `python -B tools/dependencies.py install --only radray --config Release` 和 `python -B tools/native.py --only runtime --config Release`。安装了 Vulkan SDK 时，CTest 还会测试真实设备借用、失败回滚与无 Reflex 降级。使用 `ctest --test-dir build/luciora_native/windows-x64-clangcl/Release --output-on-failure`，Linux 按本机 triplet 调整路径。
+仅构建运行时可用 `python -B tools/dependencies.py install --only radray --config Release` 和 `python -B tools/native.py --only runtime --config Release`。执行 `ctest --test-dir build/luciora_native/windows-x64-clangcl/Release --output-on-failure` 检查 ABI、隐藏 Win32 窗口下的 Vulkan 和 D3D12 清屏呈现、窗口缩放、挂起恢复和 Reflex 支持或降级路径。
 
-Gradle `jar` 收录构建目录中已有的对应变体。制作双平台包前准备好 `windows-x64-clangcl/Release/native/runtime/luciora-runtime.dll` 和 `linux-x64-gcc/Release/native/runtime/libluciora-runtime.so`，再运行 `gradlew --offline build`。`-PlucioraNativeVariant=Debug` 可切换开发变体。
+Gradle `jar` 收录构建目录中已有的对应变体。打包前准备好 `windows-x64-clangcl/Release/native/runtime/luciora-runtime.dll`，再运行 `gradlew --offline build`。`-PlucioraNativeVariant=Debug` 可切换开发变体。
 
-开发验证请使用独立游戏目录和测试存档副本，游戏会保存存档并变更窗口状态。`runSmoke` 和 `runBenchmark` 默认使用 `runs/harness`（可通过 `harnessRunDir` 覆盖）和存档 `saves/LucioraTest`（可通过 `-PlucioraWorld=<存档名>` 覆盖），结果写入该目录下的 `luciora-harness.txt`。两者互斥，且可附加 `-PlucioraValidation=true` 启用 Vulkan Validation。
+开发验证请使用独立游戏目录和测试存档副本，游戏会保存存档并变更窗口状态。`runSmoke` 和 `runBenchmark` 默认使用 `runs/harness`（可通过 `harnessRunDir` 覆盖）和存档 `saves/LucioraTest`（可通过 `-PlucioraWorld=<存档名>` 覆盖），结果写入该目录下的 `luciora-harness.txt`。两者互斥，且可附加 `-PlucioraValidation=true` 启用所选后端的驱动验证和 RHI 验证。Harness 使用 Minecraft 离线开发模式，首次启动时自动完成辅助功能引导。测试期间保持窗口前台，避免失焦暂停或增强档自动降级。
 
-- `runSmoke` 操作视频设置控件，检查原版选项锁定、VSync 提示、Windows 重启横幅、基准测试启停和主菜单可用性。测试会切换限帧、窗口、VSync 和语言，抓取设置、面板与闪光方块截图，并在退出时恢复配置。
+- `runSmoke` 检查 SDL 窗口、设备信息和 DXGI 状态，操作视频设置控件，检查 VSync 提示、重启横幅、基准测试启停和主菜单可用性。不传后端覆盖参数时还会切换并恢复保存的图形后端偏好。测试会切换限帧、窗口、VSync 和语言，验证三档遥测、闪光触发和截图围栏，并在退出时恢复配置。
 - `runBenchmark` 等待世界加载，运行约 318 秒的三轮对比测试，导出 CSV 和 JSON 后退出。自动测试期间打开菜单会中止测试。
 
 仍兼容旧启动参数：`-PlucioraSmoke=true` 与 `-PlucioraBenchmark=true` 配合 `runClient` 会切换至对应 Harness 模式并默认使用 `harnessRunDir`（显式传入 `-PgameRunDir=...` 时保留原目录）。两种自动模式仅用于 Loom 开发启动。

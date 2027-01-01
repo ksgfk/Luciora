@@ -1,6 +1,6 @@
 package dev.luciora.client.debug;
 
-import dev.luciora.client.config.ReflexOverlayMode;
+import dev.luciora.client.config.LucioraConfig.ReflexOverlayMode;
 import dev.luciora.client.gui.ReflexText;
 import dev.luciora.client.reflex.ReflexController;
 import dev.luciora.client.reflex.ReflexFrameController;
@@ -55,7 +55,7 @@ public final class ReflexDebugEntry {
         }
         int x = g.guiWidth() - WIDTH - 5;
         int y = g.guiHeight() - 6;
-        if (config.overlay() == ReflexOverlayMode.CHART && frames != null && frames.active()) {
+        if (config.overlay() == ReflexOverlayMode.CHART && frames != null && frames.active() && frames.applied() != null) {
             LatencyChart.draw(g, mc.font, frames.samples(), x, y, WIDTH, chartMaxMs);
             y -= 49;
         }
@@ -88,7 +88,7 @@ public final class ReflexDebugEntry {
         ReflexMode mode = frames.applied();
         var snapshot = frames.samples().snapshot(now - 5_000_000_000L, frames.generation(), mode.ordinal(), frames.interval());
         chartMaxMs = LatencyChart.scale(snapshot);
-        header = hud("header", ReflexText.mode(mode), reflex.revision(), frames.timeouts());
+        header = hud("header", ReflexText.mode(mode), frames.timeouts());
         double frameMs = snapshot.get(Metric.FRAME_INTERVAL).mean();
         var pacing = hud("pacing", frames.lastPaced() ? hud("metric.driver") : Component.literal("Minecraft"),
                 frameMs > 0 ? Math.round(1000 / frameMs) : "—");

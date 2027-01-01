@@ -15,6 +15,8 @@ parallel=8
 # lucioraNativeToolchain=msvc
 # Gradle selects the same variant directory produced by tools/native.py.
 # lucioraNativeVariant=Release
+# Optional launch override: VULKAN or D3D12. Leave unset to use config/luciora.json.
+# lucioraBackend=D3D12
 # lucioraValidation=true
 
 # Default game directory for interactive loom runClient* tasks.

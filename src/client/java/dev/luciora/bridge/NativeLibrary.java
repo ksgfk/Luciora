@@ -15,14 +15,13 @@ final class NativeLibrary {
     private NativeLibrary() {}
 
     static Path resolve(Path cacheRoot) throws IOException, NoSuchAlgorithmException {
-        if (!Set.of("amd64", "x86_64").contains(System.getProperty("os.arch"))) {
-            throw new IOException("Luciora requires x64");
+        if (!System.getProperty("os.name").startsWith("Windows") || !Set.of("amd64", "x86_64").contains(System.getProperty("os.arch"))) {
+            throw new IOException("Luciora requires Windows x64");
         }
         String override = System.getProperty("luciora.runtime");
         if (override != null) return Path.of(override).toRealPath();
         Objects.requireNonNull(cacheRoot, "cacheRoot");
-        String os = System.getProperty("os.name");
-        String platform = os.startsWith("Windows") ? "windows-x64" : "linux-x64";
+        String platform = "windows-x64";
         String name = System.mapLibraryName("luciora-runtime");
         String resource = "/META-INF/luciora/natives/" + platform + "/" + name;
         try (InputStream stream = NativeLibrary.class.getResourceAsStream(resource)) {

@@ -14,8 +14,17 @@ public interface LatencyDriver {
         SIMULATION_START, SIMULATION_END, RENDER_START, RENDER_END, PRESENT_START, PRESENT_END, INPUT_SAMPLE, TRIGGER_FLASH
     }
 
-    int mode(long chain, boolean enabled, boolean boost, int intervalUs);
-    int sleep(long chain, long timeoutNs);
-    int mark(long chain, long frame, Marker marker);
-    int collect(long chain, long generation, LatencyCollector collector);
+    record Pacing(int reflexMode, int minimumIntervalUs, boolean vsync, long waitTimeoutMs) {
+        public static final long DEFAULT_TIMEOUT_MS = 100L;
+
+        public static Pacing unpaced(boolean vsync) {
+            return new Pacing(0, 0, vsync, DEFAULT_TIMEOUT_MS);
+        }
+    }
+
+    record BeginResult(int status, long frameId, boolean paced) {}
+
+    BeginResult beginFrame(long surface, Pacing pacing);
+    int mark(long surface, long frameId, Marker marker);
+    int collect(long surface, long generation, LatencyCollector collector);
 }

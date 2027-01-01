@@ -1,5 +1,6 @@
 package dev.luciora.client.benchmark;
 
+import dev.luciora.bridge.GraphicsBackend;
 import dev.luciora.client.reflex.ReflexFrameController;
 import dev.luciora.client.reflex.ReflexMode;
 import dev.luciora.diagnostics.LatencyBenchmark;
@@ -19,10 +20,15 @@ import org.slf4j.LoggerFactory;
 public final class ReflexBenchmarkController {
     private static final Logger LOGGER = LoggerFactory.getLogger("Luciora");
     private static final ReflexMode[] MODES = ReflexMode.values();
+    private final GraphicsBackend backend;
     private LatencyBenchmark benchmark;
     private LatencyBenchmark.Result lastResult;
     private CompletableFuture<LatencyBenchmark.Result> export;
     private String lastError;
+
+    public ReflexBenchmarkController(GraphicsBackend backend) {
+        this.backend = backend;
+    }
 
     public LatencyBenchmark.Result result() { return lastResult; }
     public LatencyBenchmark benchmark() { return benchmark; }
@@ -34,18 +40,18 @@ public final class ReflexBenchmarkController {
         return MODES[benchmark.mode(now)];
     }
 
-    public void start(ReflexFrameController frames, int limit, boolean vsync, int width, int height, int revision) {
-        if (busy() || !frames.active()) throw new IllegalStateException("Reflex benchmark is not available");
+    public void start(ReflexFrameController frames, int limit, boolean vsync, int width, int height) {
+        if (busy() || !frames.active() || frames.fallback()) throw new IllegalStateException("Reflex benchmark is not available");
         benchmark = new LatencyBenchmark(System.nanoTime(), frames.generation(), frames.samples().newest(),
-                limit, vsync, width, height, revision);
+                limit, vsync, width, height);
         lastResult = null;
         lastError = null;
-        LOGGER.info("Reflex benchmark started at {}x{}, FPS setting {}, VSync {}", width, height, limit, vsync);
+        LOGGER.info("Reflex benchmark started on {} at {}x{}, FPS setting {}, VSync {}", backend.displayName(), width, height, limit, vsync);
     }
 
     public void cancel(String reason) {
         if (benchmark == null) return;
-        LOGGER.warn("Reflex benchmark cancelled: {}", reason);
+        LOGGER.info("Reflex benchmark cancelled: {}", reason);
         benchmark = null;
         lastError = reason;
     }
@@ -93,7 +99,7 @@ public final class ReflexBenchmarkController {
                     Path dir = mc.gameDirectory.toPath().resolve("benchmarks/reflex-" + System.currentTimeMillis());
                     export = CompletableFuture.supplyAsync(() -> {
                         try {
-                            return run.export(dir);
+                            return run.export(dir, backend.name());
                         } catch (IOException failure) {
                             throw new CompletionException(failure);
                         }

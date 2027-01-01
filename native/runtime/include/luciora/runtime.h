@@ -17,6 +17,7 @@ extern "C" {
 #endif
 
 typedef struct luciora_runtime luciora_runtime;
+typedef struct luciora_surface luciora_surface;
 
 enum luciora_runtime_status {
     LUCIORA_RUNTIME_OK = 0,
@@ -38,41 +39,59 @@ enum luciora_latency_marker {
     LUCIORA_TRIGGER_FLASH = 7
 };
 
-enum luciora_vulkan_borrow_flag {
-    LUCIORA_VULKAN_BORROW_NONE = 0,
-    LUCIORA_VULKAN_BORROW_VULKAN_VALIDATION = 1u << 0,
-    LUCIORA_VULKAN_BORROW_RHI_VALIDATION = 1u << 1,
-    LUCIORA_VULKAN_BORROW_PCL_STATS = 1u << 2
+enum luciora_runtime_flag {
+    LUCIORA_RUNTIME_NONE = 0,
+    LUCIORA_RUNTIME_VALIDATION = 1u << 0,
+    LUCIORA_RUNTIME_PCL_STATS = 1u << 1
 };
 
-typedef struct luciora_vulkan_queue_desc {
-    void* Queue;
-    uint32_t Type;  // Direct=0, Compute=1, Copy=2
-    uint32_t FamilyIndex, QueueIndex, Reserved;
-} luciora_vulkan_queue_desc;
+enum luciora_backend {
+    LUCIORA_BACKEND_VULKAN = 0,
+    LUCIORA_BACKEND_D3D12 = 1
+};
 
-typedef struct luciora_vulkan_features {
-    uint32_t TimelineSemaphore, PresentId, PresentId2;
-    uint32_t MultiDrawIndirect, DrawIndirectFirstInstance, SamplerAnisotropy, FillModeNonSolid;
-    uint32_t ShaderDrawParameters, HostQueryReset, Synchronization2, VertexAttributeInstanceRateDivisor, MultiDraw;
-} luciora_vulkan_features;
+enum luciora_reflex_mode {
+    LUCIORA_REFLEX_DISABLED = 0,
+    LUCIORA_REFLEX_OFF = 1,
+    LUCIORA_REFLEX_ON = 2,
+    LUCIORA_REFLEX_ON_BOOST = 3
+};
 
-// x64 ABI v1. Arrays and UTF-8 strings are read only during create. The host
-// owns all Vulkan handles; serialize all calls on the render thread. Disable
-// and drain the old swapchain before destroying it. Destroy runtime before device.
-typedef struct luciora_vulkan_borrow_desc {
-    uint32_t StructSize, AbiVersion;
-    void* Instance;
-    void* GetInstanceProcAddr;
-    void* PhysicalDevice;
-    void* Device;
-    const luciora_vulkan_queue_desc* Queues;
-    const char* const* InstanceExtensions;
-    const char* const* DeviceExtensions;
-    uint32_t QueueCount, InstanceExtensionCount, DeviceExtensionCount;
-    uint32_t Flags;  // bitmask of luciora_vulkan_borrow_flag
-    luciora_vulkan_features Features;
-} luciora_vulkan_borrow_desc;
+enum luciora_frame_flag {
+    LUCIORA_FRAME_FORCE_RECREATE = 1u << 0
+};
+
+// Windows x64, one runtime and one window on the main thread. Destroy the
+// surface before both its HWND and the runtime. The backend is fixed at creation.
+typedef struct luciora_runtime_desc {
+    void* CompatibleHwnd;     // Optional Vulkan presentation probe, only used during device selection.
+    uint32_t Flags, Backend;  // Zero-initialized descriptors select Vulkan.
+} luciora_runtime_desc;
+
+typedef struct luciora_device_info {
+    char GpuName[256], DriverVersion[128];
+    uint64_t MaxBufferSize, DeviceLocalBytes;
+    uint32_t VendorId, DeviceType;  // Other=0, Integrated=1, Discrete=2, Virtual=3, CPU=4
+    uint32_t MaxTextureSize, MinUniformOffsetAlignment, MaxAnisotropy, MaxDrawIndirectCount;
+    uint32_t LowLatencySupported, Reserved;
+} luciora_device_info;
+
+typedef struct luciora_pacing_desc {
+    uint64_t WaitTimeoutMs;
+    uint32_t ReflexMode, MinimumIntervalUs, Vsync, Reserved;
+} luciora_pacing_desc;
+
+typedef struct luciora_frame_desc {
+    uint64_t FrameId;  // From begin_frame (including LUCIORA_REFLEX_DISABLED), or zero for an unpaced redraw.
+    luciora_pacing_desc Pacing;
+    uint32_t Width, Height;
+    float ClearColor[4];
+    uint32_t Flags, Reserved;
+} luciora_frame_desc;
+
+typedef struct luciora_present_result {
+    uint32_t Presented, ReflexFallback;
+} luciora_present_result;
 
 typedef struct luciora_latency_timing_sample {
     uint64_t FrameId, InputSampleTimeUs, SimulationStartTimeUs, SimulationEndTimeUs;
@@ -81,13 +100,15 @@ typedef struct luciora_latency_timing_sample {
     uint64_t GpuRenderStartTimeUs, GpuRenderEndTimeUs;
 } luciora_latency_timing_sample;
 
-LUCIORA_RUNTIME_API int32_t luciora_runtime_create_borrowed_vulkan(const luciora_vulkan_borrow_desc* desc, luciora_runtime** out_runtime);
+LUCIORA_RUNTIME_API int32_t luciora_runtime_create(const luciora_runtime_desc* desc, luciora_runtime** out_runtime, luciora_device_info* out_info);
 LUCIORA_RUNTIME_API void luciora_runtime_destroy(luciora_runtime* runtime);
-LUCIORA_RUNTIME_API uint32_t luciora_runtime_has_low_latency(const luciora_runtime* runtime);
-LUCIORA_RUNTIME_API int32_t luciora_runtime_set_sleep_mode(luciora_runtime* runtime, uint64_t swapchain, uint32_t enabled, uint32_t boost, uint32_t interval_us);
-LUCIORA_RUNTIME_API int32_t luciora_runtime_sleep(luciora_runtime* runtime, uint64_t swapchain, uint64_t timeout_ns);
-LUCIORA_RUNTIME_API int32_t luciora_runtime_set_latency_marker(luciora_runtime* runtime, uint64_t swapchain, uint64_t frame_id, uint32_t marker);
-LUCIORA_RUNTIME_API int32_t luciora_runtime_get_latency_timings(luciora_runtime* runtime, uint64_t swapchain, luciora_latency_timing_sample* samples, uint32_t capacity, uint32_t* out_count);
+LUCIORA_RUNTIME_API int32_t luciora_surface_create(luciora_runtime* runtime, void* hwnd, luciora_surface** out_surface);
+LUCIORA_RUNTIME_API void luciora_surface_destroy(luciora_surface* surface);
+LUCIORA_RUNTIME_API int32_t luciora_surface_notify_hidden(luciora_surface* surface);
+LUCIORA_RUNTIME_API int32_t luciora_surface_begin_frame(luciora_surface* surface, const luciora_pacing_desc* pacing, uint64_t* out_frame_id, uint32_t* out_paced);
+LUCIORA_RUNTIME_API int32_t luciora_surface_present(luciora_surface* surface, const luciora_frame_desc* desc, luciora_present_result* out_result);
+LUCIORA_RUNTIME_API int32_t luciora_surface_set_latency_marker(luciora_surface* surface, uint64_t frame_id, uint32_t marker);
+LUCIORA_RUNTIME_API int32_t luciora_surface_get_latency_timings(luciora_surface* surface, luciora_latency_timing_sample* samples, uint32_t capacity, uint32_t* out_count);
 
 #ifdef __cplusplus
 }

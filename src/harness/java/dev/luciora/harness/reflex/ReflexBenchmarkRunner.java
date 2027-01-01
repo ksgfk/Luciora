@@ -49,7 +49,8 @@ public final class ReflexBenchmarkRunner implements LucioraHarness.Task {
         if (benchmarks.busy()) return;
         var result = benchmarks.result();
         if (result != null) {
-            finish(mc, true, result.summary() + "; " + result.directory());
+            boolean valid = Double.isFinite(result.offMs()) && Double.isFinite(result.onMs()) && Double.isFinite(result.boostMs());
+            finish(mc, valid, result.summary() + "; " + result.directory());
         } else {
             String reason = benchmarks.lastError();
             finish(mc, false, reason != null ? reason : "benchmark cancelled or export failed");

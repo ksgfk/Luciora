@@ -4,11 +4,7 @@
   "package": "dev.luciora.client.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
-    "VulkanInstanceMixin",
-    "VulkanFeatureSetsMixin",
-    "VulkanDeviceMixin",
-    "VulkanGpuSurfaceMixin",
-    "VulkanCommandEncoderMixin",
+    "LevelExtractorMixin",
     "MinecraftMixin",
     "SDLEventHandlerMixin",
     "GuiMixin",

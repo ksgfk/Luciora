@@ -1,6 +1,6 @@
 package dev.luciora.client;
 
-import dev.luciora.client.config.ReflexConfig;
+import dev.luciora.client.config.LucioraConfig;
 import java.nio.file.Path;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
@@ -17,9 +17,10 @@ public final class LucioraClientMod implements ClientModInitializer {
 
     private static LucioraClient bootstrap() {
         if (client == null) {
-            Path configFile = FabricLoader.getInstance().getConfigDir().resolve("luciora-reflex.json");
-            Path nativeCacheDir = FabricLoader.getInstance().getGameDir().resolve(".luciora").resolve("natives").resolve("v1");
-            client = new LucioraClient(ReflexConfig.load(configFile), nativeCacheDir);
+            var loader = FabricLoader.getInstance();
+            var config = LucioraConfig.load(loader.getConfigDir(), System.getProperty("luciora.backend"));
+            Path nativeCacheDir = loader.getGameDir().resolve(".luciora").resolve("natives").resolve("v1");
+            client = new LucioraClient(config, nativeCacheDir);
         }
         return client;
     }

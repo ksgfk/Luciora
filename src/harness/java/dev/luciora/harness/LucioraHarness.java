@@ -1,5 +1,6 @@
 package dev.luciora.harness;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import dev.luciora.client.LucioraClientMod;
 import dev.luciora.client.reflex.ReflexController;
 import dev.luciora.harness.reflex.ReflexBenchmarkRunner;
@@ -10,6 +11,8 @@ import java.nio.file.Path;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.AccessibilityOnboardingScreen;
+import org.lwjgl.sdl.SDLVideo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -48,6 +51,7 @@ public final class LucioraHarness implements ClientModInitializer {
         private final ReflexController reflex;
         private final Task task;
         private boolean finished;
+        private boolean checkedBackend;
 
         Session(String mode, ReflexController reflex) {
             this.mode = mode;
@@ -74,6 +78,19 @@ public final class LucioraHarness implements ClientModInitializer {
         public void beforePoll(Minecraft mc) {
             if (finished) return;
             try {
+                if (!checkedBackend) {
+                    var backend = LucioraClientMod.client().config().graphics().active();
+                    var info = RenderSystem.getDevice().getDeviceInfo();
+                    boolean vulkanWindow = (SDLVideo.SDL_GetWindowFlags(mc.getWindow().handle()) & SDLVideo.SDL_WINDOW_VULKAN) != 0;
+                    if (vulkanWindow == backend.usesDxgi() || mc.windowSurface().isDXGI() != backend.usesDxgi()
+                            || info.features().dxgiSurface() != backend.usesDxgi() || !info.backendName().contains(backend.displayName())) {
+                        throw new IllegalStateException("Inconsistent presentation for " + backend);
+                    }
+                    LOGGER.info("Verified {} window and surface (DXGI: {})", backend.displayName(), backend.usesDxgi());
+                    checkedBackend = true;
+                }
+                // A fresh harness directory shows onboarding before Quick Play can open the test save.
+                if (mc.gui.overlay() == null && mc.gui.screen() instanceof AccessibilityOnboardingScreen onboarding) onboarding.onClose();
                 task.beforePoll(mc);
             } catch (RuntimeException failure) {
                 abort(mc, failure);

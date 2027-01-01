@@ -1,77 +1,76 @@
 package dev.luciora.client;
 
-import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
+import com.mojang.renderpearl.api.device.GpuDebugOptions;
 import dev.luciora.bridge.LatencyDriver;
 import dev.luciora.bridge.RuntimeBridge;
-import dev.luciora.bridge.RuntimeLayouts;
-import dev.luciora.client.config.ReflexConfig;
+import dev.luciora.bridge.RuntimeLayouts.RuntimeFlag;
+import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.reflex.ReflexController;
-import dev.luciora.client.reflex.VulkanReflex;
+import dev.luciora.client.renderpearl.LucioraForwardingGpuDevice;
+import dev.luciora.client.renderpearl.LucioraGpuSurface;
+import java.io.IOException;
 import java.nio.file.Path;
+import java.security.NoSuchAlgorithmException;
+import java.util.EnumSet;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public final class LucioraClient {
     private static final Logger LOGGER = LoggerFactory.getLogger("Luciora");
-    private final ReflexConfig reflexConfig;
+    private final LucioraConfig config;
     private final Path nativeCacheDir;
     private final ReflexController reflex;
-    private VulkanDevice owner;
+    private LucioraForwardingGpuDevice owner;
     private RuntimeBridge runtime;
 
-    public LucioraClient(ReflexConfig reflexConfig, Path nativeCacheDir) {
-        this.reflexConfig = Objects.requireNonNull(reflexConfig, "reflexConfig");
+    public LucioraClient(LucioraConfig config, Path nativeCacheDir) {
+        this.config = Objects.requireNonNull(config, "config");
         this.nativeCacheDir = Objects.requireNonNull(nativeCacheDir, "nativeCacheDir");
-        this.reflex = new ReflexController(this.reflexConfig);
+        this.reflex = new ReflexController(config);
     }
 
-    public ReflexConfig reflexConfig() { return reflexConfig; }
+    public LucioraConfig config() { return config; }
     public ReflexController reflex() { return reflex; }
 
-    public void openDevice(VulkanDevice device, RuntimeLayouts.Device descriptor) {
-        if (owner != null) return;
-        RuntimeBridge opened = null;
-        int result = LatencyDriver.ERROR;
+    public LucioraForwardingGpuDevice openRuntime(long probeHwnd, GpuDebugOptions debug) {
+        if (runtime != null) throw new IllegalStateException("Graphics runtime already open");
+        var backend = config.graphics().active();
+        var flags = EnumSet.noneOf(RuntimeFlag.class);
+        if (Boolean.getBoolean("luciora.validation") || debug.useValidationLayers()) flags.add(RuntimeFlag.VALIDATION);
+        if (config.reflex().startupPcl()) flags.add(RuntimeFlag.PCL_STATS);
         try {
-            opened = new RuntimeBridge(nativeCacheDir);
-            result = opened.open(descriptor);
-            if (result != LatencyDriver.OK) throw new IllegalStateException("Runtime status " + result);
-            int revision = VulkanReflex.revision(device.vkDevice().getPhysicalDevice());
-            boolean available = opened.available();
-            if (available) reflex.onDeviceReady(opened, revision);
-            else reflex.onDeviceUnsupported(revision);
-            runtime = opened;
-            owner = device;
-            LOGGER.info("Borrowed Vulkan device: {}, NV_low_latency2 revision {}, Reflex available: {}",
-                    device.getDeviceInfo().name(), revision, available);
-        } catch (Exception | LinkageError failure) {
-            reflex.onRuntimeUnavailable(result == LatencyDriver.OK ? LatencyDriver.ERROR : result);
-            if (opened != null) opened.close();
+            runtime = new RuntimeBridge(nativeCacheDir);
+            var info = runtime.open(probeHwnd, flags, backend);
+            owner = new LucioraForwardingGpuDevice(this, info, flags.contains(RuntimeFlag.VALIDATION));
+            if (info.lowLatencySupported()) reflex.onDeviceReady(runtime);
+            else reflex.onDeviceUnsupported(runtime);
+            LOGGER.info("RadRay {}: {}, {} MiB local memory, Reflex: {}", backend.displayName(), info.gpuName(), info.deviceLocalBytes() >> 20, info.lowLatencySupported());
+            return owner;
+        } catch (IOException | NoSuchAlgorithmException | RuntimeException | LinkageError failure) {
+            reflex.onRuntimeUnavailable(LatencyDriver.ERROR);
+            if (runtime != null) runtime.close();
             runtime = null;
             owner = null;
-            LOGGER.warn("Runtime unavailable, keeping vanilla pacing", failure);
+            throw new IllegalStateException("Failed to start Luciora " + backend.displayName(), failure);
         }
     }
 
-    public boolean owns(VulkanDevice device) {
-        return device != null && owner == device;
+    public LucioraGpuSurface createSurface(LucioraForwardingGpuDevice device, long hwnd, BooleanSupplier iconified) {
+        if (owner != device || runtime == null) throw new IllegalStateException("Device closed");
+        return new LucioraGpuSurface(runtime, reflex, hwnd, iconified, config.graphics().active().usesDxgi());
     }
 
-    public void closeDevice(VulkanDevice device) {
-        if (!owns(device)) return;
-        try {
+    public void closeDevice(LucioraForwardingGpuDevice device) {
+        if (owner != device) return;
+        try (RuntimeBridge current = runtime) {
             reflex.onDeviceClosing();
         } finally {
             owner = null;
-            RuntimeBridge current = runtime;
             runtime = null;
-            try {
-                if (current != null) current.close();
-            } finally {
-                reflex.awaitPendingWork();
-            }
+            reflex.awaitPendingWork();
         }
-        LOGGER.info("Released borrowed Vulkan device");
+        LOGGER.info("Released RadRay {} device", config.graphics().active().displayName());
     }
 }

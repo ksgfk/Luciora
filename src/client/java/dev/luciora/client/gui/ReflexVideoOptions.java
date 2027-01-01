@@ -1,8 +1,10 @@
 package dev.luciora.client.gui;
 
 import com.mojang.serialization.Codec;
-import dev.luciora.client.config.ReflexConfig;
-import dev.luciora.client.config.ReflexOverlayMode;
+import dev.luciora.bridge.GraphicsBackend;
+import dev.luciora.client.LucioraClient;
+import dev.luciora.client.config.LucioraConfig;
+import dev.luciora.client.config.LucioraConfig.ReflexOverlayMode;
 import dev.luciora.client.reflex.ReflexController;
 import dev.luciora.client.reflex.ReflexMode;
 import java.util.ArrayList;
@@ -12,7 +14,6 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.OptionInstance;
 import net.minecraft.client.Options;
-import net.minecraft.client.PreferredGraphicsApi;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.OptionsList;
@@ -29,58 +30,65 @@ public final class ReflexVideoOptions {
     private final Minecraft minecraft;
     private final OptionsList list;
     private final ReflexController reflex;
-    private final ReflexConfig config;
+    private final LucioraConfig config;
+    private final OptionInstance<GraphicsBackend> backend;
     private final CycleButton<ReflexMode> mode;
-    private CycleButton<PreferredGraphicsApi> backend;
-    private CycleButton<Boolean> dxgi;
     private CycleButton<Boolean> flash;
     private Button benchmark;
     private State previous;
 
-    public ReflexVideoOptions(Minecraft minecraft, OptionsList list, ReflexController reflex) {
+    public ReflexVideoOptions(Minecraft minecraft, OptionsList list, LucioraClient client) {
         this.minecraft = minecraft;
         this.list = list;
-        this.reflex = reflex;
-        config = reflex.config();
+        reflex = client.reflex();
+        config = client.config();
+        var graphics = config.graphics();
+        backend = new OptionInstance<>(PREFIX + "backend", this::backendTooltip,
+                (caption, value) -> Component.literal(value.displayName()), values(GraphicsBackend.values()), graphics.selected(), saveOnChange(graphics::select));
         var modeOption = new OptionInstance<>(PREFIX + "mode", this::modeTooltip,
-                (caption, value) -> ReflexText.mode(value), values(ReflexMode.values()), config.mode(), value -> {
-                    config.setMode(value);
-                    config.save();
-                });
+                (caption, value) -> ReflexText.mode(value), values(ReflexMode.values()), config.reflex().mode(), saveOnChange(config.reflex()::setMode));
         list.addBig(modeOption);
         mode = cycleButton(modeOption);
     }
 
+    public OptionInstance<?>[] displayOptions(OptionInstance<?>[] vanilla) {
+        // Keep Minecraft's own preferences intact. Each Luciora backend owns its presentation path.
+        List<OptionInstance<?>> display = new ArrayList<>(vanilla.length);
+        for (var option : vanilla) {
+            if (option == minecraft.options.preferDXGIPresent()) continue;
+            display.add(option == minecraft.options.preferredGraphicsBackend() ? backend : option);
+        }
+        return display.toArray(OptionInstance<?>[]::new);
+    }
+
     public void addTelemetry() {
         Options options = minecraft.options;
-        backend = cycleButton(options.preferredGraphicsBackend());
-        dxgi = cycleButton(options.preferDXGIPresent());
+        var settings = config.reflex();
+        cycleButton(backend).active = !config.graphics().overridden();
         list.addHeader(option("header").withStyle(ChatFormatting.UNDERLINE, ChatFormatting.BOLD));
         var overlayOption = new OptionInstance<>(PREFIX + "overlay",
                 value -> Tooltip.create(option("overlay." + value.name().toLowerCase(Locale.ROOT) + ".tooltip")),
                 (caption, value) -> option("overlay." + value.name().toLowerCase(Locale.ROOT)),
-                values(ReflexOverlayMode.values()), config.overlay(), value -> {
-                    config.setOverlay(value);
-                    config.save();
-                });
-        var flashOption = OptionInstance.createBoolean(PREFIX + "flash", value -> flashTooltip(), config.flash(), value -> {
-            config.setFlash(value);
-            config.save();
-        });
+                values(ReflexOverlayMode.values()), settings.overlay(), saveOnChange(settings::setOverlay));
+        var flashOption = OptionInstance.createBoolean(PREFIX + "flash", value -> flashTooltip(), settings.flash(), saveOnChange(settings::setFlash));
         list.addSmall(overlayOption, flashOption);
         flash = cycleButton(flashOption);
 
         benchmark = Button.builder(option("benchmark"), button -> toggleBenchmark()).build();
         if (Util.getPlatform() == Util.OS.WINDOWS) {
-            var pcl = OptionInstance.createBoolean(PREFIX + "pcl", this::pclTooltip, config.pcl(), value -> {
-                config.setPcl(value);
-                config.save();
-            });
+            var pcl = OptionInstance.createBoolean(PREFIX + "pcl", this::pclTooltip, settings.pcl(), saveOnChange(settings::setPcl));
             list.addSmall(pcl.createButton(options), pcl, benchmark);
         } else {
             list.addBig(benchmark);
         }
         tick();
+    }
+
+    private <T> OptionInstance.ValueUpdateListener<T> saveOnChange(OptionInstance.ValueUpdateListener<T> update) {
+        return value -> {
+            update.valueChanged(value);
+            config.save();
+        };
     }
 
     private static <T extends Enum<T>> OptionInstance.Enum<T> values(T[] constants) {
@@ -98,7 +106,6 @@ public final class ReflexVideoOptions {
                          boolean inWorld, boolean busy) {}
 
     public void tick() {
-        lockPresentation();
         var runs = reflex.benchmarks();
         State state = new State(reflex.status(), reflex.failureStatus(), reflex.displayedMode(), vsyncHint(),
                 minecraft.level != null, runs.busy());
@@ -114,18 +121,10 @@ public final class ReflexVideoOptions {
         benchmark.setTooltip(benchmarkTooltip());
     }
 
-    private void lockPresentation() {
-        if (backend != null && (previous == null || backend.active || backend.getValue() != PreferredGraphicsApi.VULKAN)) {
-            backend.active = false;
-            backend.setValue(PreferredGraphicsApi.VULKAN);
-            backend.setMessage(CommonComponents.optionNameValue(Component.translatable("options.graphicsApi"), Component.literal("Vulkan")));
-            backend.setTooltip(Tooltip.create(option("backend.locked")));
-        }
-        if (dxgi != null && (previous == null || dxgi.active || dxgi.getValue())) {
-            dxgi.active = false;
-            dxgi.setValue(false);
-            dxgi.setTooltip(Tooltip.create(option("dxgi.locked")));
-        }
+    private Tooltip backendTooltip(GraphicsBackend value) {
+        var graphics = config.graphics();
+        if (graphics.overridden()) return Tooltip.create(option("backend.override"));
+        return restartTooltip(option("backend.tooltip", graphics.active().displayName()), value != graphics.active());
     }
 
     private boolean vsyncHint() {
@@ -153,8 +152,11 @@ public final class ReflexVideoOptions {
     }
 
     private Tooltip pclTooltip(boolean value) {
-        Component description = option("pcl.tooltip");
-        if (value == config.startupPcl()) return Tooltip.create(description);
+        return restartTooltip(option("pcl.tooltip"), value != config.reflex().startupPcl());
+    }
+
+    private static Tooltip restartTooltip(Component description, boolean changed) {
+        if (!changed) return Tooltip.create(description);
         return Tooltip.create(CommonComponents.joinLines(Component.translatable("options.needsRestart").withStyle(ChatFormatting.RED),
                 CommonComponents.EMPTY, description));
     }

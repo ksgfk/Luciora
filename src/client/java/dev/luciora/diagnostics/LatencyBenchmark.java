@@ -30,7 +30,6 @@ public final class LatencyBenchmark {
     private final boolean vsync;
     private final int width;
     private final int height;
-    private final int revision;
     // Fixed-size chunks avoid copying the entire run on the render thread.
     private static final int CHUNK = 8192;
     private final List<long[]> chunks = new ArrayList<>();
@@ -38,7 +37,7 @@ public final class LatencyBenchmark {
     private long nextId;
     private int skipped;
 
-    public LatencyBenchmark(long now, long generation, long lastId, int limit, boolean vsync, int width, int height, int revision) {
+    public LatencyBenchmark(long now, long generation, long lastId, int limit, boolean vsync, int width, int height) {
         start = now;
         resumeAt = now;
         this.generation = generation;
@@ -47,7 +46,6 @@ public final class LatencyBenchmark {
         this.vsync = vsync;
         this.width = width;
         this.height = height;
-        this.revision = revision;
     }
 
     public boolean matches(long currentGeneration, int fps, boolean sync, int w, int h) {
@@ -150,7 +148,8 @@ public final class LatencyBenchmark {
         return LatencyStatistics.summarize(scratch, n);
     }
 
-    public Result export(Path directory) throws IOException {
+    public Result export(Path directory, String backend) throws IOException {
+        if (!backend.matches("[A-Z0-9_]+")) throw new IllegalArgumentException("Invalid backend name");
         Files.createDirectories(directory);
         try (BufferedWriter out = Files.newBufferedWriter(directory.resolve("frames.csv"))) {
             out.write("round,block,mode,generation,frame_id,driver_paced,minimum_interval_us");
@@ -166,9 +165,9 @@ public final class LatencyBenchmark {
                 out.newLine();
             }
         }
-        StringBuilder json = new StringBuilder("{\n  \"width\": ").append(width).append(", \"height\": ").append(height)
+        StringBuilder json = new StringBuilder("{\n  \"backend\": \"").append(backend).append("\",\n  \"width\": ").append(width).append(", \"height\": ").append(height)
                 .append(", \"vsync\": ").append(vsync).append(", \"fpsSetting\": ").append(limit)
-                .append(", \"revision\": ").append(revision).append(", \"skipped\": ").append(skipped)
+                .append(", \"skipped\": ").append(skipped)
                 .append(", \"warmupSeconds\": 10, \"settleSeconds\": 4, \"secondsPerBlock\": 30, \"rounds\": 3,\n  \"modes\": {");
         long[] scratch = new long[count];
         double[] medians = new double[3];

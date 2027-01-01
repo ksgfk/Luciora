@@ -2,7 +2,7 @@ package dev.luciora.client.gui;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import dev.luciora.client.config.ReflexOverlayMode;
+import dev.luciora.client.config.LucioraConfig.ReflexOverlayMode;
 import dev.luciora.client.reflex.ReflexController;
 import dev.luciora.client.reflex.ReflexMode;
 import dev.luciora.diagnostics.LatencySample.Metric;
@@ -30,6 +30,9 @@ class ReflexLanguageTest {
             assertEquals(en.split("%s", -1).length, zh.split("%s", -1).length, key);
         }
         for (ReflexMode mode : ReflexMode.values()) checkChoice(english, "mode", mode);
+        check(english, "options.luciora.reflex.backend");
+        check(english, "options.luciora.reflex.backend.tooltip");
+        check(english, "options.luciora.reflex.backend.override");
         for (ReflexOverlayMode overlay : ReflexOverlayMode.values()) checkChoice(english, "overlay", overlay);
         for (var status : ReflexController.Status.values()) {
             if (status != ReflexController.Status.READY) check(english, "options.luciora.reflex.status." + key(status));

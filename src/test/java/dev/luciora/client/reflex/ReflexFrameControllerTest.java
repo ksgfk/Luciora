@@ -2,143 +2,155 @@ package dev.luciora.client.reflex;
 
 import dev.luciora.bridge.LatencyDriver;
 import dev.luciora.bridge.LatencyDriver.Marker;
+import dev.luciora.bridge.LatencyDriver.Pacing;
 import dev.luciora.diagnostics.LatencyCollector;
+import dev.luciora.diagnostics.LatencySample.Metric;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ReflexFrameControllerTest {
     private static final class Driver implements LatencyDriver {
         final List<Marker> markers = new ArrayList<>();
-        int sleeps;
-        int result;
-        int modeStatus;
-        int interval;
-        int modeCalls;
-        long lastFrame;
-        long lastChain;
+        final List<Integer> modes = new ArrayList<>();
+        final List<Pacing> pacings = new ArrayList<>();
+        long id = 100;
+        long handle;
+        int status = OK;
+        boolean paced = true;
+        int collects;
 
         @Override
-        public int mode(long chain, boolean enabled, boolean boost, int intervalUs) {
-            assertTrue(enabled || (!boost && intervalUs == 0));
-            modeCalls++;
-            interval = intervalUs;
-            return modeStatus;
+        public BeginResult beginFrame(long surface, Pacing pacing) {
+            assertTrue(pacing.waitTimeoutMs() * 1000 > pacing.minimumIntervalUs());
+            if (pacing.reflexMode() == 1) assertEquals(0, pacing.minimumIntervalUs());
+            handle = surface;
+            modes.add(pacing.reflexMode());
+            pacings.add(pacing);
+            id += 3;
+            return new BeginResult(status, id, paced && pacing.reflexMode() != 1 && status == OK);
         }
 
-        @Override
-        public int sleep(long chain, long timeoutNs) {
-            assertTrue(timeoutNs > interval * 1000L);
-            sleeps++;
-            return result;
-        }
-
-        @Override
-        public int mark(long chain, long frame, Marker marker) {
-            if (marker == Marker.SIMULATION_START) {
-                assertTrue(frame > lastFrame);
-                lastFrame = frame;
-                lastChain = chain;
-            }
-            assertEquals(lastChain, chain);
-            assertEquals(lastFrame, frame);
+        @Override public int mark(long surface, long frame, Marker marker) {
+            assertEquals(handle, surface);
+            assertEquals(id, frame);
             markers.add(marker);
             return OK;
         }
 
-        @Override
-        public int collect(long chain, long generation, LatencyCollector collector) { return OK; }
+        @Override public int collect(long surface, long generation, LatencyCollector collector) {
+            assertEquals(handle, surface);
+            assertEquals(id, collector.newest());
+            collects++;
+            return OK;
+        }
     }
 
     private final Driver driver = new Driver();
     private final ReflexFrameController frames = new ReflexFrameController(driver);
 
-    private void finish(long chain, boolean accepted) {
-        frames.render(true);
-        frames.submitted();
-        frames.beforePresent(chain);
-        frames.afterPresent(chain, accepted);
+    private void finish(boolean accepted) {
+        Pacing locked = frames.pacing();
+        assertNotNull(locked);
+        assertEquals(driver.id, frames.endSimulation());
+        assertEquals(locked, frames.pacing());
+        assertEquals(0, frames.endSimulation());
+        frames.onPresent(driver.handle, accepted, false);
+        assertNull(frames.pacing());
     }
 
     @Test
     void offStillMeasuresAndNestedEntryDoesNotReplaceToken() {
-        frames.begin(ReflexMode.ON, 60, true);
+        frames.begin(ReflexMode.ON, 60, false, true);
         assertTrue(driver.markers.isEmpty());
         frames.attach(8);
-        frames.begin(ReflexMode.OFF, 60, true);
-        frames.begin(ReflexMode.ON, 60, false);
+        frames.begin(ReflexMode.OFF, 60, true, true);
+        frames.begin(ReflexMode.ON, 60, false, false);
+        assertTrue(frames.pacing().vsync());
         frames.click();
-        finish(8, true);
-        assertEquals(List.of(Marker.SIMULATION_START, Marker.INPUT_SAMPLE, Marker.TRIGGER_FLASH, Marker.SIMULATION_END,
-                Marker.RENDER_START, Marker.RENDER_END, Marker.PRESENT_START, Marker.PRESENT_END), driver.markers);
-        assertEquals(0, driver.sleeps);
+        finish(true);
+        assertEquals(List.of(Marker.SIMULATION_START, Marker.INPUT_SAMPLE, Marker.TRIGGER_FLASH, Marker.SIMULATION_END), driver.markers);
+        assertEquals(103, frames.samples().newest());
+        assertTrue(frames.samples().get(103).micros(Metric.SLEEP) >= 0);
+        assertFalse(frames.lastPaced());
         assertFalse(frames.skipLimiter(60));
-        frames.begin(ReflexMode.ON, 60, false);
-        finish(8, true);
-        assertEquals(2, driver.lastFrame);
-        assertEquals(1, driver.sleeps);
+        frames.begin(ReflexMode.ON, 60, false, false);
+        assertFalse(frames.pacing().vsync());
+        finish(true);
+        assertEquals(106, frames.samples().newest());
         assertTrue(frames.skipLimiter(60));
         assertFalse(frames.skipLimiter(30));
+        frames.begin(ReflexMode.ON_BOOST, 60, false, false);
+        assertTrue(frames.lastPaced());
+        assertFalse(frames.skipLimiter(60));
+        finish(true);
+        assertEquals(List.of(1, 2, 3), driver.modes);
+        assertEquals(1, frames.generation());
         assertEquals(1, driver.markers.stream().filter(m -> m == Marker.INPUT_SAMPLE).count());
     }
 
     @Test
-    void cancelDoesNotSleepTwiceAndRejectedPresentKeepsVanillaLimiter() {
-        frames.attach(2);
-        frames.begin(ReflexMode.ON, 30, true);
-        frames.render(false);
-        frames.begin(ReflexMode.ON, 30, true);
-        finish(2, false);
-        assertEquals(1, driver.sleeps);
-        assertFalse(frames.skipLimiter(30));
-        assertEquals(0, frames.samples().newest());
-        frames.begin(ReflexMode.ON, 30, true);
-        finish(2, true);
-        assertEquals(1, driver.modeCalls);
-        assertEquals(2, driver.sleeps);
-        assertTrue(frames.skipLimiter(30));
+    void skippedTimeoutAndRejectedPresentationKeepMinecraftLimiter() {
+        frames.attach(6);
+        driver.paced = false;
+        frames.begin(ReflexMode.ON, 60, false, true);
+        finish(true);
+        assertFalse(frames.skipLimiter(60));
+        assertEquals(0, frames.timeouts());
+        driver.paced = true;
+        driver.status = LatencyDriver.TIMEOUT;
+        frames.begin(ReflexMode.ON_BOOST, 10, false, true);
+        finish(true);
+        assertFalse(frames.skipLimiter(10));
+        assertEquals(1, frames.timeouts());
+        assertTrue(frames.active());
+        driver.status = LatencyDriver.OK;
+        frames.begin(ReflexMode.ON, 60, false, true);
+        finish(false);
+        assertFalse(frames.skipLimiter(60));
+        assertEquals(106, frames.samples().newest());
+        for (int i = 0; i < 6; i++) {
+            frames.begin(ReflexMode.ON, 60, false, true);
+            finish(true);
+        }
+        assertTrue(frames.skipLimiter(60));
+        assertEquals(1, driver.collects);
     }
 
     @Test
-    void timeoutRebuildAndReusedHandle() {
-        frames.attach(6);
-        driver.result = LatencyDriver.TIMEOUT;
-        frames.begin(ReflexMode.ON_BOOST, 10, true);
-        finish(6, true);
-        assertFalse(frames.skipLimiter(10));
-        assertEquals(1, frames.timeouts());
-        frames.begin(ReflexMode.ON, 60, true);
-        driver.modeStatus = LatencyDriver.ERROR;
-        assertThrows(IllegalStateException.class, () -> frames.detach(6));
-        driver.modeStatus = LatencyDriver.OK;
-        frames.detach(6);
-        frames.attach(6);
-        int n = driver.markers.size();
-        finish(6, true);
-        assertEquals(n, driver.markers.size());
+    void reusedHandleCannotPresentAnOldFrame() {
+        frames.attach(2);
+        frames.begin(ReflexMode.ON, 30, true, true);
+        frames.cancel();
+        assertNull(frames.pacing());
+        assertEquals(0, frames.endSimulation());
+        frames.begin(ReflexMode.ON, 30, true, true);
+        frames.endSimulation();
+        frames.detach(2);
+        assertNull(frames.pacing());
+        frames.attach(2);
+        frames.onPresent(2, true, false);
+        assertFalse(frames.skipLimiter(30));
+        assertEquals(0, frames.samples().newest());
         assertEquals(2, frames.generation());
-        driver.result = LatencyDriver.OK;
-        frames.begin(ReflexMode.ON, 60, true);
-        finish(6, true);
-        assertTrue(frames.skipLimiter(60));
     }
 
     @Test
     void deviceLossStopsAllCalls() {
         frames.attach(42);
-        driver.result = LatencyDriver.DEVICE_LOST;
-        frames.begin(ReflexMode.ON, 260, true);
-        frames.begin(ReflexMode.ON, 260, true);
+        driver.status = LatencyDriver.DEVICE_LOST;
+        frames.begin(ReflexMode.ON, 260, false, true);
+        frames.begin(ReflexMode.ON, 260, false, true);
         frames.detach(42);
         assertTrue(frames.lost());
         assertFalse(frames.active());
-        assertEquals(1, driver.sleeps);
-        assertEquals(1, driver.modeCalls);
+        assertEquals(1, driver.modes.size());
         assertTrue(driver.markers.isEmpty());
     }
 

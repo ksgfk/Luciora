@@ -3,7 +3,7 @@ package dev.luciora.client.reflex;
 import com.mojang.blaze3d.platform.FramerateLimitTracker.FramerateThrottleReason;
 import dev.luciora.bridge.LatencyDriver;
 import dev.luciora.client.benchmark.ReflexBenchmarkController;
-import dev.luciora.client.config.ReflexConfig;
+import dev.luciora.client.config.LucioraConfig;
 import java.util.Objects;
 import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
@@ -31,17 +31,17 @@ public final class ReflexController {
         boolean tryBegin(ReflexController controller, Minecraft minecraft);
     }
 
-    private final ReflexConfig config;
-    private final ReflexBenchmarkController benchmarks = new ReflexBenchmarkController();
+    private final LucioraConfig.Reflex config;
+    private final ReflexBenchmarkController benchmarks;
     private ReflexFrameController frames;
     private PollHook pollHook = PollHook.NOOP;
     private long flashUntil;
-    private int revision;
     private Status deviceStatus = Status.NOT_READY;
     private int runtimeError;
 
-    public ReflexController(ReflexConfig config) {
-        this.config = Objects.requireNonNull(config, "config");
+    public ReflexController(LucioraConfig config) {
+        this.config = config.reflex();
+        benchmarks = new ReflexBenchmarkController(config.graphics().active());
     }
 
     public void setPollHook(PollHook hook) {
@@ -50,36 +50,35 @@ public final class ReflexController {
 
     public void onRuntimeUnavailable(int error) {
         frames = null;
-        revision = 0;
         deviceStatus = Status.RUNTIME_UNAVAILABLE;
         runtimeError = error;
     }
 
-    public void onDeviceUnsupported(int revision) {
+    public void onDeviceUnsupported() {
         frames = null;
-        this.revision = revision;
         deviceStatus = Status.UNSUPPORTED;
         runtimeError = LatencyDriver.OK;
     }
 
-    public void onDeviceReady(LatencyDriver driver, int revision) {
+    public void onDeviceUnsupported(LatencyDriver driver) {
         Objects.requireNonNull(driver, "driver");
-        if (revision < VulkanReflex.MIN_REVISION) {
-            onDeviceUnsupported(revision);
-            return;
-        }
-        this.revision = revision;
+        runtimeError = LatencyDriver.OK;
+        deviceStatus = Status.UNSUPPORTED;
+        frames = new ReflexFrameController(driver, () -> {}, false);
+    }
+
+    public void onDeviceReady(LatencyDriver driver) {
+        Objects.requireNonNull(driver, "driver");
         runtimeError = LatencyDriver.OK;
         deviceStatus = Status.READY;
-        frames = new ReflexFrameController(driver);
+        frames = new ReflexFrameController(driver, () -> benchmarks.cancel("Reflex fallback"));
     }
 
     public void onDeviceClosing() {
         try {
-            if (frames != null) detach(frames.chain());
+            if (frames != null) detach(frames.surface());
         } finally {
             frames = null;
-            revision = 0;
             deviceStatus = Status.NOT_READY;
             runtimeError = LatencyDriver.OK;
         }
@@ -96,25 +95,30 @@ public final class ReflexController {
     public void attach(long handle) {
         if (frames == null) throw new IllegalStateException("Reflex device is not ready");
         frames.attach(handle);
-        LOGGER.info("Reflex swapchain generation {} ready; requested mode {}", frames.generation(), config.mode());
+        if (isSupported()) {
+            LOGGER.info("Reflex surface generation {} ready; requested mode {}", frames.generation(), config.mode());
+        } else {
+            LOGGER.info("PCL frame tracking surface generation {} ready (Reflex unsupported)", frames.generation());
+        }
     }
 
     public void detach(long handle) {
-        if (frames == null || handle == 0 || handle != frames.chain()) return;
+        if (frames == null || handle == 0 || handle != frames.surface()) return;
         benchmarks.onSwapchainChanged();
         frames.detach(handle);
     }
 
-    public ReflexConfig config() { return config; }
+    public LucioraConfig.Reflex config() { return config; }
     public ReflexFrameController frames() { return frames; }
-    public int revision() { return revision; }
     public ReflexBenchmarkController benchmarks() { return benchmarks; }
 
     public Status status() {
         if (frames == null) return deviceStatus;
         if (frames.lost()) return Status.DEVICE_LOST;
+        if (deviceStatus == Status.UNSUPPORTED) return Status.UNSUPPORTED;
         if (!frames.attached()) return Status.NO_SWAPCHAIN;
         if (!frames.active()) return Status.DRIVER_ERROR;
+        if (frames.fallback()) return Status.NO_SWAPCHAIN;
         return benchmarks.active() ? Status.BENCHMARK : Status.READY;
     }
 
@@ -145,7 +149,7 @@ public final class ReflexController {
     public boolean startBenchmark(Minecraft mc) {
         if (!canStartBenchmark(mc.level != null)) return false;
         benchmarks.start(frames, mc.options.framerateLimit().get(), mc.options.enableVsync().get(),
-                mc.getWindow().getWidth(), mc.getWindow().getHeight(), revision);
+                mc.getWindow().getWidth(), mc.getWindow().getHeight());
         return true;
     }
 
@@ -166,10 +170,9 @@ public final class ReflexController {
     }
 
     private static boolean beginFromMinecraft(ReflexController controller, Minecraft minecraft) {
-        if (minecraft.windowSurface().isAcquired()) return false;
-        controller.frames.cancel();
+        if (controller.frames.inFrame()) return false;
         controller.begin(minecraft, true);
-        return true;
+        return controller.frames.inFrame();
     }
 
     public void begin(Minecraft minecraft, boolean input) {
@@ -177,16 +180,17 @@ public final class ReflexController {
         var tracker = minecraft.getFramerateLimitTracker();
         ReflexMode benchmarkMode = benchmarks.active() ? benchmarks.mode(System.nanoTime()) : null;
         begin(tracker.getThrottleReason(), tracker.isHeavilyThrottled(), minecraft.isWindowActive(),
-                tracker.getFramerateLimit(), input, benchmarkMode);
+                tracker.getFramerateLimit(), minecraft.options.enableVsync().get(), input, benchmarkMode);
     }
 
-    void begin(FramerateThrottleReason reason, boolean heavilyThrottled, boolean focused, int fps, boolean input, ReflexMode benchmarkMode) {
+    void begin(FramerateThrottleReason reason, boolean heavilyThrottled, boolean focused, int fps, boolean vsync,
+               boolean input, ReflexMode benchmarkMode) {
         if (frames == null || !frames.active()) return;
         ReflexMode mode = config.mode();
         if (heavilyThrottled) mode = ReflexMode.OFF;
         else if (benchmarkMode != null) mode = benchmarkMode;
         else if ((!focused || reason != FramerateThrottleReason.NONE) && mode == ReflexMode.ON_BOOST) mode = ReflexMode.ON;
-        frames.begin(mode, fps, input);
+        frames.begin(mode, fps, vsync, input);
     }
 
     public void click() {
