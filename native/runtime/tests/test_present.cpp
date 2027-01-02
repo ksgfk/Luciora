@@ -1,4 +1,4 @@
-#include <luciora/runtime.h>
+#include <luciora/frame.h>
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -39,52 +39,59 @@ int main(int argc, char** argv) {
     luciora_surface* surface{};
     CHECK(luciora_surface_create(ctx, nullptr, &surface) == kInvalid);
     CHECK(luciora_surface_create(ctx, hwnd, &surface) == LUCIORA_RUNTIME_OK && surface);
-    const std::unique_ptr<luciora_surface, decltype(&luciora_surface_destroy)> owner(surface, luciora_surface_destroy);
+    std::unique_ptr<luciora_surface, decltype(&luciora_surface_destroy)> owner(surface, luciora_surface_destroy);
     luciora_surface* second{};
     CHECK(luciora_surface_create(ctx, hwnd, &second) == kInvalid && !second);
     uint64_t id{};
     uint32_t paced{}, count{};
     luciora_pacing_desc pacing{};
-    CHECK(luciora_surface_begin_frame(surface, nullptr, &id, &paced) == kInvalid);
+    luciora_frame* token{};
+    CHECK(luciora_frame_begin(surface, &pacing, nullptr, &id, &paced) == kInvalid);
+    CHECK(luciora_frame_begin(surface, nullptr, &token, &id, &paced) == kInvalid);
     pacing = {.ReflexMode = 4};
-    CHECK(luciora_surface_begin_frame(surface, &pacing, &id, &paced) == kInvalid);
+    CHECK(luciora_frame_begin(surface, &pacing, &token, &id, &paced) == kInvalid);
     pacing = {.ReflexMode = LUCIORA_REFLEX_DISABLED, .MinimumIntervalUs = 1};
-    CHECK(luciora_surface_begin_frame(surface, &pacing, &id, &paced) == kInvalid);
+    CHECK(luciora_frame_begin(surface, &pacing, &token, &id, &paced) == kInvalid);
     pacing = {.ReflexMode = LUCIORA_REFLEX_OFF, .Vsync = 2};
-    CHECK(luciora_surface_begin_frame(surface, &pacing, &id, &paced) == kInvalid);
+    CHECK(luciora_frame_begin(surface, &pacing, &token, &id, &paced) == kInvalid);
     pacing = {.ReflexMode = LUCIORA_REFLEX_OFF, .Reserved = 1};
-    CHECK(luciora_surface_begin_frame(surface, &pacing, &id, &paced) == kInvalid);
+    CHECK(luciora_frame_begin(surface, &pacing, &token, &id, &paced) == kInvalid);
     pacing = {.ReflexMode = LUCIORA_REFLEX_ON};
-    CHECK(luciora_surface_begin_frame(surface, &pacing, nullptr, &paced) == kInvalid);
-    CHECK(luciora_surface_begin_frame(surface, &pacing, &id, nullptr) == kInvalid);
+    CHECK(luciora_frame_begin(surface, &pacing, &token, nullptr, &paced) == kInvalid);
+    CHECK(luciora_frame_begin(surface, &pacing, &token, &id, nullptr) == kInvalid);
     CHECK(luciora_surface_set_latency_marker(surface, 1, 8) == kInvalid);
     CHECK(luciora_surface_set_latency_marker(surface, 0, 1) == kInvalid);
     CHECK(luciora_surface_get_latency_timings(surface, nullptr, 1, &count) == kInvalid);
     CHECK(luciora_surface_get_latency_timings(surface, nullptr, 0, nullptr) == kInvalid);
-    luciora_frame_desc frame{};
+    luciora_present_desc frame{};
     luciora_present_result result{};
-    CHECK(luciora_surface_present(surface, nullptr, &result) == kInvalid);
-    CHECK(luciora_surface_present(surface, &frame, nullptr) == kInvalid);
-    CHECK(luciora_surface_present(surface, &frame, &result) == kInvalid);
+    pacing = {};
+    auto invalid = [&](const luciora_present_desc* desc, luciora_present_result* out) {
+        return !luciora_frame_begin(surface, &pacing, &token, &id, &paced) && token && !id && !paced && luciora_frame_submit(token, desc, out) == kInvalid;
+    };
+    CHECK(invalid(nullptr, &result));
+    CHECK(invalid(&frame, nullptr));
+    CHECK(invalid(&frame, &result));
     frame.Width = 1;
-    CHECK(luciora_surface_present(surface, &frame, &result) == kInvalid);
+    CHECK(invalid(&frame, &result));
     frame.Width = 0;
     frame.Height = 1;
-    CHECK(luciora_surface_present(surface, &frame, &result) == kInvalid);
+    CHECK(invalid(&frame, &result));
     frame.Width = frame.Height = 1;
-    frame.Pacing.Vsync = 2;
-    CHECK(luciora_surface_present(surface, &frame, &result) == kInvalid);
-    frame.Pacing = {.Reserved = 1};
-    CHECK(luciora_surface_present(surface, &frame, &result) == kInvalid);
-    frame.Pacing = {.ReflexMode = LUCIORA_REFLEX_ON};
-    CHECK(luciora_surface_present(surface, &frame, &result) == kInvalid);
-    frame.Pacing = {};
     frame.Flags = 2;
-    CHECK(luciora_surface_present(surface, &frame, &result) == kInvalid);
+    CHECK(invalid(&frame, &result));
     frame.Flags = 0;
     frame.Reserved = 1;
-    CHECK(luciora_surface_present(surface, &frame, &result) == kInvalid);
+    CHECK(invalid(&frame, &result));
     uint64_t previous{};
+    CHECK(!luciora_frame_begin(surface, &pacing, &token, &id, &paced));
+    luciora_frame* duplicate{};
+    CHECK(luciora_frame_begin(surface, &pacing, &duplicate, &id, &paced) == kInvalid && !duplicate);
+    luciora_frame_cancel(token);
+    CHECK(luciora_frame_submit(token, &frame, &result) == kInvalid);
+    CHECK(!luciora_frame_begin(surface, &pacing, &token, &id, &paced));
+    CHECK(!luciora_surface_notify_hidden(surface));
+    CHECK(luciora_frame_submit(token, &frame, &result) == kInvalid);
     for (unsigned i = 0; i < 36; ++i) {
         if (i == 18) CHECK(MoveWindow(hwnd, 0, 0, 640, 480, FALSE));
         if (i == 24) {
@@ -97,7 +104,7 @@ int main(int argc, char** argv) {
         const uint32_t interval_us = mode == 1 && (i % 2 == 0) ? 0u : 4167u;
         const uint32_t vsync = i >= 30 ? 1u : 0u;
         pacing = {.WaitTimeoutMs = 100, .ReflexMode = mode, .MinimumIntervalUs = interval_us, .Vsync = vsync};
-        const auto status = luciora_surface_begin_frame(surface, &pacing, &id, &paced);
+        const auto status = luciora_frame_begin(surface, &pacing, &token, &id, &paced);
         if (info.LowLatencySupported) {
             CHECK(status == LUCIORA_RUNTIME_OK || status == LUCIORA_RUNTIME_TIMEOUT);
             CHECK(id > previous && (!paced || ((mode != 1 || interval_us > 0) && status == LUCIORA_RUNTIME_OK)));
@@ -109,34 +116,34 @@ int main(int argc, char** argv) {
         } else {
             CHECK(status == LUCIORA_RUNTIME_UNSUPPORTED && !id && !paced);
             pacing = {.WaitTimeoutMs = 100, .ReflexMode = LUCIORA_REFLEX_DISABLED, .Vsync = vsync};
+            CHECK(!luciora_frame_begin(surface, &pacing, &token, &id, &paced));
         }
-        frame = {id, pacing, static_cast<uint32_t>(rect.right), static_cast<uint32_t>(rect.bottom), {i / 36.0f, 0.2f, 0.5f, 1.0f}, i == 27 ? 1u : 0u, 0u};
-        if (id && i == 0) {
-            auto mismatched = frame;
-            mismatched.Pacing.ReflexMode = LUCIORA_REFLEX_ON_BOOST;
-            CHECK(luciora_surface_present(surface, &mismatched, &result) == kInvalid);
-        }
-        CHECK(luciora_surface_present(surface, &frame, &result) == LUCIORA_RUNTIME_OK && result.Presented);
-        if (id) CHECK(luciora_surface_present(surface, &frame, &result) == kInvalid);
+        frame = {static_cast<uint32_t>(rect.right), static_cast<uint32_t>(rect.bottom), {i / 36.0f, 0.2f, 0.5f, 1.0f}, i == 27 ? 1u : 0u, 0u};
+        CHECK(luciora_frame_submit(token, &frame, &result) == LUCIORA_RUNTIME_OK && result.Presented);
+        CHECK(luciora_frame_submit(token, &frame, &result) == kInvalid);
     }
     luciora_latency_timing_sample samples[64]{};
     const auto expected = info.LowLatencySupported ? LUCIORA_RUNTIME_OK : LUCIORA_RUNTIME_UNSUPPORTED;
     CHECK(luciora_surface_get_latency_timings(surface, samples, 64, &count) == expected && count <= 64);
     pacing = {.WaitTimeoutMs = 100, .ReflexMode = LUCIORA_REFLEX_DISABLED, .Vsync = 1};
-    CHECK(luciora_surface_begin_frame(surface, &pacing, &id, &paced) == LUCIORA_RUNTIME_OK && id > previous && !paced);
+    CHECK(luciora_frame_begin(surface, &pacing, &token, &id, &paced) == LUCIORA_RUNTIME_OK && id > previous && !paced);
     CHECK(luciora_surface_set_latency_marker(surface, id, LUCIORA_SIMULATION_START) == LUCIORA_RUNTIME_OK);
     CHECK(luciora_surface_set_latency_marker(surface, id, LUCIORA_INPUT_SAMPLE) == LUCIORA_RUNTIME_OK);
     CHECK(luciora_surface_set_latency_marker(surface, id, LUCIORA_SIMULATION_END) == LUCIORA_RUNTIME_OK);
-    frame.FrameId = id;
-    frame.Pacing = pacing;
     frame.Flags = 0;
-    CHECK(luciora_surface_present(surface, &frame, &result) == LUCIORA_RUNTIME_OK && result.Presented);
-    CHECK(luciora_surface_present(surface, &frame, &result) == kInvalid);
+    CHECK(luciora_frame_submit(token, &frame, &result) == LUCIORA_RUNTIME_OK && result.Presented);
+    CHECK(luciora_frame_submit(token, &frame, &result) == kInvalid);
     CHECK(luciora_surface_set_latency_marker(surface, id, LUCIORA_INPUT_SAMPLE) == (info.LowLatencySupported ? kInvalid : LUCIORA_RUNTIME_UNSUPPORTED));
     previous = id;
     pacing = {.WaitTimeoutMs = 0, .ReflexMode = LUCIORA_REFLEX_DISABLED, .Vsync = 0};
-    CHECK(luciora_surface_begin_frame(surface, &pacing, &id, &paced) == LUCIORA_RUNTIME_OK && id > previous && !paced);
-    frame.FrameId = 0;
-    frame.Pacing = pacing;
-    CHECK(luciora_surface_present(surface, &frame, &result) == LUCIORA_RUNTIME_OK && result.Presented);
+    CHECK(luciora_frame_begin(surface, &pacing, &token, &id, &paced) == LUCIORA_RUNTIME_OK && !id && !paced);
+    CHECK(luciora_frame_submit(token, &frame, &result) == LUCIORA_RUNTIME_OK && result.Presented);
+
+    // Destroying a surface with an open frame must free the runtime's slot for its replacement.
+    CHECK(luciora_frame_begin(surface, &pacing, &token, &id, &paced) == LUCIORA_RUNTIME_OK);
+    owner.reset();
+    CHECK(luciora_surface_create(ctx, hwnd, &surface) == LUCIORA_RUNTIME_OK && surface);
+    owner.reset(surface);
+    CHECK(luciora_frame_begin(surface, &pacing, &token, &id, &paced) == LUCIORA_RUNTIME_OK);
+    CHECK(luciora_frame_submit(token, &frame, &result) == LUCIORA_RUNTIME_OK && result.Presented);
 }

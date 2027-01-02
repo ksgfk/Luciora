@@ -1,10 +1,12 @@
 {
   "required": true,
   "minVersion": "0.8.7",
-  "package": "dev.luciora.client.mixin",
+  "package": "dev.luciora.mixin",
+  "plugin": "dev.luciora.bootstrap.LucioraMixinPlugin",
   "compatibilityLevel": "JAVA_25",
   "client": [
-    "LevelExtractorMixin",
+    "TextureAtlasMixin",
+    "LevelExtractorAccessor",
     "MinecraftMixin",
     "SDLEventHandlerMixin",
     "GuiMixin",

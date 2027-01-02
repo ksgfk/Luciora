@@ -1,8 +1,9 @@
 package dev.luciora.harness.reflex;
 
-import dev.luciora.client.LucioraClientMod;
-import dev.luciora.client.reflex.ReflexController;
-import dev.luciora.client.reflex.ReflexMode;
+import dev.luciora.bootstrap.LucioraMod;
+import dev.luciora.config.ReflexMode;
+import dev.luciora.gui.LucioraVideoOptions.GraphicsApiChoice;
+import dev.luciora.latency.LatencyController;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -22,10 +23,11 @@ import net.minecraft.util.Util;
 
 /** Exercise the injected screen and vanilla buttons, including their real change listeners. */
 final class ReflexVideoSmoke {
+    private static final String GRAPHICS_API_KEY = "options.graphicsApi";
     private final VideoSettingsScreen screen;
     private final List<AbstractButton> buttons = new ArrayList<>();
 
-    ReflexVideoSmoke(Minecraft mc, ReflexController reflex) {
+    ReflexVideoSmoke(Minecraft mc, LatencyController reflex) {
         screen = new VideoSettingsScreen(mc.gui.screen(), mc, mc.options);
         mc.gui.setScreen(screen);
         screen.tick();
@@ -35,26 +37,23 @@ final class ReflexVideoSmoke {
         }
         check(list.findOption(mc.options.preferredGraphicsBackend()) == null && list.findOption(mc.options.preferDXGIPresent()) == null,
                 "vanilla presentation options still present");
-        var graphics = LucioraClientMod.client().config().graphics();
-        var backend = (CycleButton<?>) button("backend");
-        check(backend.active != graphics.overridden() && backend.getValue() == graphics.selected(), "backend selection");
+        var graphics = LucioraMod.config().graphics();
+        var backend = (CycleButton<?>) buttonByKey(GRAPHICS_API_KEY);
+        var expectedChoice = GraphicsApiChoice.from(graphics.selected(), mc.options.preferredGraphicsBackend().get());
+        check(backend.active != graphics.overridden() && backend.getValue() == expectedChoice, "backend selection");
         String tooltip = graphics.overridden() ? "backend.override" : "backend.tooltip";
-        check(hasTooltip(backend, "options.luciora.reflex." + tooltip, graphics.active().displayName()), "backend tooltip");
-        boolean running = reflex.benchmarks().active();
+        check(hasTooltip(backend, "options.luciora.graphics." + tooltip, graphics.active().label()), "backend tooltip");
         var mode = (CycleButton<?>) button("mode");
         check(mode.active == reflex.canChangeMode(), "mode availability");
         if (!reflex.isSupported()) check(mode.getValue() == ReflexMode.OFF, "unavailable mode must display Off");
-        if (reflex.status() != ReflexController.Status.READY) {
-            check(hasTooltip(mode, "options.luciora.reflex.status." + reflex.status().name().toLowerCase(Locale.ROOT),
+        if (reflex.status() != LatencyController.Status.READY) {
+            check(hasTooltip(mode, "options.luciora.latency.status." + reflex.status().name().toLowerCase(Locale.ROOT),
                     reflex.failureStatus()), "mode diagnostic: " + reflex.status());
         }
-        check(button("flash").active != running && button("overlay").active, "telemetry availability");
-        check(button(running ? "benchmark.cancel" : "benchmark").active == (running || reflex.canStartBenchmark(mc.level != null)),
-                "benchmark availability");
+        check(button("flash").active && button("overlay").active, "telemetry availability");
         check(!mc.options.isRestartRequiredToApplyVideoSettings(), "spurious restart warning");
         if (mc.level == null) {
-            check(hasTooltip(button("benchmark"), "options.luciora.reflex.benchmark.unavailable"), "main menu benchmark tooltip");
-            list.setScrollAmount(Math.max(0, 285 - list.getHeight()));
+            list.setScrollAmount(list.maxScrollAmount() / 2.0);
         }
     }
 
@@ -72,10 +71,10 @@ final class ReflexVideoSmoke {
             options.enableVsync().set(true);
             options.framerateLimit().set(Options.UNLIMITED_FRAMERATE_CUTOFF);
             screen.tick();
-            check(hasTooltip(button("mode"), "options.luciora.reflex.mode.vsync"), "missing VSync hint");
+            check(hasTooltip(button("mode"), "options.luciora.latency.mode.vsync"), "missing VSync hint");
             options.framerateLimit().set(120);
             screen.tick();
-            check(!hasTooltip(button("mode"), "options.luciora.reflex.mode.vsync"), "stale VSync hint");
+            check(!hasTooltip(button("mode"), "options.luciora.latency.mode.vsync"), "stale VSync hint");
         } finally {
             options.enableVsync().set(vsync);
             options.framerateLimit().set(limit);
@@ -84,7 +83,10 @@ final class ReflexVideoSmoke {
     }
 
     private AbstractButton button(String suffix) {
-        String key = "options.luciora.reflex." + suffix;
+        return buttonByKey("options.luciora.latency." + suffix);
+    }
+
+    private AbstractButton buttonByKey(String key) {
         String label = Component.translatable(key).getString();
         check(!label.equals(key), "missing translation: " + key);
         return buttons.stream().filter(button -> button.getMessage().getString().contains(label)).findFirst()
@@ -97,35 +99,48 @@ final class ReflexVideoSmoke {
         check(cycle.getValue().equals(value), "cannot select " + key + ": " + value);
     }
 
-    void press(String key) {
-        check(button(key).keyPressed(new KeyEvent(40, 0, 0, false)), "disabled button: " + key);
+    void press(String suffix) {
+        pressKey("options.luciora.latency." + suffix);
+    }
+
+    private void pressKey(String key) {
+        check(buttonByKey(key).keyPressed(new KeyEvent(40, 0, 0, false)), "disabled button: " + key);
     }
 
     void togglePcl(Minecraft mc, boolean restart) {
         if (Util.getPlatform() != Util.OS.WINDOWS) return;
         press("pcl");
-        checkRestart(mc, "pcl", restart);
+        checkRestart(mc, "options.luciora.latency.pcl", restart);
     }
 
     void verifyBackend(Minecraft mc) {
-        var config = LucioraClientMod.client().config();
+        var config = LucioraMod.config();
         var graphics = config.graphics();
         if (graphics.overridden()) return;
         var active = graphics.active();
         var preference = mc.options.preferredGraphicsBackend().get();
         boolean dxgi = mc.options.preferDXGIPresent().get();
+        int choices = GraphicsApiChoice.values().length;
         try {
-            press("backend");
-            checkRestart(mc, "backend", true);
-            check(graphics.selected() != active && graphics.active() == active && mc.windowSurface().isDXGI() == active.usesDxgi(),
-                    "backend changed before restart");
-            press("backend");
-            checkRestart(mc, "backend", false);
-            check(preference == mc.options.preferredGraphicsBackend().get() && dxgi == mc.options.preferDXGIPresent().get(), "vanilla preference changed");
+            for (int i = 1; i < choices; i++) {
+                pressKey(GRAPHICS_API_KEY);
+                checkRestart(mc, GRAPHICS_API_KEY, true);
+                check(graphics.active() == active && mc.windowSurface().isDXGI() == active.usesDxgi(),
+                        "backend changed before restart");
+            }
+            pressKey(GRAPHICS_API_KEY);
+            checkRestart(mc, GRAPHICS_API_KEY, false);
+            check(graphics.selected() == active, "did not return to active backend");
+            check(preference == mc.options.preferredGraphicsBackend().get() && dxgi == mc.options.preferDXGIPresent().get(),
+                    "vanilla preference changed");
         } finally {
             if (graphics.selected() != active) {
                 graphics.select(active);
                 config.save();
+            }
+            if (mc.options.preferredGraphicsBackend().get() != preference) {
+                mc.options.preferredGraphicsBackend().set(preference);
+                mc.options.save();
             }
         }
     }
@@ -135,7 +150,7 @@ final class ReflexVideoSmoke {
         boolean banner = screen.children().stream().anyMatch(child -> child instanceof StringWidget text && text.isVisible()
                 && text.getMessage().getString().equals(Component.translatable("options.restartRequired").getString()));
         check(mc.options.isRestartRequiredToApplyVideoSettings() == restart && banner == restart, key + " restart banner");
-        check(hasTooltip(button(key), "options.needsRestart") == restart, key + " restart tooltip");
+        check(hasTooltip(buttonByKey(key), "options.needsRestart") == restart, key + " restart tooltip");
     }
 
     private static void check(boolean condition, String message) {

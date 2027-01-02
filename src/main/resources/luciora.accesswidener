@@ -1,0 +1,21 @@
+accessWidener v2 official
+accessible field net/minecraft/client/Minecraft deltaTracker Lnet/minecraft/client/DeltaTracker$Timer;
+accessible field net/minecraft/client/Minecraft windowSurfaceNeedsReconfiguring Z
+accessible field net/minecraft/client/Minecraft frames I
+accessible field net/minecraft/client/Minecraft fps I
+accessible field net/minecraft/client/Minecraft lastTime J
+accessible field net/minecraft/client/Minecraft lastNanoTime J
+accessible field net/minecraft/client/Minecraft frameTimeNs J
+accessible method net/minecraft/client/Minecraft pauseIfInactive ()V
+accessible method net/minecraft/client/Minecraft pick (F)V
+accessible field net/minecraft/client/Options preferredGraphicsBackendFromStartup Lnet/minecraft/client/PreferredGraphicsApi;
+accessible field net/minecraft/client/renderer/texture/TextureAtlasSprite padding I
+accessible field net/minecraft/client/renderer/texture/SpriteContents byMipLevel [Lcom/mojang/blaze3d/platform/NativeImage;
+accessible field net/minecraft/client/renderer/texture/SpriteContents animatedTexture Lnet/minecraft/client/renderer/texture/SpriteContents$AnimatedTexture;
+accessible class net/minecraft/client/renderer/texture/SpriteContents$AnimatedTexture
+accessible field net/minecraft/client/renderer/texture/SpriteContents$AnimatedTexture frames Ljava/util/List;
+accessible field net/minecraft/client/renderer/texture/SpriteContents$AnimatedTexture interpolateFrames Z
+accessible class net/minecraft/client/renderer/texture/SpriteContents$FrameInfo
+accessible field net/minecraft/client/renderer/texture/SpriteContents$AnimationState frame I
+accessible field net/minecraft/client/renderer/texture/SpriteContents$AnimationState subFrame I
+accessible method net/minecraft/client/renderer/texture/SpriteContents$AnimationState <init> (Lnet/minecraft/client/renderer/texture/SpriteContents;Lnet/minecraft/client/renderer/texture/SpriteContents$AnimatedTexture;Lit/unimi/dsi/fastutil/ints/Int2ObjectMap;[Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;)V

@@ -9,22 +9,11 @@ base {
 
 def gameRunDir = localConfig('gameRunDir', 'run')
 def harnessRunDir = localConfig('harnessRunDir', 'runs/harness')
-def legacySmoke = localConfig('lucioraSmoke', 'false').toBoolean()
-def legacyBenchmark = localConfig('lucioraBenchmark', 'false').toBoolean()
-if (legacySmoke && legacyBenchmark) {
-    throw new GradleException('Choose either lucioraSmoke or lucioraBenchmark, not both.')
-}
-def legacyMode = legacySmoke ? 'smoke' : legacyBenchmark ? 'benchmark' : null
-gradle.taskGraph.whenReady { graph ->
-    if (graph.hasTask(':runSmoke') && graph.hasTask(':runBenchmark')) {
-        throw new GradleException('Choose either runSmoke or runBenchmark, not both.')
-    }
-}
 def windows = System.getProperty('os.name').startsWith('Windows')
 def variant = localConfig('lucioraNativeVariant', 'Release')
 def graphicsBackend = localConfig('lucioraBackend')?.toUpperCase(Locale.ROOT)
-if (graphicsBackend && graphicsBackend !in ['VULKAN', 'D3D12']) {
-    throw new GradleException('lucioraBackend must be VULKAN or D3D12.')
+if (graphicsBackend && graphicsBackend !in ['VANILLA', 'VULKAN', 'D3D12']) {
+    throw new GradleException('lucioraBackend must be VANILLA, VULKAN, or D3D12.')
 }
 def nativeToolchain = windows ? localConfig('lucioraNativeToolchain', 'clang-cl').replace('-', '') : 'clangcl'
 def runtimeFile = file("build/luciora_native/windows-x64-${nativeToolchain}/${variant}/native/runtime/luciora-runtime.dll")
@@ -64,6 +53,7 @@ def mainClasses = sourceSets.main.java.classesDirectory
 def clientResources = sourceSets.client.output.resourcesDir
 
 loom {
+    accessWidenerPath = file('src/main/resources/luciora.accesswidener')
     mods {
         luciora {
             sourceSet sourceSets.main
@@ -77,14 +67,10 @@ loom {
     runs {
         remove server
         smoke { client() }
-        benchmark { client() }
         configureEach { run ->
-            def mode = run.name == 'client' ? legacyMode : run.name
-            def dir = file(mode ? harnessRunDir : gameRunDir)
-            if (mode && run.name == 'client' && providers.gradleProperty('gameRunDir').isPresent()) {
-                dir = file(gameRunDir) // Existing runClient -PlucioraSmoke/-PlucioraBenchmark invocations.
-            }
-            def world = localConfig('lucioraWorld', mode ? 'LucioraTest' : null)
+            def smokeRun = run.name == 'smoke'
+            def dir = file(smokeRun ? harnessRunDir : gameRunDir)
+            def world = localConfig('lucioraWorld', smokeRun ? 'LucioraTest' : null)
             run.displayName.set("Minecraft ${run.name.capitalize()} (Luciora)")
             run.generateRunConfig.set(true)
             run.runDirectory.set(dir)
@@ -102,22 +88,21 @@ loom {
             if (localConfig('lucioraValidation', 'false').toBoolean()) {
                 run.systemProperties.put('luciora.validation', 'true')
             }
-            if (mode) {
+            if (smokeRun) {
                 run.sourceSet.set('harness')
                 run.programArguments.add('--offlineDeveloperMode')
-                run.systemProperties.put('luciora.harness', mode)
+                run.systemProperties.put('luciora.harness', 'smoke')
                 def result = new File(dir, 'luciora-harness.txt')
                 def save = new File(dir, "saves/${world}/level.dat")
                 run.task { launch ->
                     launch.doFirst {
-                        if (legacyMode && legacyMode != mode) throw new GradleException("Conflicting harness modes: $legacyMode and $mode")
                         if (!save.isFile()) throw new GradleException("Missing test world: $save. Use a copy of a world in the harness directory.")
                         java.nio.file.Files.deleteIfExists(result.toPath())
                     }
                     launch.doLast {
                         def status = result.isFile() ? result.text.trim() : 'missing result file'
-                        if (status != "PASS $mode") {
-                            throw new GradleException("Luciora $mode failed ($status). See $dir/logs/latest.log")
+                        if (status != 'PASS smoke') {
+                            throw new GradleException("Luciora smoke failed ($status). See $dir/logs/latest.log")
                         }
                     }
                 }
@@ -192,8 +177,10 @@ def verifyProductionJar = tasks.register('verifyProductionJar') {
     doLast {
         def forbiddenPrefixes = [
             'dev/luciora/harness/',
-            'dev/luciora/client/mixin/Vulkan',
-            'dev/luciora/client/reflex/VulkanReflex',
+            'dev/luciora/client/',
+            'dev/luciora/diagnostics/',
+            'dev/luciora/mixin/Vulkan',
+            'dev/luciora/latency/VulkanReflex',
             'META-INF/luciora/natives/linux-x64/',
             'org/junit/',
             'org/opentest4j/',
@@ -227,6 +214,12 @@ def verifyProductionJar = tasks.register('verifyProductionJar') {
                         if (!entry || entry.size <= 0) violations.add("${archive.name}: missing or empty ${dll}")
                     }
                 }
+                if (archive == prodJar.get().asFile) {
+                    ['fabric.mod.json', 'luciora.client.mixins.json', 'luciora.accesswidener',
+                     'dev/luciora/bootstrap/LucioraMod.class', 'dev/luciora/bootstrap/LucioraMixinPlugin.class'].each { path ->
+                        if (!zip.getEntry(path)) violations.add("${archive.name}: missing ${path}")
+                    }
+                }
                 def entries = zip.entries()
                 while (entries.hasMoreElements()) {
                     def entry = entries.nextElement()
@@ -245,8 +238,19 @@ def verifyProductionJar = tasks.register('verifyProductionJar') {
                         }
                         if (name == 'fabric.mod.json') {
                             def mod = new groovy.json.JsonSlurper().parseText(text)
-                            if (mod.id != 'luciora') {
-                                violations.add("${archive.name}: fabric.mod.json has unexpected id '${mod.id}'")
+                            if (mod.id != 'luciora' || mod.entrypoints?.client != ['dev.luciora.bootstrap.LucioraMod'] ||
+                                    mod.accessWidener != 'luciora.accesswidener' || mod.mixins != ['luciora.client.mixins.json']) {
+                                violations.add("${archive.name}: invalid Luciora mod registration")
+                            }
+                        } else {
+                            def mixins = new groovy.json.JsonSlurper().parseText(text)
+                            if (mixins.package != 'dev.luciora.mixin' || mixins.plugin != 'dev.luciora.bootstrap.LucioraMixinPlugin') {
+                                violations.add("${archive.name}: invalid Luciora mixin registration")
+                            }
+                            if (archive == prodJar.get().asFile) {
+                                mixins.client.each { mixin ->
+                                    if (!zip.getEntry("dev/luciora/mixin/${mixin}.class")) violations.add("${archive.name}: missing ${mixin}")
+                                }
                             }
                         }
                     }
@@ -279,6 +283,10 @@ tasks.withType(ProcessResources).configureEach {
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(25)
     withSourcesJar()
+}
+
+tasks.named('sourcesJar', Jar) {
+    includeEmptyDirs = false
 }
 
 checkstyle {

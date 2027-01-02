@@ -1,0 +1,4 @@
+add_library(luciora_resources STATIC src/resource_warehouse.cpp)
+target_include_directories(luciora_resources PUBLIC include)
+target_link_libraries(luciora_resources PUBLIC RadRay::runtime)
+set_target_properties(luciora_resources PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)

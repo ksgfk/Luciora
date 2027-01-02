@@ -1,5 +1,8 @@
-#include "../src/shader_binder.h"
-#include "../src/raster_limits.h"
+#include <luciora/core/shader_binder.h>
+#include <luciora/core/raster_limits.h>
+#include <luciora/resources/resource_warehouse.h>
+#include "features/ui_feature.h"
+#include "resource_handles.h"
 
 #include <radray/runtime/frame_scheduler.h>
 #include <radray/runtime/readback_queue.h>
@@ -165,21 +168,26 @@ struct Draws {
 
 class Offscreen final : public RenderGraphFramePipeline {
 public:
-    Offscreen(DeviceContext& device, const Programs& programs, AsyncReadbackQueue& reads)
-        : RenderGraphFramePipeline(device, 2), _programs(programs), _reads(reads), _flip(ndcYFlip(device.GetDevice().GetBackend())) {}
+    Offscreen(DeviceContext& device, const Programs& programs, AsyncReadbackQueue& reads, luciora::ResourceWarehouse& resources)
+        : RenderGraphFramePipeline(device, 2), _programs(programs), _reads(reads), _resources(resources), _flip(ndcYFlip(device.GetDevice().GetBackend())) {}
     bool Built{};
+    luciora::TextureViewRecord* Face{};
+    luciora::UiFeature* Ui{};
+    luciora::UiPacket Packet;
 
 private:
     const Programs& _programs;
     AsyncReadbackQueue& _reads;
+    luciora::ResourceWarehouse& _resources;
     float _flip;
     uint64_t _request{};
 
     void Wait(FrameSlot& slot) noexcept override { slot.GetQueue().Wait(); }
     void ExtractFrameData(FrameSlot&) noexcept override {}
-    void SetupGraph(RDGBuilder& graph, FrameSlot&) noexcept override {
+    void SetupGraph(RDGBuilder& graph, FrameSlot& slot) noexcept override {
         Built = false;
         try {
+            _resources.RecordPendingUploads(graph);
             Built = Build(graph);
         } catch (const std::exception& error) {
             std::fprintf(stderr, "Raster graph setup failed: %s\n", error.what());
@@ -191,6 +199,10 @@ private:
         _reads.BeginFrame();
         const auto target = graph.CreateTexture({gpu::TextureDimension::Dim2D, kWidth, kHeight, 1, 1, 1, kFormat,
                                                  gpu::MemoryType::DeviceLocal, gpu::TextureUse::RenderTarget | gpu::TextureUse::CopySource});
+        if (Ui) {
+            CHECK(Packet.Fits(kWidth, kHeight) && Ui->Render(graph, _resources, target, {}, Packet));
+            return _reads.EnqueueTexture(graph, _request, target);
+        }
         const auto image = graph.CreateTexture({gpu::TextureDimension::Dim2D, 4, 4, 1, 2, 1, kFormat,
                                                 gpu::MemoryType::DeviceLocal, gpu::TextureUse::UnorderedAccess | gpu::TextureUse::Resource});
         const auto depth = graph.CreateTexture({gpu::TextureDimension::Dim2D, 4, 4, 1, 1, 1, gpu::TextureFormat::D24_UNORM_S8_UINT,
@@ -236,13 +248,16 @@ private:
         graph.AddRasterPass("Mesh and UAVs", std::move(first), setupMesh, recordMesh, prepareMesh);
 
         Draws draws{GlobalArgPacker{*_programs.Pull}, GlobalArgPacker{*_programs.Pull}, ib};
+        const auto rightImage = Face ? _resources.ImportToGraph(graph, *Face) : image;
+        const auto desc = graph.GetTextureDescriptor(rightImage);
+        CHECK(desc && desc->Dim == gpu::TextureDimension::Dim2D && desc->DepthOrArraySize == 1);
         for (auto* args : {&draws.Left, &draws.Right}) {
             CHECK(args->SetBuffer(0, vertices, {sizeof(PullVertex), 4 * sizeof(PullVertex)}) && args->Set(1, _flip));
             CHECK(args->SetTexture(2, image, 1) && args->SetBuffer(3, weights, {4, 4}));
             CHECK(!args->Upload(graph));  // Missing intensity. Retry with the original nonzero buffer subranges.
             CHECK(args->Set(4, args == &draws.Left ? 1.f : float(_request) * .25f));
             CHECK(args->SetTexture(2, depth) && !args->Upload(graph));
-            CHECK(args->SetTexture(2, image, 1) && args->Upload(graph));
+            CHECK(args->SetTexture(2, args == &draws.Right ? rightImage : image, 1) && args->Upload(graph));
             CHECK(!args->Set(1, 0.f) && !args->SetBuffer(0, vertices) && !args->SetTexture(2, depth) && !args->Upload(graph));
         }
         auto setupPull = [&](RDGRasterPassBuilder& pass, Draws& data) {
@@ -279,14 +294,37 @@ bool Run(gpu::GpuBackend backend) {
     Programs programs;
     CHECK(programs.Compile(*binder, backend));
     AsyncReadbackQueue reads{device->GetDevice()};
-    auto pipeline = radray::make_unique<Offscreen>(*device, programs, reads);
+    using namespace luciora;
+    ResourceWarehouse resources{*device, true};
+    UiFeature feature{*binder, device->GetDevice()};
+    auto pipeline = radray::make_unique<Offscreen>(*device, programs, reads, resources);
     auto* offscreen = pipeline.get();
     auto scheduler = FrameScheduler::Create(*device, std::move(pipeline), 2).Release();
     CHECK(scheduler);
+    const TextureRegion region{1, 5, 0, 0, 2, 2};
+    std::array<uint32_t, 4> colors{};
     for (unsigned i = 1; i <= 4; ++i) {
+        if (i == 3) {
+            // Sample mip 1 of a nonzero face in the same graph as its upload, then reuse the cached face in frame 4.
+            const TextureDesc cube{4, 4, 6, 2, gpu::TextureFormat::RGBA8_UNORM};
+            const TextureViewDesc face{1, 1, 5, 1};
+            TextureRecord* texture{};
+            CHECK(resources.Create(cube, texture) == ResourceStatus::Ok);
+            CHECK(resources.CreateView(*texture, face, offscreen->Face) == ResourceStatus::Ok);
+            colors.fill(0xff008040);
+            CHECK(resources.Upload(*scheduler, *texture, region, colors.data(), sizeof(colors), 8) == ResourceStatus::Ok);
+            texture->Close();
+        }
+        if (i == 4) {
+            auto& slot = scheduler->BeginFrame();
+            CHECK(resources.Readback(*scheduler, *offscreen->Face, region, colors.data(), sizeof(colors)) == ResourceStatus::Error);
+            CHECK(scheduler->GetCurrentSlot().Get() == &slot);
+        }
         CHECK(scheduler->RunFrame() == FrameRunResult::Submitted && offscreen->Built);
         reads.MarkSubmitted(i);
     }
+    offscreen->Face->Release();
+    offscreen->Face = nullptr;
     scheduler->WaitIdle();
     for (unsigned i = 1; i <= 4; ++i) {
         ReadbackResultInfo info{};
@@ -301,8 +339,78 @@ bool Run(gpu::GpuBackend backend) {
         };
         CHECK(pixel(0, 0, 0, 0, 255));
         CHECK(pixel(3, 0, 191, 64, 48));
-        CHECK(pixel(9, 0, 48 * i, 16 * i, 143));
+        if (i < 3)
+            CHECK(pixel(9, 0, 48 * i, 16 * i, 143));
+        else
+            CHECK(pixel(9, 0, 16 * i, 32 * i, 143));
         CHECK(pixel(3, 7, 0, 0, 0) && pixel(9, 7, 0, 0, 0));
+    }
+    const TextureDesc cube{1, 1, 6, 1, gpu::TextureFormat::RGBA8_UNORM};
+    TextureRecord* pano{};
+    CHECK(resources.Create(cube, pano) == ResourceStatus::Ok);
+    for (uint32_t layer = 0; layer < 6; ++layer) {
+        const TextureRegion face{0, layer, 0, 0, 1, 1};
+        const auto color = 0xff000000u | (layer << 20);
+        CHECK(resources.Upload(*scheduler, *pano, face, &color, 4, 4) == ResourceStatus::Ok);
+    }
+    const TextureDesc glyphDesc{2, 1, 1, 1, gpu::TextureFormat::R8_UNORM};
+    const TextureRegion glyphRegion{0, 0, 0, 0, 2, 1};
+    const TextureViewDesc viewDesc{0, 1, 0, 1};
+    const uint8_t coverage[]{16, 192};
+    TextureRecord* glyph{};
+    TextureViewRecord* view{};
+    CHECK(resources.Create(glyphDesc, glyph) == ResourceStatus::Ok);
+    CHECK(resources.CreateView(*glyph, viewDesc, view) == ResourceStatus::Ok);
+    CHECK(resources.Upload(*scheduler, *glyph, glyphRegion, coverage, sizeof(coverage), 2) == ResourceStatus::Ok);
+    glyph->Close();
+    std::array<luciora_ui_vertex, 8> quad{{{0, 0}, {0, 8}, {16, 8}, {16, 0}, {12, 0, 1}, {12, 4, 1}, {16, 4, 2}, {16, 0, 2}}};
+    for (size_t i = 0; i < quad.size(); ++i) quad[i].Color = i < 4 ? 0x800000ff : 0xffffffff;
+    std::array<luciora_ui_batch, 6> batches{};
+    for (uint32_t i = 0; i < 5; ++i) batches[i] = {nullptr, int32_t(i * 2), 0, 2, 4, 0, 1, i, 0};
+    batches[5] = {handle(view), 12, 0, 4, 4, 1, 1, LUCIORA_UI_OPAQUE, LUCIORA_UI_GRAYSCALE | LUCIORA_UI_REPEAT};
+    luciora_ui_frame_desc ui{.PanoramaTexture = handle(pano), .VertexCount = 8, .Vertices = quad.data(), .Batches = batches.data(), .BatchCount = 6};
+    ui.VertexCount = 4;
+    CHECK(!offscreen->Packet.Snapshot(resources, ui));
+    ui.VertexCount = 8;
+    batches[5].ScissorX = -1;
+    CHECK(!offscreen->Packet.Snapshot(resources, ui));
+    batches[5].ScissorX = 12;
+    offscreen->Ui = &feature;
+    for (uint32_t i = 5; i <= 7; ++i) {
+        if (i == 6) {
+            ui.BlurRadius = 1;
+            ui.BlurSplitBatch = 1;
+        } else if (i == 7) {
+            ui.BlurRadius = 0;
+            ui.PanoramaSpinDegrees = 90;
+        }
+        CHECK(offscreen->Packet.Snapshot(resources, ui));
+        CHECK(!offscreen->Packet.Snapshot(resources, ui) && !offscreen->Packet.Fits(15, 8));
+        if (i == 7) {
+            view->Release();
+            pano->Close();
+            batches = {};
+            quad = {};
+            ui = {};
+        }
+        CHECK(scheduler->RunFrame() == FrameRunResult::Submitted && offscreen->Built);
+        offscreen->Packet.Reset();
+        reads.MarkSubmitted(i);
+        scheduler->WaitIdle();
+        ReadbackResultInfo info{};
+        std::array<uint32_t, kWidth * kHeight> pixels{};
+        CHECK(reads.Poll(i, i, info, reinterpret_cast<std::byte*>(pixels.data()), sizeof(pixels)) == ReadbackStatus::Ready);
+        // Mip zero, repeat across U=1, discard low coverage, replicate R into all four channels.
+        CHECK((pixels[12] >> 24) == 255 && pixels[14] == 0xc0c0c0c0);
+        if (i == 5) {
+            CHECK(pixels[6 * kWidth + 8] == 0xff400000 && pixels[6 * kWidth] == 0xff100000 && pixels[6 * kWidth + 15] == 0xff000000);
+            CHECK((pixels[0] & 255) == 128 && (pixels[2] & 255) == 128 && (pixels[4] & 255) == 255 && pixels[6] == 0x800000ff && (pixels[8] & 255) == 255);
+        } else if (i == 6) {
+            CHECK((pixels[4 * kWidth] & 255) > 0 && (pixels[4 * kWidth] & 255) < 128 && pixels[6] == 0x800000ff);
+        } else {
+            // A quarter turn moves the central ray from +Z to -X.
+            CHECK(pixels[6 * kWidth + 8] == 0xff100000);
+        }
     }
     return true;
 }

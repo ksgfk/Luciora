@@ -1,0 +1,21 @@
+package dev.luciora.mixin;
+
+import com.llamalad7.mixinextras.sugar.Local;
+import dev.luciora.bootstrap.LucioraMod;
+import dev.luciora.gui.LatencyHudOverlay;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(Gui.class)
+abstract class GuiMixin {
+
+    @Inject(method = "extractRenderState", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/GuiGraphicsExtractor;applyCursor(Lcom/mojang/blaze3d/platform/Window;)V"))
+    private void luciora$extract(CallbackInfo ci, @Local GuiGraphicsExtractor graphics) {
+        LatencyHudOverlay.extract(Minecraft.getInstance(), graphics, LucioraMod.session().latency());
+    }
+}

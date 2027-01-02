@@ -1,10 +1,9 @@
 package dev.luciora.harness;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import dev.luciora.client.LucioraClientMod;
-import dev.luciora.client.reflex.ReflexController;
-import dev.luciora.harness.reflex.ReflexBenchmarkRunner;
+import dev.luciora.bootstrap.LucioraMod;
 import dev.luciora.harness.reflex.ReflexSmokeTest;
+import dev.luciora.latency.LatencyController;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,13 +18,6 @@ import org.slf4j.LoggerFactory;
 public final class LucioraHarness implements ClientModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger("LucioraHarness");
 
-    public interface Task {
-        void beforePoll(Minecraft mc);
-        default void afterBegin(Minecraft mc) {}
-        default void afterPoll(Minecraft mc) {}
-        void onStopping(Minecraft mc);
-    }
-
     public interface ResultSink {
         void pass(Minecraft mc, String detail);
         void fail(Minecraft mc, String reason);
@@ -38,48 +30,36 @@ public final class LucioraHarness implements ClientModInitializer {
             LOGGER.warn("Luciora Harness loaded without -Dluciora.harness; staying idle");
             return;
         }
-        String mode = requested.trim();
-        ReflexController reflex = LucioraClientMod.client().reflex();
-        Session session = new Session(mode, reflex);
+        if (!requested.trim().equals("smoke")) throw new IllegalStateException("Unknown luciora.harness mode: " + requested);
+        LatencyController reflex = LucioraMod.latencyOrNull();
+        if (reflex == null) throw new IllegalStateException("Luciora smoke mode requires VULKAN or D3D12 backend");
+        Session session = new Session(reflex);
         reflex.setPollHook(session);
         ClientLifecycleEvents.CLIENT_STOPPING.register(session::onStopping);
-        LOGGER.info("Luciora Harness active in {} mode", mode);
+        LOGGER.info("Luciora Harness active in smoke mode");
     }
 
-    private static final class Session implements ReflexController.PollHook {
-        private final String mode;
-        private final ReflexController reflex;
-        private final Task task;
+    private static final class Session implements LatencyController.PollHook, ResultSink {
+        private final LatencyController reflex;
+        private final ReflexSmokeTest task;
         private boolean finished;
         private boolean checkedBackend;
 
-        Session(String mode, ReflexController reflex) {
-            this.mode = mode;
+        Session(LatencyController reflex) {
             this.reflex = reflex;
-            ResultSink sink = new ResultSink() {
-                @Override
-                public void pass(Minecraft mc, String detail) {
-                    complete(mc, true, detail);
-                }
-
-                @Override
-                public void fail(Minecraft mc, String reason) {
-                    complete(mc, false, reason);
-                }
-            };
-            this.task = switch (mode) {
-                case "smoke" -> new ReflexSmokeTest(reflex, sink);
-                case "benchmark" -> new ReflexBenchmarkRunner(reflex, sink);
-                default -> throw new IllegalStateException("Unknown luciora.harness mode: " + mode);
-            };
+            this.task = new ReflexSmokeTest(reflex, this);
         }
 
+        @Override public void pass(Minecraft mc, String detail) { complete(mc, true, detail); }
+        @Override public void fail(Minecraft mc, String reason) { complete(mc, false, reason); }
+
         @Override
-        public void beforePoll(Minecraft mc) {
+        public void beforePoll() {
+            var mc = Minecraft.getInstance();
             if (finished) return;
             try {
                 if (!checkedBackend) {
-                    var backend = LucioraClientMod.client().config().graphics().active();
+                    var backend = LucioraMod.config().graphics().active();
                     var info = RenderSystem.getDevice().getDeviceInfo();
                     boolean vulkanWindow = (SDLVideo.SDL_GetWindowFlags(mc.getWindow().handle()) & SDLVideo.SDL_WINDOW_VULKAN) != 0;
                     if (vulkanWindow == backend.usesDxgi() || mc.windowSurface().isDXGI() != backend.usesDxgi()
@@ -98,20 +78,11 @@ public final class LucioraHarness implements ClientModInitializer {
         }
 
         @Override
-        public void afterBegin(Minecraft mc) {
+        public void afterBegin() {
+            var mc = Minecraft.getInstance();
             if (finished) return;
             try {
                 task.afterBegin(mc);
-            } catch (RuntimeException failure) {
-                abort(mc, failure);
-            }
-        }
-
-        @Override
-        public void afterPoll(Minecraft mc) {
-            if (finished) return;
-            try {
-                task.afterPoll(mc);
             } catch (RuntimeException failure) {
                 abort(mc, failure);
             }
@@ -127,7 +98,7 @@ public final class LucioraHarness implements ClientModInitializer {
         }
 
         private void abort(Minecraft mc, RuntimeException failure) {
-            LOGGER.error("Luciora {} harness threw an exception", mode, failure);
+            LOGGER.error("Luciora smoke harness threw an exception", failure);
             try {
                 task.onStopping(mc);
             } finally {
@@ -139,8 +110,8 @@ public final class LucioraHarness implements ClientModInitializer {
         private void complete(Minecraft mc, boolean passed, String message) {
             if (finished) return;
             finished = true;
-            reflex.setPollHook(ReflexController.PollHook.NOOP);
-            String line = passed ? "PASS " + mode : "FAIL " + mode + ": " + sanitize(message);
+            reflex.setPollHook(LatencyController.PollHook.NOOP);
+            String line = passed ? "PASS smoke" : "FAIL smoke: " + sanitize(message);
             if (passed) LOGGER.info("{} ({})", line, message);
             else LOGGER.error("{}", line);
             if (mc == null || mc.gameDirectory == null) return;

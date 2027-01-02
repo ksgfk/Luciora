@@ -20,6 +20,28 @@
         <module name="ImportControl">
             <property name="file" value="${config_loc}/import-control.xml"/>
         </module>
+        <!-- Require imports so fully qualified references cannot bypass ImportControl. -->
+        <module name="MatchXpath">
+            <property name="query" value="//DOT[not(ancestor::IMPORT or ancestor::STATIC_IMPORT or ancestor::PACKAGE_DEF) and
+                ((IDENT[@text='dev'] and IDENT[@text='luciora']) or (IDENT[@text='net'] and IDENT[@text='minecraft']) or
+                 (IDENT[@text='com'] and IDENT[@text='mojang']) or (IDENT[@text='org'] and IDENT[@text='lwjgl']) or
+                 (DOT[IDENT[@text='java'] and IDENT[@text='lang']] and IDENT[@text='foreign']))]"/>
+            <message key="matchxpath.match" value="Use an import for this dependency so ImportControl can verify the package boundary."/>
+        </module>
+        <module name="MatchXpath">
+            <property name="query" value="/COMPILATION_UNIT[PACKAGE_DEF//IDENT[@text='mixin']]//OBJBLOCK/VARIABLE_DEF[not(MODIFIERS/ANNOTATION/IDENT[@text='Shadow'])]"/>
+            <message key="matchxpath.match" value="Mixin fields must shadow existing game state. Keep owned state in the delegated feature."/>
+        </module>
+        <module name="MatchXpath">
+            <property name="query" value="/COMPILATION_UNIT[PACKAGE_DEF//IDENT[@text='mixin']]//METHOD_DEF/SLIST[
+                count(*[not(self::SEMI or self::RCURLY)]) != 1 or not(EXPR/METHOD_CALL or LITERAL_RETURN/EXPR/METHOD_CALL)]"/>
+            <message key="matchxpath.match" value="Delegate each mixin hook to a single method call."/>
+        </module>
+        <module name="MatchXpath">
+            <property name="query" value="/COMPILATION_UNIT[PACKAGE_DEF//IDENT[@text='render']]//METHOD_CALL/DOT/IDENT[
+                @text='asSlice' or @text='asByteBuffer' or @text='reinterpret' or @text='getAtIndex' or @text='setAtIndex']"/>
+            <message key="matchxpath.match" value="Keep native buffer addressing in bridge layouts."/>
+        </module>
 
         <!-- Naming -->
         <module name="PackageName">

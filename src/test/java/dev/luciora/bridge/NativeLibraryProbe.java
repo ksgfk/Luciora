@@ -8,8 +8,8 @@ final class NativeLibraryProbe {
 
     public static void main(String[] args) throws Exception {
         if (System.getProperty("luciora.runtime") != null) throw new AssertionError("Unexpected runtime override");
-        try (var bridge = new RuntimeBridge(Path.of(args[0]))) {
-            bridge.destroySurface(0);
+        try (var bridge = new NativeRuntime(Path.of(args[0]))) {
+            bridge.surface().destroySurface(0);
         }
     }
 }

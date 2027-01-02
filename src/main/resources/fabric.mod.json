@@ -6,6 +6,7 @@
   "icon": "assets/luciora/icon.png",
   "description": "Minecraft 26.4.1 Fabric client mod.",
   "environment": "client",
+  "accessWidener": "luciora.accesswidener",
   "mixins": ["luciora.client.mixins.json"],
   "depends": {
     "fabricloader": ">=${loader_version}",
@@ -14,6 +15,6 @@
     "fabric-api": ">=${fabric_api_min_version}"
   },
   "entrypoints": {
-    "client": ["dev.luciora.client.LucioraClientMod"]
+    "client": ["dev.luciora.bootstrap.LucioraMod"]
   }
 }

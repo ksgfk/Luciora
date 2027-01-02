@@ -2,30 +2,33 @@ package dev.luciora.harness.reflex;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.device.GpuSurface;
-import dev.luciora.client.LucioraClientMod;
-import dev.luciora.client.config.LucioraConfig.ReflexOverlayMode;
-import dev.luciora.client.reflex.ReflexController;
-import dev.luciora.client.reflex.ReflexMode;
-import dev.luciora.client.renderpearl.LucioraGpuSurface;
-import dev.luciora.diagnostics.LatencySample.Metric;
+import dev.luciora.bootstrap.LucioraMod;
+import dev.luciora.config.LatencyOverlayMode;
+import dev.luciora.config.ReflexMode;
 import dev.luciora.harness.LucioraHarness;
+import dev.luciora.harness.TextureSmoke;
+import dev.luciora.latency.LatencyController;
+import dev.luciora.latency.LatencySample.Metric;
+import dev.luciora.rhi.LucioraGpuSurface;
 import java.util.Objects;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.options.OptionsScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.sdl.SDLVideo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public final class ReflexSmokeTest implements LucioraHarness.Task {
+public final class ReflexSmokeTest {
     private static final Logger LOGGER = LoggerFactory.getLogger("LucioraHarness");
     private static final long LOAD_TIMEOUT_NS = 90_000_000_000L;
     private static final long RUN_TIMEOUT_NS = 120_000_000_000L;
     private static final long STEP_INTERVAL_NS = 5_000_000_000L;
 
-    private final ReflexController reflex;
+    private final LatencyController reflex;
     private final LucioraHarness.ResultSink sink;
     private long started;
     private long loaded;
@@ -38,12 +41,11 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
     private boolean restored;
     private boolean done;
     private ReflexMode savedMode;
-    private ReflexOverlayMode savedOverlay;
+    private LatencyOverlayMode savedOverlay;
     private boolean savedPcl;
     private String savedLanguage;
     private String savedHeader;
     private ReflexVideoSmoke video;
-    private boolean benchmarkStarted;
     private boolean menuTest;
     private boolean savedFlash;
     private boolean savedDebug;
@@ -53,12 +55,11 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
     private int savedWidth;
     private int savedHeight;
 
-    public ReflexSmokeTest(ReflexController reflex, LucioraHarness.ResultSink sink) {
+    public ReflexSmokeTest(LatencyController reflex, LucioraHarness.ResultSink sink) {
         this.reflex = Objects.requireNonNull(reflex, "reflex");
         this.sink = sink;
     }
 
-    @Override
     public void beforePoll(Minecraft mc) {
         if (done) return;
         if (captureFlash) {
@@ -85,6 +86,7 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
             if (reflex.frames() != null) surfaceGeneration = reflex.frames().generation();
             loaded = now;
             captureState(mc);
+            TextureSmoke.verify(mc);
         }
         if (now - loaded < STEP_INTERVAL_NS * (step + 1)) return;
         logStats(now);
@@ -99,27 +101,18 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
                 Screenshot.grab(mc, false);
                 video.togglePcl(mc, false);
                 if (reflex.canChangeMode()) video.select("mode", ReflexMode.OFF);
-                video.select("overlay", ReflexOverlayMode.STATS);
+                video.select("overlay", LatencyOverlayMode.STATS);
                 video.select("flash", true);
                 mc.debugEntries.setOverlayVisible(false);
-                if (reflex.canStartBenchmark(true)) {
-                    video.press("benchmark");
-                    if (mc.gui.screen() != null || !reflex.benchmarks().active()) throw new IllegalStateException("Benchmark did not start");
-                    benchmarkStarted = true;
-                } else mc.gui.setScreen(null);
+                mc.gui.setScreen(null);
             }
             case 2 -> {
                 Screenshot.grab(mc, false);
                 video = new ReflexVideoSmoke(mc, reflex);
             }
             case 3 -> {
-                if (benchmarkStarted) {
-                    Screenshot.grab(mc, false);
-                    video.press("benchmark.cancel");
-                    if (reflex.benchmarks().active()) throw new IllegalStateException("Benchmark did not cancel");
-                }
                 if (reflex.canChangeMode()) video.select("mode", ReflexMode.ON);
-                video.select("overlay", ReflexOverlayMode.CHART);
+                video.select("overlay", LatencyOverlayMode.CHART);
                 mc.gui.setScreen(null);
                 mc.debugEntries.setOverlayVisible(true);
                 mc.getFramerateLimitTracker().setFramerateLimit(60);
@@ -164,13 +157,27 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
                 mc.reloadResourcePacks();
             }
             case 12 -> {
-                if (savedHeader.equals(Component.translatable("options.luciora.reflex.header").getString())) {
+                TextureSmoke.verify(mc);
+                if (savedHeader.equals(Component.translatable("options.luciora.latency.header").getString())) {
                     throw new IllegalStateException("Latency header did not change language");
                 }
                 Screenshot.grab(mc, false);
                 menuTest = true;
                 mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
+                if (!(mc.gui.screen() instanceof TitleScreen)) throw new IllegalStateException("Expected title after disconnect");
+                mc.gui.setScreen(new OptionsScreen(mc.gui.screen(), mc.options));
                 video = new ReflexVideoSmoke(mc, reflex);
+                LOGGER.info("Opened scrolled video settings from the title screen");
+            }
+            case 13 -> {
+                mc.gui.screen().onClose();
+                if (!(mc.gui.screen() instanceof OptionsScreen)) throw new IllegalStateException("Expected options screen");
+                LOGGER.info("Returned to options");
+            }
+            case 14 -> {
+                mc.gui.screen().onClose();
+                if (!(mc.gui.screen() instanceof TitleScreen)) throw new IllegalStateException("Expected title screen");
+                LOGGER.info("Returned to title panorama");
             }
             default -> {
                 Screenshot.grab(mc, false);
@@ -179,7 +186,6 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
         }
     }
 
-    @Override
     public void afterBegin(Minecraft mc) {
         if (done || !smokeFlash) return;
         reflex.click();
@@ -188,7 +194,6 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
         smokeFlash = false;
     }
 
-    @Override
     public void onStopping(Minecraft mc) {
         restoreState(mc);
         if (!done) {
@@ -202,7 +207,7 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
         savedOverlay = reflex.config().overlay();
         savedPcl = reflex.config().pcl();
         savedLanguage = mc.getLanguageManager().getSelected();
-        savedHeader = Component.translatable("options.luciora.reflex.header").getString();
+        savedHeader = Component.translatable("options.luciora.latency.header").getString();
         savedFlash = reflex.config().flash();
         savedDebug = mc.debugEntries.isOverlayVisible();
         savedVsync = mc.options.enableVsync().get();
@@ -218,12 +223,11 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
         captureFlash = false;
         if (!captured || restored) return;
         restored = true;
-        reflex.benchmarks().cancel("smoke cleanup");
         reflex.config().setMode(savedMode);
         reflex.config().setOverlay(savedOverlay);
         reflex.config().setFlash(savedFlash);
         reflex.config().setPcl(savedPcl);
-        LucioraClientMod.client().config().save();
+        LucioraMod.config().save();
         if (mc == null) return;
         mc.getLanguageManager().setSelected(savedLanguage);
         mc.debugEntries.setOverlayVisible(savedDebug);
@@ -248,7 +252,7 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
 
     private void logStats(long now) {
         var frames = reflex.frames();
-        if (frames == null || reflex.status() == ReflexController.Status.UNSUPPORTED) return;
+        if (frames == null || reflex.status() == LatencyController.Status.UNSUPPORTED) return;
         if (!frames.active() || frames.applied() == null || frames.generation() != surfaceGeneration) {
             throw new IllegalStateException("Unexpected Reflex surface transition: " + reflex.status());
         }
@@ -259,7 +263,7 @@ public final class ReflexSmokeTest implements LucioraHarness.Task {
             case 5 -> ReflexMode.ON_BOOST;
             default -> null;
         };
-        if (benchmarkStarted && expected != null && (frames.applied() != expected || frames.fallback() || snapshot.get(Metric.INPUT_TO_GPU).count() == 0)) {
+        if (expected != null && (frames.applied() != expected || frames.fallback() || snapshot.get(Metric.INPUT_TO_GPU).count() == 0)) {
             throw new IllegalStateException("Missing " + expected + " telemetry, applied " + frames.applied() + ", status " + reflex.status());
         }
         LOGGER.info("Smoke {} ({} us): {} frames, {} timeouts; input {}, frame {}, queue {}, GPU {}, interval {}", frames.applied(), frames.interval(),

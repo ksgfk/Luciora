@@ -4,5 +4,7 @@
     "https://checkstyle.org/dtds/suppressions_1_2.dtd">
 
 <suppressions>
-    <suppress checks="ImportControl" files="[/\\]src[/\\]test[/\\]"/>
+    <!-- Keep the production package boundaries in tests, including the FFM rules. -->
+    <suppress checks="ImportControl" files="[/\\]src[/\\]test[/\\]" message="org\.junit\."/>
+    <suppress checks="ImportControl" files="[/\\]src[/\\]test[/\\].*(LucioraMixinPluginTest|LucioraLanguageTest)\.java" message="com\.google\.gson\."/>
 </suppressions>
